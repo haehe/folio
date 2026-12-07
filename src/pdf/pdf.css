@@ -1,0 +1,39 @@
+.en-reader { align-self:stretch; flex:0 0 clamp(270px,32vw,480px); width:clamp(270px,32vw,480px); max-width:45vw; min-width:0; min-height:0; display:flex; flex-direction:column; border-inline-end:1px solid var(--en-line); background:var(--en-surface); overflow:hidden }
+.en-reader-head { display:flex; gap:10px; align-items:center; padding:15px 16px; min-height:63px; border-bottom:1px solid var(--en-line) }
+.en-reader-icon { width:33px; height:36px; border-radius:8px }
+.en-reader-head>div:nth-child(2) { min-width:0; flex:1 }
+.en-reader-head strong,.en-reader-kicker { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.en-reader-head strong { font-size:13px; line-height:1.7 }
+.en-reader-kicker { font-size:10px; font-weight:520; color:var(--en-muted); line-height:1.5; letter-spacing:.05em }
+.en-reader-tools,.en-reader-foot { display:flex; align-items:center; gap:5px; flex:none; padding:7px 12px; min-height:41px; font-size:11px; color:var(--en-muted) }
+.en-reader-tools { border-bottom:1px solid var(--en-line) }
+.en-reader-foot { justify-content:space-between; border-top:1px solid var(--en-line) }
+.en-reader-foot input { font:inherit; font-variant-numeric:tabular-nums; text-align:center; color:var(--en-ink); background:var(--en-tint); border:0; border-radius:4px; width:34px; height:23px }
+.en-toolbar-spacer { flex:1 }
+.en-reader-empty { flex:1; text-align:center; padding:35% 16px 25px; color:var(--en-muted) }
+.en-reader-empty>svg { color:var(--en-accent) }
+.en-reader-empty h3 { margin:15px 0 0; color:var(--en-ink); font-size:17px }
+.en-reader-empty p { max-width:220px; margin:9px auto 18px; font-size:12px; line-height:1.75 }
+.en-reader-scroll { min-height:0; flex:1; overflow:auto; background:var(--en-tint); padding:13px; overscroll-behavior:contain; scrollbar-width:thin }
+.en-pdf-status { padding:16px 0; text-align:center; color:var(--en-muted); font-size:12px }
+.en-pdf-page { position:relative; margin:0 auto; background:white; box-shadow:0 1px 5px #0002; isolation:isolate }
+.en-pdf-surface { position:absolute; inset:0; }
+.en-pdf-surface canvas { display:block }
+.en-pdf-text { position:absolute; inset:0; overflow:clip; text-align:initial; opacity:1; line-height:1; -webkit-text-size-adjust:none; text-size-adjust:none; forced-color-adjust:none; transform-origin:0 0; z-index:0; caret-color:CanvasText; user-select:text }
+.en-pdf-text :is(span,br) { color:transparent; position:absolute; white-space:pre; cursor:text; transform-origin:0 0 }
+.en-pdf-text > :not(.markedContent),.en-pdf-text .markedContent span:not(.markedContent) { z-index:1 }
+.en-pdf-text span.markedContent { top:0; height:0 }
+.en-pdf-text span[role="img"] { user-select:none }
+.en-pdf-text ::selection { background:color-mix(in srgb, var(--en-accent) 26%, transparent); color:transparent }
+.en-pdf-page.cropping,.en-pdf-page.cropping * { cursor:crosshair; user-select:none; touch-action:none }
+.en-pdf-mark { position:absolute; pointer-events:none; border:1px solid var(--en-accent); background:color-mix(in srgb, var(--en-accent) 22%, transparent); z-index:2 }
+.en-clipbar { min-height:40px; text-align:center; padding:7px 10px; color:var(--en-muted); border-top:1px solid var(--en-line); font-size:11px; line-height:25px }
+.en-clip-button { margin:auto; width:100%; display:flex; justify-content:center; align-items:center; gap:7px; cursor:grab; color:var(--en-accent); background:var(--en-soft); font:inherit; line-height:1.6; border:0; border-radius:7px; padding:6px 8px }
+.en-clip-button svg:last-child { margin-inline-start:auto }
+.en-clip-button svg:first-child { margin-inline-end:auto }
+.en-password { display:grid; gap:12px; padding:22px 12px }
+.en-password label { display:grid; gap:7px; font-size:12px }
+.en-password input { padding:8px; border:1px solid var(--en-line); background:var(--en-surface); color:var(--en-ink); border-radius:6px }
+.en-pdf-text[data-main-rotation="90"] { transform:rotate(90deg) translateY(-100%) }
+.en-pdf-text[data-main-rotation="180"] { transform:rotate(180deg) translate(-100%,-100%) }
+.en-pdf-text[data-main-rotation="270"] { transform:rotate(270deg) translateX(-100%) }

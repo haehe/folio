@@ -1,0 +1,35 @@
+{
+  "name": "shixu-folio",
+  "version": "0.1.5",
+  "private": true,
+  "type": "module",
+  "description": "拾序 · 本地研究笔记工作台",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "desktop": "electron .",
+    "start": "npm run build && electron .",
+    "test": "tsx --test tests/*.test.*",
+    "package:win": "npm run build && node scripts/package-win.cjs"
+  },
+  "dependencies": {
+    "katex": "0.16.25",
+    "lucide-react": "0.468.0",
+    "pdfjs-dist": "4.10.38",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "electron": "45.5.0",
+    "playwright-core": "^1.56.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.4.1"
+  }
+}

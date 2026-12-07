@@ -1,0 +1,30 @@
+拾序 Folio ｜ 项目交接
+
+运行软件
+  在 64 位 Windows 上完整解压这个压缩包，打开 Windows 文件夹，
+  双击 Folio.exe。程序可以离线使用。首次打开空笔记库时会载入
+  Transformer 精读示例，可以直接尝试 PDF 摘录、磁吸排序和引用。
+
+接手开发
+  project 是完整的源码工程。用编辑器打开 project，从该目录执行命令。
+  project/README.md           使用指南、笔记库位置、备份与启动命令
+  project/docs/原始需求.md     开发时使用的十一章产品规格
+  project/docs/需求与交付.md   产品范围、本期实现和后续扩展
+  project/docs/开发与架构.md   模块入口、数据流和修改时应保持的约束
+  project/docs/构建与验收.md   安装依赖、运行测试、构建与桌面验收
+  project/tests/              自动化测试
+  project/public/demo/        应用自带的示例阅读材料和插图
+
+安装开发依赖
+  使用 Node.js 22.12 或以上版本及 npm，首次安装需要联网。
+  在 project 内依次执行 npm ci、npx install-electron、npm start。
+  npm test 运行自动化测试。npm run package:win 生成新的 Windows 便携包。
+  如需再次制作完整交接包，见 project/README.md 中的「制作完整交接包」。
+
+文件校验
+  SHA256SUMS.txt 列出同目录下各交付文件的 SHA-256，可用于传输后核对。
+
+笔记数据
+  软件首次使用时会在本机的「文档/拾序笔记库」创建笔记库，也可以切换目录。
+  若要移交自己写过的笔记，请单独复制所用笔记库的整个目录，包含 assets
+  和隐藏的 .chenxi 文件夹。
