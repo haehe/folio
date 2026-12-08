@@ -3,10 +3,12 @@ export interface OutlineRow {
   depth: number
   marker: string
   text: string
+  /** 该块首行在源正文 `split('\n')` 中的零起始行号（用于行级溯源拖放）。 */
+  line?: number
 }
 
-export function newRow(text = '', depth = 0, marker = '- '): OutlineRow {
-  return { id: crypto.randomUUID(), text, depth, marker }
+export function newRow(text = '', depth = 0, marker = '- ', line?: number): OutlineRow {
+  return { id: crypto.randomUUID(), text, depth, marker, ...(line !== undefined ? { line } : {}) }
 }
 
 export function parseRows(body: string): OutlineRow[] {
@@ -137,6 +139,7 @@ export function parseLogseqBlocks(body: string): OutlineRow[] {
       idx++
       continue
     }
+    const startIdx = idx
     const match = line.match(/^(\s*)([-*+]\s+|\d+\.\s+)?(.*)$/)!
     const depth = Math.ceil(match[1].replace(/\t/g, '  ').length / 2)
     const marker = match[2] || ''
@@ -151,11 +154,11 @@ export function parseLogseqBlocks(body: string): OutlineRow[] {
         idx++
         if (nextLine.trimEnd().endsWith('$$')) break
       }
-      blocks.push(newRow(acc.join('\n'), depth, marker))
+      blocks.push(newRow(acc.join('\n'), depth, marker, startIdx))
       continue
     }
 
-    blocks.push(newRow(text, depth, marker))
+    blocks.push(newRow(text, depth, marker, startIdx))
     idx++
   }
   return blocks.length ? blocks : [newRow('', 0, '- ')]
@@ -170,4 +173,16 @@ export function serializeLogseqBlocks(rows: OutlineRow[]): string {
       return indent + row.marker + lines[0] + '\n' + lines.slice(1).join('\n')
     })
     .join('\n')
+}
+
+/** 计算每个大纲块在序列化正文中的起始 / 结束行号（用于把行级溯源定位到具体行）。 */
+export function assignBodyLines(rows: OutlineRow[]): Map<string, { start: number; end: number }> {
+  const map = new Map<string, { start: number; end: number }>()
+  let line = 0
+  for (const row of rows) {
+    const count = Math.max(1, (row.text ?? '').split('\n').length)
+    map.set(row.id, { start: line, end: line + count - 1 })
+    line += count
+  }
+  return map
 }

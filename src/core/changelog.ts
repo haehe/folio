@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.1.5'
+export const APP_VERSION = '0.2.0'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.2.0',
+    title: '画布多维关系与自动排布',
+    items: [
+      '拖卡靠近四边可建立纵深、推演或平行关系。',
+      '连线区分层级横梁与推导汇流，点击即可切换类型与短注。',
+      '框选多卡打包为「宣纸组框」，支持折叠与一键理序。',
+      '跨画布拖卡到书写页行上，建立行级溯源。',
+    ],
+  },
   {
     version: '0.1.5',
     title: '删除文档、数据包互通与批量编辑',

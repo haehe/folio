@@ -341,12 +341,14 @@ export function Reading({
   items,
   inspect,
   onConcept,
+  openSegment,
 }: {
   ws: Workspace
   doc: NoteDocument
   items: Placement[]
   inspect: (p: Placement) => void
   onConcept: (name: string) => void
+  openSegment?: (s: Segment) => void
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   return (
@@ -362,6 +364,10 @@ export function Reading({
         {items.map((p) => {
           const s = ws.segments[p.segmentId],
             folded = p.reference && !expanded.has(p.id)
+          const upstream = ws.links
+            .filter((l) => l.b === s.id && l.a !== s.id && (l.kind === 'derive' || (l.rowRefs?.length ?? 0) > 0))
+            .map((l) => ws.segments[l.a])
+            .filter((segment): segment is Segment => Boolean(segment))
           return (
             <section key={p.id}>
               <div className="reading-title">
@@ -390,6 +396,20 @@ export function Reading({
                   <MarkdownContent text={s.body} onConcept={onConcept} />
                   {p.context && <blockquote>{p.context}</blockquote>}
                 </>
+              )}
+              {upstream.length > 0 && (
+                <small className="origin-note lineage-note">
+                  <GitBranch size={13} />
+                  承接自：
+                  {upstream.map((u, i) => (
+                    <span key={u.id}>
+                      {i > 0 && ' · '}
+                      <button className="lineage-link" onClick={() => openSegment?.(u)}>
+                        {u.title}
+                      </button>
+                    </span>
+                  ))}
+                </small>
               )}
               {p.reference && (
                 <small className="origin-note">

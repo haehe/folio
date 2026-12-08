@@ -1,8 +1,9 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { plugins } from '../core'
+import { plugins, type RowRefResolution } from '../core'
 import {
+  assignBodyLines,
   expandSnippet,
   indentSubtree,
   isInsideUnclosedDisplayMath,
@@ -16,6 +17,7 @@ import {
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
 import { InlineContent, MarkdownContent } from './MarkdownContent'
+import { RowRefBadge } from './RowRefBadge'
 
 export interface LogseqOutlinerHandle {
   focusFirst: () => void
@@ -29,6 +31,14 @@ export interface LogseqOutlinerProps {
   suggestions?: string[]
   onConcept?: (name: string) => void
   placeholder?: string
+  /** 所属碎片 ID，用于跨画布拖卡碰行的行级溯源。 */
+  segmentId?: string
+  /** 指向本碎片各行的行级溯源（已解析到正文行号）。 */
+  rowRefs?: RowRefResolution[]
+  onOpenRowRef?: (segmentId: string, line?: number) => void
+  onRemoveRowRef?: (sourceSegmentId: string, refId: string) => void
+  /** 需要短暂水墨脉冲高亮的来源行号。 */
+  flashLineIndex?: number
 }
 
 function autoSizeTextarea(el: HTMLTextAreaElement | null) {
@@ -55,7 +65,7 @@ function CustomExtensionBlock({ render, text }: { render: (text: string) => HTML
 }
 
 export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerProps>(function LogseqOutliner(
-  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…' },
+  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex },
   ref,
 ) {
   const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -67,6 +77,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const [suggestIdx, setSuggestIdx] = useState(0)
   const [rowDragging, setRowDragging] = useState(false)
   const [rowDrop, setRowDrop] = useState<{ targetId: string; placement: 'before' | 'child' | 'after' } | null>(null)
+  const [flashRowId, setFlashRowId] = useState<string>()
 
   const textareaMap = useRef(new Map<string, HTMLTextAreaElement>())
   const rootRef = useRef<HTMLDivElement>(null)
@@ -74,6 +85,20 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const stopsRef = useRef<{ row: string; stops: TabStop[] }>({ row: '', stops: [] })
   const rowsRef = useRef(rows)
   rowsRef.current = rows
+  useEffect(() => {
+    if (flashLineIndex === undefined) return
+    let target: string | undefined
+    for (const [rowId, range] of assignBodyLines(rowsRef.current)) {
+      if (flashLineIndex >= range.start && flashLineIndex <= range.end) {
+        target = rowId
+        break
+      }
+    }
+    if (!target) return
+    setFlashRowId(target)
+    const timer = setTimeout(() => setFlashRowId(undefined), 1500)
+    return () => clearTimeout(timer)
+  }, [flashLineIndex])
   const pastRef = useRef<OutlineRow[][]>([])
   const futureRef = useRef<OutlineRow[][]>([])
   const typingRef = useRef<{ key: string; at: number } | null>(null)
@@ -673,6 +698,18 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
     }
   }
 
+  const bodyLineRanges = assignBodyLines(rows)
+  const badgeByRow = new Map<string, RowRefResolution[]>()
+  for (const badge of rowRefs) {
+    for (const [rowId, range] of bodyLineRanges) {
+      if (badge.targetLine >= range.start && badge.targetLine <= range.end) {
+        const list = badgeByRow.get(rowId) ?? []
+        list.push(badge)
+        badgeByRow.set(rowId, list)
+        break
+      }
+    }
+  }
   return (
     <div
       className="wp-outliner"
@@ -706,11 +743,15 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
           <div
             key={row.id}
             data-row-id={row.id}
+            data-segment-id={segmentId}
+            data-row-drop-index={row.line ?? rowIndex}
+            data-row-text={row.text.trim()}
             className={
               'wp-block' +
               (isActive ? ' is-active' : '') +
               (isSelected ? ' is-selected' : '') +
               (isFolded ? ' is-folded' : '') +
+              (flashRowId === row.id ? ' is-flashing' : '') +
               (rowDrop?.targetId === row.id ? ' row-drop-' + rowDrop.placement : '')
             }
             style={{ '--depth': Math.min(row.depth, 12) } as React.CSSProperties}
@@ -947,6 +988,14 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                   )}
                 </div>
               )}
+              {(badgeByRow.get(row.id) ?? []).map((badge) => (
+                <RowRefBadge
+                  key={badge.refId}
+                  badge={badge}
+                  onOpen={(segmentId, line) => onOpenRowRef?.(segmentId, line)}
+                  onRemove={(refId) => onRemoveRowRef?.(badge.sourceSegmentId, refId)}
+                />
+              ))}
             </div>
           </div>
         )

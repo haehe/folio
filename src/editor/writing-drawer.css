@@ -769,3 +769,134 @@
   background: color-mix(in srgb, var(--accent-light) 55%, transparent);
   box-shadow: inset 3px 0 0 var(--accent);
 }
+
+/* —— 行级溯源徽标与拖卡碰行 —— */
+.row-ref-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.row-ref-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.row-ref-del {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 1px;
+  opacity: 0;
+  display: inline-flex;
+}
+.row-ref-badge:hover .row-ref-del {
+  opacity: 0.9;
+}
+.row-ref-preview {
+  position: absolute;
+  left: 0;
+  top: 22px;
+  z-index: 30;
+  min-width: 180px;
+  max-width: 320px;
+  padding: 9px 11px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(15, 19, 23, 0.14);
+  color: var(--ink);
+}
+.wp-block.is-row-drop-target,
+.dv-row.is-row-drop-target {
+  outline: 1.5px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 7px;
+  position: relative;
+}
+.wp-block.is-row-drop-target::after,
+.dv-row.is-row-drop-target::after {
+  content: attr(data-hint);
+  position: absolute;
+  right: 6px;
+  bottom: -22px;
+  z-index: 31;
+  padding: 3px 9px;
+  background: var(--accent-fill);
+  color: #fff;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(15, 19, 23, 0.16);
+}
+@keyframes row-ref-flash {
+  0%, 100% { background: transparent; }
+  25% { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  50% { background: transparent; }
+  75% { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+}
+.wp-block.is-flashing,
+.dv-row.is-flashing {
+  animation: row-ref-flash 1.5s ease-in-out;
+  border-radius: 7px;
+}
+
+/* —— 双向连接面板：类型徽标 + 删除 —— */
+.wp-link-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  padding: 7px 9px;
+}
+.wp-link-card-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--ink);
+}
+.wp-link-kind {
+  align-self: center;
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.wp-link-del {
+  align-self: center;
+  flex-shrink: 0;
+  display: inline-flex;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+}
+.wp-link-del:hover {
+  color: #b0544b;
+  background: color-mix(in srgb, #b0544b 12%, transparent);
+}

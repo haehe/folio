@@ -70,9 +70,10 @@
     0 2px 3px #10151a0d,
     0 5px 14px #10151a08;
   transition:
-    transform 0.25s cubic-bezier(0.2, 0.7, 0.3, 1),
-    box-shadow 0.15s,
-    border-color 0.15s;
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s,
+    box-shadow 0.16s,
+    border-color 0.16s;
   outline: none;
   color: var(--card-ink);
   text-align: left;
@@ -470,4 +471,457 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* —— v0.2.0 画布多维关系与自动排布 —— */
+.canvas.dragging-card .card {
+  transition: none;
+}
+.canvas.semantic .card-body,
+.canvas.semantic .card-foot {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.canvas.semantic .card h3 {
+  margin: 10px 0 4px;
+  font-size: calc(16px * var(--font-scale, 1));
+}
+.card-port {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--kind);
+  background: var(--card-bg);
+  opacity: 0;
+  z-index: 2;
+  transition: opacity 0.12s, transform 0.12s;
+  cursor: crosshair;
+}
+.card-port::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+.card:hover .card-port,
+.card:focus-within .card-port {
+  opacity: 0.95;
+}
+.card:hover .card-port:hover {
+  border-color: var(--accent);
+  background: #fff;
+  opacity: 1;
+}
+.port-top {
+  left: 50%;
+  top: -7px;
+  transform: translateX(-50%);
+}
+.port-bottom {
+  left: 50%;
+  bottom: -7px;
+  transform: translateX(-50%);
+}
+.port-left {
+  left: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.port-right {
+  right: -7px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.port-line {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 6 4;
+}
+.connections .route-hit {
+  stroke: transparent;
+  stroke-width: 24;
+  stroke-dasharray: none;
+  fill: none;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.connections .route-hierarchy path.route-visible,
+.connections .route-derive path.route-visible {
+  stroke: #6d7274;
+  stroke-dasharray: none;
+  stroke-width: 1.9;
+}
+.connections .route-parallel path.route-visible,
+.connections .route-legacy path.route-visible {
+  stroke: #9aa09d;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 5;
+}
+.connections g.focused path.route-visible {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.connections g.route-selected path.route-visible,
+.connections g.route-selected:hover path.route-visible {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.connections g:hover > path.route-visible {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.connections g.dimmed path,
+.card.dimmed {
+  opacity: 0.22;
+}
+.connections g.dimmed path {
+  opacity: 0.16;
+}
+.route-anchor {
+  fill: #6d7274;
+}
+.route-label {
+  cursor: pointer;
+  pointer-events: all;
+}
+.route-label rect {
+  fill: var(--surface);
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.route-label text {
+  font-size: 10px;
+  fill: var(--muted);
+  font-family: var(--serif);
+}
+.collapse-toggle {
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10px;
+  z-index: 4;
+  cursor: pointer;
+}
+.collapse-toggle.collapsed {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.snap-indicator.side-top {
+  top: -27px;
+  left: 15%;
+  right: 15%;
+}
+.snap-indicator.side-bottom {
+  bottom: -27px;
+  left: 15%;
+  right: 15%;
+}
+.snap-indicator.side-left {
+  left: -34px;
+  top: 35%;
+}
+.snap-indicator.side-right {
+  right: -34px;
+  top: 35%;
+}
+.frame-box {
+  position: absolute;
+  border: 1.5px dashed color-mix(in srgb, var(--kind) 55%, transparent);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface) 40%, transparent);
+  z-index: 0;
+  pointer-events: none;
+}
+.frame-box.collapsed {
+  height: auto !important;
+  min-height: 40px;
+}
+.frame-head {
+  pointer-events: auto;
+  position: absolute;
+  left: 10px;
+  top: -17px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.frame-head input {
+  border: none;
+  background: transparent;
+  color: var(--card-ink);
+  font-family: var(--serif);
+  font-size: 12px;
+  width: 90px;
+  outline: none;
+}
+.frame-head button {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 1px;
+}
+.frame-count {
+  opacity: 0.7;
+}
+.marquee {
+  position: absolute;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  border-radius: 6px;
+  z-index: 6;
+  pointer-events: none;
+}
+.frame-draft {
+  position: absolute;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  z-index: 12;
+}
+.frame-draft input {
+  width: 130px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.frame-draft button {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--card-ink);
+}
+.link-pop {
+  position: absolute;
+  z-index: 14;
+  min-width: 168px;
+  padding: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 8px 22px #10151a1c;
+  transform: translate(-50%, 14px);
+  color: var(--card-ink);
+}
+.link-pop-title {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.link-pop-kinds {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+.link-pop-kinds button {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 5px;
+  padding: 4px 0;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--card-ink);
+}
+.link-pop-kinds button.on {
+  background: var(--accent-fill);
+  color: #fff;
+  border-color: transparent;
+}
+.link-pop-label {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 12px;
+  margin-bottom: 7px;
+}
+.link-pop-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.link-pop-actions button {
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--card-ink);
+}
+.link-pop-actions button.danger {
+  color: #b0544b;
+  border-color: color-mix(in srgb, #b0544b 45%, transparent);
+}
+.row-drop-ghost {
+  position: fixed;
+  z-index: 9999;
+  transform: translate(12px, -20px);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  background: var(--accent-fill);
+  color: #fff;
+  border-radius: 8px;
+  font-size: 12px;
+  box-shadow: 0 6px 16px #10151a26;
+}
+
+/* —— 宣纸组框端口、折叠摘要卡 —— */
+.frame-port {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--kind);
+  background: var(--surface);
+  opacity: 0;
+  z-index: 5;
+  pointer-events: auto;
+  cursor: crosshair;
+  transition: opacity 0.12s;
+}
+.frame-box:hover .frame-port,
+.frame-summary:hover .frame-port {
+  opacity: 0.95;
+}
+.frame-port-top {
+  left: 50%;
+  top: -6px;
+  transform: translateX(-50%);
+}
+.frame-port-bottom {
+  left: 50%;
+  bottom: -6px;
+  transform: translateX(-50%);
+}
+.frame-port-left {
+  left: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.frame-port-right {
+  right: -6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.frame-summary {
+  z-index: 2;
+  padding: 12px 14px;
+  cursor: pointer;
+  border-style: dashed;
+}
+.frame-summary-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--kind);
+}
+.frame-summary-title {
+  font-family: var(--serif);
+  font-weight: 650;
+  font-size: calc(14px * var(--font-scale, 1));
+  color: var(--card-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.frame-summary-count {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 12px;
+}
+.frame-summary-foot {
+  margin-top: 10px;
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.frame-summary-foot button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  background: transparent;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--card-ink);
+  cursor: pointer;
+}
+
+/* —— 近距平行磁吸亮边与端口提示 —— */
+.card.edge-glow-left::before,
+.card.edge-glow-right::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 9px 2px color-mix(in srgb, var(--accent) 65%, transparent);
+  z-index: 3;
+}
+.card.edge-glow-left::before {
+  left: -5px;
+}
+.card.edge-glow-right::before {
+  right: -5px;
+}
+.port-hint {
+  position: absolute;
+  z-index: 15;
+  padding: 4px 9px;
+  background: var(--accent-fill);
+  color: #fff;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(15, 19, 23, 0.18);
+}
+
+/* —— 底部常驻端口 —— */
+.card-port.port-bottom,
+.frame-port.frame-port-bottom {
+  opacity: 0.85;
+}
+.card-port.port-bottom:hover,
+.frame-port.frame-port-bottom:hover {
+  opacity: 1;
+  border-color: var(--accent);
+  background: #fff;
 }

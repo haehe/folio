@@ -20,6 +20,7 @@ import {
   getSliceLine,
   plugins,
   referenceCount,
+  rowRefsFor,
   slicePatch,
   type BubbleColor,
   type NoteDocument,
@@ -80,7 +81,11 @@ export interface WritingDrawerProps {
   onUpdatePlacement?: (patch: Partial<Placement>) => void
   onDetach?: () => void
   onRemove?: () => void
-  onOpenSegment?: (segment: Segment) => void
+  onOpenSegment?: (segment: Segment, highlightLine?: number) => void
+  onRemoveRowRef?: (sourceSegmentId: string, refId: string) => void
+  onRemoveLink?: (a: string, b: string) => void
+  /** 打开时短暂水墨脉冲高亮的来源行号。 */
+  flashLineIndex?: number
 }
 
 export function WritingDrawer({
@@ -103,6 +108,9 @@ export function WritingDrawer({
   onDetach,
   onRemove,
   onOpenSegment,
+  onRemoveRowRef,
+  onRemoveLink,
+  flashLineIndex,
 }: WritingDrawerProps) {
   const [draft, setDraft] = useState<SegmentDraft>(() =>
     segment
@@ -311,12 +319,9 @@ export function WritingDrawer({
   const originDoc = segment ? ws.documents.find((d) => d.id === segment.documentId) : doc
   const isReference = Boolean(placement?.reference || (segment && segment.documentId !== doc.id))
   const refs = segment ? referenceCount(ws, segment.id) : 0
-  const linkedSegments = segment
-    ? ws.links
-        .filter((l) => l.a === segment.id || l.b === segment.id)
-        .map((l) => ws.segments[l.a === segment.id ? l.b : l.a])
-        .filter(Boolean)
-    : []
+  const linkedLinks = segment ? ws.links.filter((l) => l.a === segment.id || l.b === segment.id) : []
+  const kindLabel: Record<string, string> = { hierarchy: '纵深', derive: '推演', parallel: '平行' }
+  const rowRefs = segment ? rowRefsFor(ws, segment.id) : []
   const currentSwatch = colors.find((c) => c.key === draft.color) || colors[0]
   const currentKindMeta = types[draft.kind || 'text'] || types.text
   const KindIcon = currentKindMeta.icon
@@ -668,6 +673,14 @@ export function WritingDrawer({
               initial={draft.body || ''}
               suggestions={suggestions}
               onConcept={onConcept}
+              segmentId={segment?.id}
+              rowRefs={rowRefs}
+              onOpenRowRef={(segmentId, line) => {
+                const source = ws.segments[segmentId]
+                if (source) onOpenSegment?.(source, line)
+              }}
+              onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
+              flashLineIndex={flashLineIndex}
               onChange={(nextBody) => applyPatch({ body: nextBody })}
             />
           ) : (
@@ -676,6 +689,14 @@ export function WritingDrawer({
               initial={draft.body || ''}
               suggestions={suggestions}
               onConcept={onConcept}
+              segmentId={segment?.id}
+              rowRefs={rowRefs}
+              onOpenRowRef={(segmentId, line) => {
+                const source = ws.segments[segmentId]
+                if (source) onOpenSegment?.(source, line)
+              }}
+              onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
+              flashLineIndex={flashLineIndex}
               onChange={(nextBody) => applyPatch({ body: nextBody })}
             />
           )}
@@ -741,17 +762,19 @@ export function WritingDrawer({
             </section>
           )}
 
-          {!isNew && linkedSegments.length > 0 && (
+          {!isNew && linkedLinks.length > 0 && (
             <section className="wp-subpanel wp-links-panel">
               <button type="button" className="wp-subpanel-toggle" onClick={() => setRefsOpen((v) => !v)}>
                 {refsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 <Link2 size={13} />
                 双向连接
-                <span className="wp-count">{linkedSegments.length}</span>
+                <span className="wp-count">{linkedLinks.length}</span>
               </button>
               {refsOpen && (
                 <div className="wp-links-list">
-                  {linkedSegments.map((linked) => {
+                  {linkedLinks.map((link) => {
+                    const linked = ws.segments[link.a === segment!.id ? link.b : link.a]
+                    if (!linked) return null
                     const linkedDoc = ws.documents.find((d) => d.id === linked.documentId)
                     const preview = (linked.body || '')
                       .replace(/\$\$[\s\S]*?\$\$/g, '[公式]')
@@ -760,19 +783,33 @@ export function WritingDrawer({
                       .trim()
                       .slice(0, 90)
                     return (
-                      <button
-                        key={linked.id}
-                        type="button"
-                        className="wp-link-card"
-                        onClick={() => onOpenSegment?.(linked)}
-                      >
-                        <div className="wp-link-card-top">
-                          <strong>{linked.title}</strong>
-                          {linkedDoc && <span>{linkedDoc.title}</span>}
-                          <ChevronRight size={14} />
-                        </div>
-                        {preview && <p>{preview}</p>}
-                      </button>
+                      <div key={link.id ?? link.a + '→' + link.b} className="wp-link-card">
+                        <button type="button" className="wp-link-card-main" onClick={() => onOpenSegment?.(linked)}>
+                          <div className="wp-link-card-top">
+                            <strong>{linked.title}</strong>
+                            {linkedDoc && <span>{linkedDoc.title}</span>}
+                            <ChevronRight size={14} />
+                          </div>
+                          {preview && <p>{preview}</p>}
+                        </button>
+                        <span className="wp-link-kind">
+                          {link.kind ? kindLabel[link.kind] : '平行'}
+                          {link.label ? ' · ' + link.label : ''}
+                        </span>
+                        <button
+                          type="button"
+                          className="wp-link-del"
+                          title="删除此关联"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onRemoveLink?.(link.a, link.b)
+                          }}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
                     )
                   })}
                 </div>

@@ -1,8 +1,9 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { plugins } from '../core'
+import { plugins, type RowRefResolution } from '../core'
 import {
+  assignBodyLines,
   expandSnippet,
   indentSubtree,
   latexSnippets,
@@ -15,6 +16,7 @@ import {
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
 import { InlineContent } from './MarkdownContent'
+import { RowRefBadge } from './RowRefBadge'
 import type { LogseqOutlinerHandle } from './LogseqOutliner'
 import {
   applyBinaryOpAfterTerm,
@@ -55,11 +57,19 @@ export interface DerivationOutlinerProps {
   suggestions?: string[]
   onConcept?: (name: string) => void
   placeholder?: string
+  /** 所属碎片 ID，用于跨画布拖卡碰行的行级溯源。 */
+  segmentId?: string
+  /** 指向本碎片各行的行级溯源（已解析到正文行号）。 */
+  rowRefs?: RowRefResolution[]
+  onOpenRowRef?: (segmentId: string, line?: number) => void
+  onRemoveRowRef?: (sourceSegmentId: string, refId: string) => void
+  /** 需要短暂水墨脉冲高亮的来源行号。 */
+  flashLineIndex?: number
 }
 
 export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOutlinerProps>(
   function DerivationOutliner(
-    { initial, onChange, suggestions = [], onConcept, placeholder = '输入公式推导，如 a + b = c…' },
+    { initial, onChange, suggestions = [], onConcept, placeholder = '输入公式推导，如 a + b = c…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex },
     ref,
   ) {
     const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -75,6 +85,7 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
     const [bodyDrop, setBodyDrop] = useState<{ rowId: string; tokenIndex: number; slot: number } | null>(null)
     const [rowDragging, setRowDragging] = useState(false)
     const [rowDrop, setRowDrop] = useState<{ targetId: string; placement: 'before' | 'child' | 'after' } | null>(null)
+    const [flashRowId, setFlashRowId] = useState<string>()
     const [extMenu, setExtMenu] = useState<ExtMenuState | null>(null)
     const [chipEdit, setChipEdit] = useState<ChipEditState | null>(null)
     const [wrapperFocus, setWrapperFocus] = useState<WrapperFocusState | null>(null)
@@ -85,6 +96,20 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
     const stopsRef = useRef<{ row: string; stops: TabStop[] }>({ row: '', stops: [] })
     const rowsRef = useRef(rows)
     rowsRef.current = rows
+    useEffect(() => {
+      if (flashLineIndex === undefined) return
+      let target: string | undefined
+      for (const [rowId, range] of assignBodyLines(rowsRef.current)) {
+        if (flashLineIndex >= range.start && flashLineIndex <= range.end) {
+          target = rowId
+          break
+        }
+      }
+      if (!target) return
+      setFlashRowId(target)
+      const timer = setTimeout(() => setFlashRowId(undefined), 1500)
+      return () => clearTimeout(timer)
+    }, [flashLineIndex])
     const dragRef = useRef<DragState | null>(null)
     const rowDragRef = useRef<{ sourceIdx: number } | null>(null)
     const selectDragRef = useRef<{ anchorId: string } | null>(null)
@@ -1428,6 +1453,19 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
     const canUndo = pastRef.current.length > 0
     const canRedo = futureRef.current.length > 0
 
+    const bodyLineRanges = assignBodyLines(rows)
+    const badgeByRow = new Map<string, RowRefResolution[]>()
+    for (const badge of rowRefs) {
+      for (const [rowId, range] of bodyLineRanges) {
+        if (badge.targetLine >= range.start && badge.targetLine <= range.end) {
+          const list = badgeByRow.get(rowId) ?? []
+          list.push(badge)
+          badgeByRow.set(rowId, list)
+          break
+        }
+      }
+    }
+
     return (
       <div
         className="dv-outliner"
@@ -1473,11 +1511,15 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
             <div
               key={row.id}
               data-row-id={row.id}
+              data-segment-id={segmentId}
+              data-row-drop-index={row.line ?? rowIndex}
+              data-row-text={row.text.trim()}
               className={
                 'dv-row' +
                 (isActive ? ' is-active' : '') +
                 (isSelected ? ' is-selected' : '') +
                 (isFolded ? ' is-folded' : '') +
+                (flashRowId === row.id ? ' is-flashing' : '') +
                 (rowDrop?.targetId === row.id ? ' row-drop-' + rowDrop.placement : '')
               }
               style={{ '--depth': Math.min(row.depth, 12) } as CSSProperties}
@@ -1825,6 +1867,14 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
                     )}
                   </div>
                 )}
+                {(badgeByRow.get(row.id) ?? []).map((badge) => (
+                  <RowRefBadge
+                    key={badge.refId}
+                    badge={badge}
+                    onOpen={(segmentId, line) => onOpenRowRef?.(segmentId, line)}
+                    onRemove={(refId) => onRemoveRowRef?.(badge.sourceSegmentId, refId)}
+                  />
+                ))}
 
                 {/* 扩展算子菜单（仅在按扩展键后原地弹出） */}
                 {extMenu && extMenu.rowId === row.id && (

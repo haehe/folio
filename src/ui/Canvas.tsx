@@ -1,5 +1,8 @@
 import {
   BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Frame,
   GitMerge,
   Hand,
   Link2,
@@ -9,8 +12,12 @@ import {
   MoreHorizontal,
   MousePointer2,
   Plus,
+  Scan,
   ScrollText,
   SearchX,
+  SquareDashed,
+  Workflow,
+  X,
 } from 'lucide-react'
 import {
   useCallback,
@@ -20,9 +27,14 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   BubbleColor,
+  CanvasSnapSide,
+  CanvasFrame,
   CardHeights,
+  Link,
+  LinkKind,
   NoteDocument,
   Placement,
   Position,
@@ -30,7 +42,15 @@ import type {
   SegmentDraft,
   Workspace,
 } from '../core'
-import { canvasPositions, placementTitle } from '../core'
+import {
+  alignParallelBlockPositions,
+  computeBusRoutes,
+  computeLayeredLayout,
+  computeLineage,
+  findMagnetTarget,
+  placementTitle,
+  resolveNonOverlappingPositions,
+} from '../core'
 import { MarkdownContent } from '../editor'
 import './canvas.css'
 import { IconButton, types } from './common'
@@ -44,6 +64,7 @@ const palette: Record<BubbleColor, string> = {
   rose: '#c9a294',
   peach: '#c2a483',
 }
+type DragSide = CanvasSnapSide
 type Props = {
   links: Workspace['links']
   order?: string[]
@@ -54,11 +75,22 @@ type Props = {
   titlesOnly: boolean
   onInspect: (p: Placement) => void
   onNew: (pos?: Position, draft?: Partial<SegmentDraft>) => void
-  onMove: (id: string, x: number, y: number) => void
-  onJoin: (id: string, target: string, before: boolean, heights: CardHeights) => void
+  onMove: (id: string, x: number, y: number, altKey: boolean) => void
+  onRelate: (id: string, target: string, side: DragSide, heights: CardHeights) => void
   onReference: (id: string, pos: Position) => void
   onConceptReference: (id: string, pos: Position) => void
   onContext: (p: Placement) => void
+  onLink: (a: string, b: string, kind: LinkKind, label?: string) => void
+  onUpdateLink: (a: string, b: string, patch: Partial<Pick<Link, 'kind' | 'label'>>) => void
+  onRemoveLink: (a: string, b: string) => void
+  onCreateFrame: (title: string, memberIds: string[]) => void
+  onUpdateFrame: (frameId: string, patch: Partial<CanvasFrame>) => void
+  onRemoveFrame: (frameId: string) => void
+  onToggleCollapse: (placementId: string) => void
+  onApplyPositions: (positions: Map<string, Position>) => void
+  layoutRequest?: number
+  spacingScale?: number
+  onRowDrop: (source: Placement, targetSegmentId: string, targetLineHint: number, targetText: string) => void
   clearFilter: () => void
 }
 type Drag = {
@@ -68,8 +100,10 @@ type Drag = {
   dx: number
   dy: number
   moved: boolean
+  alt: boolean
   target?: string
-  before: boolean
+  side: DragSide
+  rowTarget?: { segmentId: string; line: number; text: string }
 }
 function preview(s: Segment) {
   if (s.kind === 'image') return s.body.match(/!\[[^\]]*\]\((?:<[^>]*>|[^)]*)\)/)?.[0] || s.body
@@ -81,6 +115,12 @@ function preview(s: Segment) {
     .map((t) => t.replace(/^\s*[-*>]+\s*/, ''))
     .join(' ')
 }
+const sideLabel: Record<DragSide, string> = {
+  left: '平行并列 · 松开水平对齐',
+  right: '平行并列 · 松开水平对齐',
+  top: '松开拼接到前方',
+  bottom: '松开拼接到后方',
+}
 export function Canvas(props: Props) {
   const { ws, doc, items, exploded } = props
   const box = useRef<HTMLDivElement>(null)
@@ -88,12 +128,34 @@ export function Canvas(props: Props) {
   const [scale, setScale] = useState(1),
     [autoFit, setAutoFit] = useState(true)
   const [pan, setPan] = useState({ x: 0, y: 0 })
-  const [tool, setTool] = useState<'pointer' | 'hand'>('pointer')
+  const [tool, setTool] = useState<'pointer' | 'hand' | 'frame'>('pointer')
   const [magnet, setMagnet] = useState(true),
     [drag, setDrag] = useState<Drag>()
+  const [portDrag, setPortDrag] = useState<{ from: DragSide; segmentId: string; x: number; y: number }>()
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number }>()
+  const [frameDraft, setFrameDraft] = useState<{ memberIds: string[]; x: number; y: number }>()
+  const [frameTitle, setFrameTitle] = useState('宣纸组框')
+  const [linkEdit, setLinkEdit] = useState<{ a: string; b: string; x: number; y: number }>()
+  const [selectedLink, setSelectedLink] = useState<{ a: string; b: string }>()
+  const [linkLabel, setLinkLabel] = useState('')
+  const [linkFocus, setLinkFocus] = useState(false)
+  const linkLabelInputRef = useRef<HTMLInputElement>(null)
+  const [focusMode, setFocusMode] = useState(false)
+  const [hoveredId, setHoveredId] = useState<string>()
+  const [selectedId, setSelectedId] = useState<string>()
+  const [ghost, setGhost] = useState<{ x: number; y: number; title: string }>()
+  const [frameDrag, setFrameDrag] = useState<{ frameId: string; dx: number; dy: number }>()
+  const [semanticZoom, setSemanticZoom] = useState(false)
+  const [framePortDrag, setFramePortDrag] = useState<{ frameId: string; x: number; y: number }>()
   const moving = useRef<Drag | undefined>(undefined)
   const panning = useRef<{ start: Position; pan: Position } | undefined>(undefined)
+  const porting = useRef<{ from: DragSide; segmentId: string; sourceId: string; frameId?: string } | undefined>(undefined)
+  const marqueeRef = useRef<{ start: Position } | undefined>(undefined)
   const cards = useRef(new Map<string, HTMLElement>())
+  const layoutUndo = useRef<Map<string, Position>[]>([])
+  const frameDragRef = useRef<{ frameId: string; start: Position; members: Map<string, Position> } | undefined>(undefined)
+  const rowHighlightRef = useRef<HTMLElement | undefined>(undefined)
+  const handledLayoutRequest = useRef(props.layoutRequest ?? 0)
   const [heights, setHeights] = useState<Record<string, number>>({})
   const resizeCards = useCallback(() => {
     setHeights((prev) => {
@@ -123,16 +185,66 @@ export function Canvas(props: Props) {
     setAutoFit(true)
     setPan({ x: 0, y: 0 })
   }, [doc.id, exploded])
-  const arranged = canvasPositions(doc.items, heights)
-  const basePos = (p: Placement): Position =>
-    exploded ? (p.capture ?? p.origin ?? p) : (arranged.get(p.id) ?? p)
-  const points = items.map((p) => basePos(p))
+  useEffect(() => {
+    if (linkEdit && linkFocus) {
+      linkLabelInputRef.current?.focus()
+      setLinkFocus(false)
+    }
+  }, [linkEdit, linkFocus])
+  const rawBasePos = (p: Placement): Position => (exploded ? (p.capture ?? p.origin ?? p) : p)
+  const stackedBasePositions = exploded
+    ? new Map(items.map((p) => [p.id, rawBasePos(p)]))
+    : resolveNonOverlappingPositions(
+        items,
+        new Map(items.map((p) => [p.id, rawBasePos(p)])),
+        heights,
+        8,
+        8,
+      )
+  const basePos = (p: Placement): Position => stackedBasePositions.get(p.id) ?? rawBasePos(p)
+  const bySeg = new Map(items.map((p) => [p.segmentId, p]))
+  const frameIdOf = new Map<string, string>()
+  for (const frame of doc.frames ?? []) for (const id of frame.memberIds) frameIdOf.set(id, frame.id)
+  const previewPositions = (() => {
+    const next = new Map(items.map((p) => [p.id, basePos(p)]))
+    if (frameDrag) {
+      for (const p of items) {
+        if (frameIdOf.get(p.id) !== frameDrag.frameId) continue
+        const current = next.get(p.id)
+        if (current) next.set(p.id, { x: current.x + frameDrag.dx, y: current.y + frameDrag.dy })
+      }
+    }
+    if (!drag) return next
+    const selected = items.find((item) => item.id === drag.id)
+    if (!selected) return next
+    const movingIds = selected.groupId
+      ? items.filter((item) => item.groupId === selected.groupId).map((item) => item.id)
+      : [selected.id]
+    for (const id of movingIds) {
+      const current = next.get(id)
+      if (current) next.set(id, { x: current.x + drag.dx, y: current.y + drag.dy })
+    }
+    return drag.alt ? next : alignParallelBlockPositions(doc, props.links, next, selected.id)
+  })()
+  const position = (p: Placement): Position => previewPositions.get(p.id) ?? basePos(p)
+  const points = items.map((p) => position(p))
   const minX = Math.min(0, ...points.map((p) => p.x - 20)),
     minY = Math.min(0, ...points.map((p) => p.y - 16))
   const fitW = Math.max(1000, ...points.map((p) => p.x + WIDTH + 28)) - minX
   const fitH = Math.max(505, ...items.map((p) => basePos(p).y + (heights[p.id] || 174) + 18)) - minY
   const fitted = Math.min(1.3, Math.max(0.3, Math.min((size.w - 24) / fitW, (size.h - 70) / fitH)))
   const zoom = autoFit ? fitted : scale
+  useEffect(() => {
+    if (autoFit) {
+      setSemanticZoom(false)
+      return
+    }
+    setSemanticZoom((prev) => {
+      if (zoom < 0.46) return true
+      if (zoom > 0.54) return false
+      return prev
+    })
+  }, [autoFit, zoom])
   const offset = {
     x: (size.w - fitW * zoom) / 2 - minX * zoom + pan.x,
     y: Math.max(8, (size.h - 72 - fitH * zoom) / 2) - minY * zoom + pan.y,
@@ -150,16 +262,94 @@ export function Canvas(props: Props) {
     setAutoFit(true)
     setPan({ x: 0, y: 0 })
   }
-  function position(p: Placement): Position {
-    const base = basePos(p)
-    const group = items.find((i) => i.id === drag?.id)?.groupId
-    return drag && (p.id === drag.id || (group && p.groupId === group))
-      ? { x: base.x + drag.dx, y: base.y + drag.dy }
-      : base
+
+  const hidden = new Set<string>()
+  {
+    const children = new Map<string, string[]>()
+    for (const p of items) children.set(p.id, [])
+    for (const link of props.links) {
+      if (link.kind !== 'hierarchy' && link.kind !== 'derive') continue
+      const a = bySeg.get(link.a),
+        b = bySeg.get(link.b)
+      if (!a || !b) continue
+      children.get(a.id)!.push(b.id)
+    }
+    const stack = items.filter((p) => p.collapsed).map((p) => p.id)
+    while (stack.length) {
+      const id = stack.pop()!
+      for (const kid of children.get(id) ?? []) {
+        if (hidden.has(kid)) continue
+        hidden.add(kid)
+        stack.push(kid)
+      }
+    }
+    for (const frame of doc.frames ?? []) {
+      if (!frame.collapsed) continue
+      for (const id of frame.memberIds) hidden.add(id)
+    }
   }
+  const descendantCount = (placementId: string) => {
+    const seg = items.find((p) => p.id === placementId)?.segmentId
+    if (!seg) return 0
+    const { downstream } = computeLineage(seg, props.links)
+    const segSet = new Set(items.map((p) => p.segmentId))
+    return downstream.filter((s) => segSet.has(s)).length
+  }
+  const visibleItems = items.filter((p) => !hidden.has(p.id))
+  const allFrames = doc.frames ?? []
+  const frames = allFrames
+    .filter((frame) => !frame.collapsed)
+    .map((frame) => ({
+      ...frame,
+      memberIds: frame.memberIds.filter((id) => visibleItems.some((p) => p.id === id)),
+    }))
+    .filter((frame) => frame.memberIds.length > 0)
+  const collapsedSummaries = allFrames
+    .filter((frame) => frame.collapsed)
+    .map((frame) => {
+      const members = doc.items.filter((p) => frame.memberIds.includes(p.id))
+      const anchor = members.length
+        ? { x: Math.min(...members.map((p) => basePos(p).x)), y: Math.min(...members.map((p) => basePos(p).y)) }
+        : { x: 35, y: 55 }
+      return { frame, anchor, count: members.length }
+    })
+  const collapsedAnchors = new Map<string, Position>()
+  for (const { frame, anchor } of collapsedSummaries) for (const id of frame.memberIds) collapsedAnchors.set(id, anchor)
+
+  const routePositions = new Map(items.map((p) => [p.id, collapsedAnchors.get(p.id) ?? position(p)]))
+  const routes = computeBusRoutes(doc, props.links, heights, routePositions, {
+    isDragging: Boolean(drag || frameDrag),
+  })
+  const linkFor = (a: string, b: string) => props.links.find((l) => l.a === a && l.b === b)
+  const openLinkEdit = (a: string, b: string, x: number, y: number, focusLabel: boolean) => {
+    setLinkEdit({ a, b, x, y })
+    setSelectedLink({ a, b })
+    setLinkLabel(linkFor(a, b)?.label ?? '')
+    if (focusLabel) setLinkFocus(true)
+  }
+  const closeLinkEdit = () => {
+    setLinkEdit(undefined)
+    setSelectedLink(undefined)
+  }
+
+  const focusLineage = hoveredId
+    ? computeLineage(items.find((p) => p.id === hoveredId)?.segmentId ?? '', props.links)
+    : undefined
+  const focusSegments = focusLineage
+    ? new Set([...(focusLineage.upstream ?? []), ...(focusLineage.downstream ?? []), ...(focusLineage.parallel ?? [])])
+    : undefined
+
   function start(e: ReactPointerEvent, p?: Placement) {
-    if ((e.button !== 0 && e.button !== 1) || (e.target as HTMLElement).closest('button, input, a')) return
-    if (tool === 'hand' || e.button === 1 || !p) {
+    if ((e.button !== 0 && e.button !== 1)) return
+    const t = e.target as HTMLElement
+    if (t.closest('button, input, a, .route-hit, .route-label, .link-pop, .frame-draft, .frame-head')) return
+    if (p) setSelectedId(p.id)
+    if (!p) closeLinkEdit()
+    if ((tool === 'frame' || e.shiftKey) && e.button === 0 && !p) {
+      const at = world(e.clientX, e.clientY)
+      marqueeRef.current = { start: at }
+      setMarquee({ x1: at.x, y1: at.y, x2: at.x, y2: at.y })
+    } else if (tool === 'hand' || e.button === 1 || !p) {
       if (p) e.stopPropagation()
       panning.current = { start: { x: e.clientX, y: e.clientY }, pan }
     } else {
@@ -171,15 +361,83 @@ export function Canvas(props: Props) {
         dx: 0,
         dy: 0,
         moved: false,
-        before: false,
+        alt: e.altKey,
+        side: 'left',
       }
     }
     box.current?.setPointerCapture(e.pointerId)
+  }
+  function startPort(e: ReactPointerEvent, p: Placement, from: DragSide) {
+    e.stopPropagation()
+    e.preventDefault()
+    porting.current = { from, segmentId: p.segmentId, sourceId: p.id }
+    const at = world(e.clientX, e.clientY)
+    setPortDrag({ from, segmentId: p.segmentId, x: at.x, y: at.y })
+    box.current?.setPointerCapture(e.pointerId)
+  }
+  function startFramePort(e: ReactPointerEvent, frame: { id: string }, from: DragSide) {
+    e.stopPropagation()
+    e.preventDefault()
+    porting.current = { from, segmentId: '', sourceId: frame.id, frameId: frame.id }
+    const at = world(e.clientX, e.clientY)
+    setFramePortDrag({ frameId: frame.id, x: at.x, y: at.y })
+    box.current?.setPointerCapture(e.pointerId)
+  }
+  function startFrameDrag(e: ReactPointerEvent, frame: { id: string; memberIds: string[] }) {
+    if ((e.target as HTMLElement).closest('input, button, a')) return
+    e.stopPropagation()
+    const members = doc.items.filter((p) => frame.memberIds.includes(p.id))
+    if (!members.length) return
+    frameDragRef.current = {
+      frameId: frame.id,
+      start: { x: e.clientX, y: e.clientY },
+      members: new Map(members.map((p) => [p.id, basePos(p)])),
+    }
+    setFrameDrag({ frameId: frame.id, dx: 0, dy: 0 })
+    box.current?.setPointerCapture(e.pointerId)
+  }
+  function rowUnderPoint(clientX: number, clientY: number) {
+    for (const el of document.elementsFromPoint(clientX, clientY)) {
+      const row = (el as HTMLElement).closest?.('[data-row-drop-index]')
+      if (row) {
+        return {
+          el: row as HTMLElement,
+          segmentId: row.getAttribute('data-segment-id') ?? '',
+          line: Number(row.getAttribute('data-row-drop-index')) || 0,
+          text: row.getAttribute('data-row-text') ?? '',
+        }
+      }
+    }
+    return undefined
+  }
+  function clearRowHighlight() {
+    if (rowHighlightRef.current) {
+      rowHighlightRef.current.classList.remove('is-row-drop-target')
+      rowHighlightRef.current.removeAttribute('data-hint')
+      rowHighlightRef.current = undefined
+    }
   }
   function pointerMove(e: ReactPointerEvent) {
     if (panning.current) {
       const p = panning.current
       setPan({ x: p.pan.x + e.clientX - p.start.x, y: p.pan.y + e.clientY - p.start.y })
+      return
+    }
+    if (porting.current) {
+      const at = world(e.clientX, e.clientY)
+      if (porting.current.frameId) setFramePortDrag((prev) => (prev ? { ...prev, x: at.x, y: at.y } : prev))
+      else setPortDrag((prev) => (prev ? { ...prev, x: at.x, y: at.y } : prev))
+      return
+    }
+    if (marqueeRef.current) {
+      const at = world(e.clientX, e.clientY)
+      setMarquee({ x1: marqueeRef.current.start.x, y1: marqueeRef.current.start.y, x2: at.x, y2: at.y })
+      return
+    }
+    if (frameDragRef.current) {
+      const dx = (e.clientX - frameDragRef.current.start.x) / zoom
+      const dy = (e.clientY - frameDragRef.current.start.y) / zoom
+      setFrameDrag({ frameId: frameDragRef.current.frameId, dx, dy })
       return
     }
     const d = moving.current
@@ -188,27 +446,34 @@ export function Canvas(props: Props) {
     if (exploded) return
     const dx = (e.clientX - d.start.x) / zoom,
       dy = (e.clientY - d.start.y) / zoom
-    const at = world(e.clientX, e.clientY)
-    const group = items.find((i) => i.id === d.id)?.groupId
-    const target = magnet
-      ? items.find(
-          (p) =>
-            p.id !== d.id &&
-            (!group || group !== p.groupId) &&
-            at.x >= basePos(p).x - 12 &&
-            at.x <= basePos(p).x + WIDTH + 12 &&
-            at.y >= basePos(p).y - 18 &&
-            at.y <= basePos(p).y + (heights[p.id] || 180) + 18,
-        )
-      : undefined
-    moving.current = {
-      ...d,
-      dx,
-      dy,
-      moved: true,
-      target: target?.id,
-      before: !!target && at.y < basePos(target).y + (heights[target.id] || 180) / 2,
+      const group = items.find((i) => i.id === d.id)?.groupId
+      const draggedX = d.base.x + dx,
+        draggedY = d.base.y + dy
+      let target: Placement | undefined
+      let side: DragSide = 'left'
+      if (magnet) {
+        const snap = findMagnetTarget(items, stackedBasePositions, heights, d.id, { x: draggedX, y: draggedY })
+        if (snap && (!group || items.find((p) => p.id === snap.targetId)?.groupId !== group)) {
+          target = items.find((p) => p.id === snap.targetId)
+          side = snap.side
+        }
+      }
+    const rowHit = rowUnderPoint(e.clientX, e.clientY)
+    let rowTarget: Drag['rowTarget']
+    if (rowHit) {
+      const source = items.find((p) => p.id === d.id)
+      const title = source ? placementTitle(ws.segments[source.segmentId], source) : ''
+      if (rowHighlightRef.current !== rowHit.el) clearRowHighlight()
+      rowHighlightRef.current = rowHit.el
+      rowHit.el.setAttribute('data-hint', `松开以关联《${title}》`)
+      rowHit.el.classList.add('is-row-drop-target')
+      setGhost({ x: e.clientX, y: e.clientY, title })
+      rowTarget = { segmentId: rowHit.segmentId, line: rowHit.line, text: rowHit.text }
+    } else {
+      clearRowHighlight()
+      setGhost(undefined)
     }
+    moving.current = { ...d, dx, dy, moved: true, alt: e.altKey, target: target?.id, side, rowTarget }
     setDrag({ ...moving.current })
   }
   function end(cancel = false) {
@@ -216,6 +481,8 @@ export function Canvas(props: Props) {
     moving.current = undefined
     panning.current = undefined
     setDrag(undefined)
+    setGhost(undefined)
+    clearRowHighlight()
     if (!d || cancel) return
     const p = items.find((p) => p.id === d.id)
     if (!p) return
@@ -223,60 +490,158 @@ export function Canvas(props: Props) {
       props.onInspect(p)
       return
     }
-    if (d.target) props.onJoin(d.id, d.target, d.before, heights)
-    else props.onMove(d.id, Math.round(p.x + d.dx), Math.round(p.y + d.dy))
+    if (d.rowTarget) {
+      props.onRowDrop(p, d.rowTarget.segmentId, d.rowTarget.line, d.rowTarget.text)
+      return
+    }
+    if (d.target) props.onRelate(d.id, d.target, d.side, heights)
+    else props.onMove(d.id, Math.round(d.base.x + d.dx), Math.round(d.base.y + d.dy), d.alt)
   }
-  const nodes = new Map(items.map((p) => [p.segmentId, p]))
-  const edges = props.links.flatMap((link) => {
-    const a = nodes.get(link.a),
-      b = nodes.get(link.b)
-    if (!a || !b) return []
-    const ap = position(a),
-      bp = position(b)
-    const rightward = Math.abs(ap.x - bp.x) > WIDTH * 0.67
-    const dir = (rightward ? ap.x < bp.x : ap.y < bp.y) ? 1 : -1
-    const ah = heights[a.id] || 166,
-      bh = heights[b.id] || 166
-    const x1 = ap.x + (rightward ? (dir === 1 ? WIDTH : 0) : WIDTH / 2),
-      y1 = ap.y + (rightward ? ah / 2 : dir === 1 ? ah : 0)
-    const x2 = bp.x + (rightward ? (dir === 1 ? 0 : WIDTH) : WIDTH / 2),
-      y2 = bp.y + (rightward ? bh / 2 : dir === 1 ? 0 : bh)
-    const bend = Math.max(25, Math.min(100, Math.abs(rightward ? x2 - x1 : y2 - y1) * 0.55)) * dir
-    return [
-      {
-        key: a.id + b.id,
-        path:
-          'M ' +
-          x1 +
-          ' ' +
-          y1 +
-          ' C ' +
-          (x1 + (rightward ? bend : 0)) +
-          ' ' +
-          (y1 + (rightward ? 0 : bend)) +
-          ' ' +
-          (x2 - (rightward ? bend : 0)) +
-          ' ' +
-          (y2 - (rightward ? 0 : bend)) +
-          ' ' +
-          x2 +
-          ' ' +
-          y2,
-        x1,
-        y1,
-        x2,
-        y2,
-      },
-    ]
-  })
+  function handlePointerUp(e: ReactPointerEvent) {
+    if (porting.current) {
+      const port = porting.current
+      porting.current = undefined
+      const at = world(e.clientX, e.clientY)
+      const target = items.find(
+        (p) =>
+          p.id !== port.sourceId &&
+          at.x >= basePos(p).x - 8 &&
+          at.x <= basePos(p).x + WIDTH + 8 &&
+          at.y >= basePos(p).y - 8 &&
+          at.y <= basePos(p).y + (heights[p.id] || 180) + 8,
+      )
+      if (target) {
+        const base = basePos(target),
+          h = heights[target.id] || 180
+        const relX = at.x - base.x,
+          relY = at.y - base.y
+        const kind: LinkKind =
+          relX < WIDTH * 0.25 || relX > WIDTH * 0.75 ? 'parallel' : relY < h * 0.5 ? 'derive' : 'hierarchy'
+        if (port.frameId) {
+          const members = doc.items.filter((p) => frameIdOf.get(p.id) === port.frameId)
+          for (const member of members) if (member.segmentId !== target.segmentId) props.onLink(member.segmentId, target.segmentId, 'derive')
+        } else {
+          props.onLink(port.segmentId, target.segmentId, kind)
+        }
+      }
+      setPortDrag(undefined)
+      setFramePortDrag(undefined)
+      return
+    }
+    if (frameDragRef.current) {
+      const drag = frameDragRef.current
+      frameDragRef.current = undefined
+      const positions = new Map<string, Position>()
+      for (const [id, base] of drag.members) {
+        const current = frameDrag
+        positions.set(id, {
+          x: Math.round(base.x + (current ? current.dx : 0)),
+          y: Math.round(base.y + (current ? current.dy : 0)),
+        })
+      }
+      setFrameDrag(undefined)
+      props.onApplyPositions(positions)
+      return
+    }
+    if (marqueeRef.current) {
+      marqueeRef.current = undefined
+      finishMarquee()
+      return
+    }
+    end()
+  }
+  function handlePointerCancel() {
+    porting.current = undefined
+    setPortDrag(undefined)
+    setFramePortDrag(undefined)
+    frameDragRef.current = undefined
+    setFrameDrag(undefined)
+    marqueeRef.current = undefined
+    setMarquee(undefined)
+    end(true)
+  }
+  function finishMarquee() {
+    const rect = marquee
+    setMarquee(undefined)
+    if (!rect) return
+    const x1 = Math.min(rect.x1, rect.x2),
+      x2 = Math.max(rect.x1, rect.x2)
+    const y1 = Math.min(rect.y1, rect.y2),
+      y2 = Math.max(rect.y1, rect.y2)
+    const memberIds = visibleItems
+      .filter((p) => {
+        const base = basePos(p)
+        const h = heights[p.id] || 180
+        return base.x + WIDTH >= x1 && base.x <= x2 && base.y + h >= y1 && base.y <= y2
+      })
+      .map((p) => p.id)
+    if (memberIds.length >= 2) {
+      setFrameTitle('宣纸组框')
+      setFrameDraft({ memberIds, x: x1, y: y1 - 40 })
+    }
+  }
+  function reorder(scope: 'cluster' | 'global') {
+    const before = new Map(items.map((p) => [p.id, { x: p.x, y: p.y }]))
+    layoutUndo.current.push(before)
+    if (scope === 'global') {
+      const positions = computeLayeredLayout(doc, props.links, heights, 'global', props.spacingScale ?? 1)
+      props.onApplyPositions(positions)
+      fit()
+    } else {
+      const seed = selectedId ?? hoveredId ?? items[0]?.id ?? ''
+      const positions = computeLayeredLayout(doc, props.links, heights, { kind: 'cluster', seedPlacementId: seed }, props.spacingScale ?? 1)
+      props.onApplyPositions(positions)
+    }
+  }
+  function undoLayout() {
+    const before = layoutUndo.current.pop()
+    if (before) props.onApplyPositions(before)
+  }
+  const undoRef = useRef(undoLayout)
+  undoRef.current = undoLayout
+  const removeSelectedRef = useRef<() => void>(() => {})
+  removeSelectedRef.current = () => {
+    if (selectedLink) {
+      props.onRemoveLink(selectedLink.a, selectedLink.b)
+      closeLinkEdit()
+    }
+  }
+  useEffect(() => {
+    if (!props.layoutRequest || props.layoutRequest === handledLayoutRequest.current) return
+    handledLayoutRequest.current = props.layoutRequest
+    reorder('global')
+  }, [props.layoutRequest])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const active = (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable=true]')
+      if (active || document.querySelector('.modal-backdrop')) return
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        undoRef.current()
+        return
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedLink) {
+        e.preventDefault()
+        removeSelectedRef.current()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selectedLink])
   return (
     <div
-      className={'canvas ' + (tool === 'hand' ? 'pan-mode' : '') + (exploded ? ' exploded' : '')}
+      className={
+        'canvas ' +
+        (tool === 'hand' ? 'pan-mode' : '') +
+        (drag ? ' dragging-card' : '') +
+        (exploded ? ' exploded' : '') +
+        (semanticZoom ? ' semantic' : '')
+      }
       ref={box}
       onPointerDown={(e) => start(e)}
       onPointerMove={pointerMove}
-      onPointerUp={() => end()}
-      onPointerCancel={() => end(true)}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onWheel={(e) => {
         if (e.ctrlKey || e.metaKey) changeZoom(zoom * (e.deltaY > 0 ? 0.92 : 1.08))
         else setPan((v) => ({ x: v.x - e.deltaX, y: v.y - e.deltaY }))
@@ -307,14 +672,111 @@ export function Canvas(props: Props) {
         className="canvas-world"
         style={{ transform: 'translate(' + offset.x + 'px,' + offset.y + 'px) scale(' + zoom + ')' }}
       >
+        {frames.map((frame) => {
+          const members = visibleItems.filter((p) => frame.memberIds.includes(p.id))
+          if (!members.length) return null
+          const xs = members.map((p) => position(p).x),
+            ys = members.map((p) => position(p).y)
+          const left = Math.min(...xs) - 18,
+            top = Math.min(...ys) - 36
+          const right = Math.max(...xs.map((x, i) => x + WIDTH)) + 18
+          const bottom = Math.max(...ys.map((y, i) => y + (heights[members[i].id] || 180))) + 18
+          return (
+            <div
+              key={frame.id}
+              className={'frame-box' + (frame.collapsed ? ' collapsed' : '')}
+              style={{ left, top, width: right - left, height: bottom - top }}
+            >
+              <div className="frame-head" onPointerDown={(e) => startFrameDrag(e, frame)}>
+                <SquareDashed size={13} />
+                <input
+                  value={frame.title}
+                  onChange={(e) => props.onUpdateFrame(frame.id, { title: e.target.value })}
+                />
+                <span className="frame-count">{frame.memberIds.length}</span>
+                <button
+                  title={frame.collapsed ? '展开组框' : '折叠组框'}
+                  onClick={() => props.onUpdateFrame(frame.id, { collapsed: !frame.collapsed })}
+                >
+                  {frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                </button>
+                <button title="解散组框" onClick={() => props.onRemoveFrame(frame.id)}>
+                  <X size={14} />
+                </button>
+              </div>
+              <span className="frame-port frame-port-bottom" onPointerDown={(e) => startFramePort(e, frame, 'bottom')} />
+            </div>
+          )
+        })}
+        {collapsedSummaries.map(({ frame, anchor, count }) => (
+          <div
+            key={frame.id}
+            className="frame-summary card"
+            style={{ left: anchor.x, top: anchor.y, width: WIDTH }}
+          >
+            <div className="frame-summary-head">
+              <SquareDashed size={13} />
+              <span className="frame-summary-title">{frame.title}</span>
+              <span className="frame-summary-count">+{count}</span>
+            </div>
+            <div className="frame-summary-foot">
+              <button onClick={() => props.onUpdateFrame(frame.id, { collapsed: false })}>
+                <ChevronDown size={13} /> 展开组框
+              </button>
+              <button title="解散组框" onClick={() => props.onRemoveFrame(frame.id)}>
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        ))}
         <svg className="connections" aria-hidden="true">
-          {edges.map((e) => (
-            <g key={e.key}>
-              <path d={e.path} />
-            </g>
-          ))}
+          {routes.map((route) => {
+            const link = linkFor(route.a, route.b)
+            const dimmed = focusMode && focusSegments && !focusSegments.has(route.a) && !focusSegments.has(route.b)
+            const focused = focusMode && focusSegments && (focusSegments.has(route.a) || focusSegments.has(route.b))
+            const selected = selectedLink && selectedLink.a === route.a && selectedLink.b === route.b
+            return (
+              <g
+                key={route.a + '→' + route.b}
+                className={
+                  'route-' + route.kind + (selected ? ' route-selected' : '') + (dimmed ? ' dimmed' : focused ? ' focused' : '')
+                }
+              >
+                <path
+                  d={route.path}
+                  className="route-hit"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
+                  onDoubleClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
+                />
+                <path d={route.path} className="route-visible" />
+                {route.endX !== undefined && (
+                  <circle cx={route.endX} cy={route.endY} r="3.2" className="route-anchor" />
+                )}
+                {(link?.label || route.rowCount > 0) &&
+                  (() => {
+                    const text = link?.label ? link.label : '含 ' + route.rowCount + ' 处行关联'
+                    const w = Math.max(48, text.length * 11 + 20)
+                    return (
+                      <g
+                        className="route-label"
+                        transform={'translate(' + route.labelX + ',' + route.labelY + ')'}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
+                        onDoubleClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
+                      >
+                        <rect x={-w / 2} y="-11" width={w} height="22" rx="7" />
+                        <text textAnchor="middle" dy="3.5">
+                          {text}
+                        </text>
+                      </g>
+                    )
+                  })()}
+              </g>
+            )
+          })}
         </svg>
-        {items.map((p) => {
+        {visibleItems.map((p) => {
           const s = ws.segments[p.segmentId]
           if (!s) return null
           const kind = types[s.kind],
@@ -322,6 +784,13 @@ export function Canvas(props: Props) {
             pt = position(p),
             external = !!p.reference || s.documentId !== doc.id
           const num = (props.order ? props.order.indexOf(p.id) : doc.items.findIndex((i) => i.id === p.id)) + 1
+          const children = descendantCount(p.id)
+          const dimmed = focusMode && focusSegments && !focusSegments.has(p.segmentId) && hoveredId !== p.id
+          const focused = focusMode && focusSegments && (focusSegments.has(p.segmentId) || hoveredId === p.id)
+          const isDragged = drag?.id === p.id && drag.target
+          const isTarget = drag?.target === p.id
+          const draggedEdge = isDragged ? (drag.side === 'left' ? 'right' : 'left') : undefined
+          const targetEdge = isTarget ? (drag.side === 'left' ? 'left' : 'right') : undefined
           return (
             <article
               key={p.id}
@@ -332,13 +801,18 @@ export function Canvas(props: Props) {
                 if (el) cards.current.set(p.id, el)
                 else cards.current.delete(p.id)
               }}
+              onMouseEnter={() => setHoveredId(p.id)}
+              onMouseLeave={() => setHoveredId((cur) => (cur === p.id ? undefined : cur))}
               className={
                 'card color-' +
                 s.color +
                 (!exploded && p.groupId ? ' joined' : '') +
                 (drag?.id === p.id ? ' dragging' : '') +
-                (drag?.target === p.id ? ' target' : '') +
-                (external ? ' reference' : '')
+                (isTarget ? ' target' : '') +
+                (external ? ' reference' : '') +
+                (draggedEdge ? ' edge-glow-' + draggedEdge : '') +
+                (targetEdge ? ' edge-glow-' + targetEdge : '') +
+                (dimmed ? ' dimmed' : focused ? ' focused' : '')
               }
               style={{ transform: 'translate(' + pt.x + 'px,' + pt.y + 'px)', width: WIDTH }}
               onPointerDown={(e) => start(e, p)}
@@ -353,12 +827,15 @@ export function Canvas(props: Props) {
                 }
               }}
             >
+              {!exploded && (
+                <span className="card-port port-bottom" onPointerDown={(e) => startPort(e, p, 'bottom')} />
+              )}
               <div className="card-head">
                 <span className="card-kind">
                   <Icon size={13} />
                   {external ? (s.documentId === doc.id ? '片段引用' : '跨文档引用') : kind.label}
                 </span>
-                <span className="card-seq">{String(num).padStart(2, '0')}</span>
+                <span className="card-seq">{String(Math.max(1, num)).padStart(2, '0')}</span>
                 <button className="more-card" title="碎片详情" onClick={() => props.onInspect(p)}>
                   <MoreHorizontal size={17} />
                 </button>
@@ -387,23 +864,155 @@ export function Canvas(props: Props) {
                   ) : null}
                 </span>
               </div>
-              {drag?.target === p.id && (
-                <div className={'snap-indicator ' + (drag.before ? 'before' : 'after')}>
+              {children > 0 && !exploded && (
+                <button
+                  className={'collapse-toggle' + (p.collapsed ? ' collapsed' : '')}
+                  title={p.collapsed ? '展开子树' : '折叠子树'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onToggleCollapse(p.id)
+                  }}
+                >
+                  {p.collapsed ? (
+                    <>
+                      <ChevronDown size={13} /> +{children}
+                    </>
+                  ) : (
+                    <ChevronUp size={13} />
+                  )}
+                </button>
+              )}
+              {isTarget && (
+                <div className={'snap-indicator side-' + drag.side}>
                   <Magnet size={13} />
-                  松开后拼接到{drag.before ? '前' : '后'}方
+                  {sideLabel[drag.side]}
                 </div>
               )}
             </article>
           )
         })}
-        <svg className="connections ports" aria-hidden="true">
-          {edges.map((e) => (
-            <g key={e.key}>
-              <circle cx={e.x1} cy={e.y1} r="3.3" />
-              <circle cx={e.x2} cy={e.y2} r="3.3" />
-            </g>
-          ))}
-        </svg>
+        {portDrag &&
+          (() => {
+            const source = porting.current ? items.find((p) => p.id === porting.current!.sourceId) : undefined
+            if (!source) return null
+            const sp = position(source)
+            const sx = sp.x + WIDTH / 2
+            const sy = sp.y + (heights[source.id] || 180) / 2
+            return (
+              <svg className="connections ports" aria-hidden="true">
+                <line x1={sx} y1={sy} x2={portDrag.x} y2={portDrag.y} className="port-line" />
+              </svg>
+            )
+          })()}
+        {framePortDrag &&
+          (() => {
+            const frame = doc.frames?.find((f) => f.id === framePortDrag.frameId)
+            if (!frame) return null
+            const members = doc.items.filter((p) => frame.memberIds.includes(p.id))
+            const sx = members.length ? Math.min(...members.map((p) => position(p).x)) + WIDTH / 2 : framePortDrag.x
+            const sy = members.length ? Math.min(...members.map((p) => position(p).y)) : framePortDrag.y
+            return (
+              <svg className="connections ports" aria-hidden="true">
+                <line x1={sx} y1={sy} x2={framePortDrag.x} y2={framePortDrag.y} className="port-line" />
+              </svg>
+            )
+          })()}
+        {(portDrag || framePortDrag) && (
+          <div
+            className="port-hint"
+            style={{
+              left: (portDrag?.x ?? framePortDrag!.x) + 16,
+              top: (portDrag?.y ?? framePortDrag!.y) + 16,
+            }}
+          >
+            松手建立推演 / 纵深 / 平行连线
+          </div>
+        )}
+        {linkEdit && (
+          <div
+            className="link-pop"
+            style={{ left: linkEdit.x, top: linkEdit.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="link-pop-title">连线设置</div>
+            <div className="link-pop-kinds">
+              {(
+                [
+                  ['hierarchy', '纵深'],
+                  ['derive', '推演'],
+                  ['parallel', '平行'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  className={linkFor(linkEdit.a, linkEdit.b)?.kind === value ? 'on' : ''}
+                  onClick={() => props.onUpdateLink(linkEdit.a, linkEdit.b, { kind: value })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <input
+              ref={linkLabelInputRef}
+              className="link-pop-label"
+              value={linkLabel}
+              placeholder="短注（2–4 字）"
+              onChange={(e) => setLinkLabel(e.target.value)}
+              onBlur={() => props.onUpdateLink(linkEdit.a, linkEdit.b, { label: linkLabel.trim() || undefined })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+              }}
+            />
+            <div className="link-pop-actions">
+              <button
+                className="danger"
+                onClick={() => {
+                  props.onRemoveLink(linkEdit.a, linkEdit.b)
+                  closeLinkEdit()
+                }}
+              >
+                删除连线
+              </button>
+              <button onClick={closeLinkEdit}>关闭</button>
+            </div>
+          </div>
+        )}
+        {frameDraft && (
+          <div className="frame-draft" style={{ left: frameDraft.x, top: frameDraft.y }}>
+            <input
+              autoFocus
+              value={frameTitle}
+              onChange={(e) => setFrameTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                  setFrameDraft(undefined)
+                }
+                if (e.key === 'Escape') setFrameDraft(undefined)
+              }}
+            />
+            <button
+              onClick={() => {
+                props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                setFrameDraft(undefined)
+              }}
+            >
+              打包为组框
+            </button>
+            <button onClick={() => setFrameDraft(undefined)}>取消</button>
+          </div>
+        )}
+        {marquee && (
+          <div
+            className="marquee"
+            style={{
+              left: Math.min(marquee.x1, marquee.x2),
+              top: Math.min(marquee.y1, marquee.y2),
+              width: Math.abs(marquee.x2 - marquee.x1),
+              height: Math.abs(marquee.y2 - marquee.y1),
+            }}
+          />
+        )}
       </div>
       {!items.length && (
         <div className="canvas-empty">
@@ -435,12 +1044,11 @@ export function Canvas(props: Props) {
         >
           <MousePointer2 />
         </IconButton>
-        <IconButton
-          label="平移画布"
-          className={tool === 'hand' ? 'tool-active' : ''}
-          onClick={() => setTool('hand')}
-        >
+        <IconButton label="平移画布" className={tool === 'hand' ? 'tool-active' : ''} onClick={() => setTool('hand')}>
           <Hand />
+        </IconButton>
+        <IconButton label="框选成组" className={tool === 'frame' ? 'tool-active' : ''} onClick={() => setTool('frame')}>
+          <Frame />
         </IconButton>
         <i />
         <IconButton label="在画布添加碎片" onClick={() => props.onNew()}>
@@ -454,6 +1062,21 @@ export function Canvas(props: Props) {
         >
           <Magnet />
         </IconButton>
+        <IconButton
+          label="脉络聚光"
+          aria-pressed={focusMode}
+          className={focusMode ? 'tool-active' : ''}
+          onClick={() => setFocusMode(!focusMode)}
+        >
+          <Scan />
+        </IconButton>
+        <i />
+        <IconButton label="理顺当前簇" onClick={() => reorder('cluster')}>
+          <GitMerge />
+        </IconButton>
+        <IconButton label="全局理序" onClick={() => reorder('global')}>
+          <Workflow />
+        </IconButton>
       </div>
       {items.length > 0 && (
         <button
@@ -464,7 +1087,7 @@ export function Canvas(props: Props) {
         >
           <svg viewBox={[minX, minY, fitW, fitH].join(' ')} aria-label="画布导航图">
             <rect className="mini-bg" x={minX + 2} y={minY + 2} width={fitW - 4} height={fitH - 4} rx="25" />
-            {items.map((p) => (
+            {visibleItems.map((p) => (
               <rect
                 key={p.id}
                 x={basePos(p).x}
@@ -478,6 +1101,14 @@ export function Canvas(props: Props) {
           </svg>
         </button>
       )}
+      {ghost &&
+        createPortal(
+          <div className="row-drop-ghost" style={{ left: ghost.x, top: ghost.y }}>
+            <Link2 size={13} />
+            {ghost.title}
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

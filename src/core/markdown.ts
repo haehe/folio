@@ -11,11 +11,11 @@ import { reanchor } from './slices'
 import { getDocument, namedConcepts } from './workspace'
 
 type SegmentMeta = Pick<Segment, 'color' | 'kind' | 'source' | 'createdAt' | 'updatedAt'>
-type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin'>
+type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed'>
 interface Index {
   version: 1
   order: string[]
-  documents: Partial<Record<string, Pick<NoteDocument, 'createdAt' | 'updatedAt' | 'pdfSource'>>>
+  documents: Partial<Record<string, Pick<NoteDocument, 'createdAt' | 'updatedAt' | 'pdfSource' | 'frames'>>>
   segments: Partial<Record<string, SegmentMeta>>
   placements: Partial<Record<string, PlacementMeta>>
   links: Link[]
@@ -85,6 +85,7 @@ export function serializeWorkspace(ws: Workspace): Record<string, string> {
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
       ...(doc.pdfSource ? { pdfSource: doc.pdfSource } : {}),
+      ...(doc.frames ? { frames: doc.frames } : {}),
     }
     const chunks = [`# ${doc.title}`]
     if (doc.description) chunks.push(writeContent(doc.description))
@@ -289,6 +290,16 @@ export function parseWorkspace(files: Record<string, string>): Workspace {
         throw new Error(`《${doc.title}》引用的原始块缺失：${item.segmentId}`)
   for (const doc of ws.documents)
     doc.items = doc.items.map((item) => reanchor(item, ws.segments[item.segmentId]))
+  // 组框成员必须指向真实存在的位置；解析时清理失效成员与空组框。
+  for (const doc of ws.documents) {
+    if (!doc.frames?.length) continue
+    const ids = new Set(doc.items.map((item) => item.id))
+    const frames = doc.frames
+      .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => ids.has(id)) }))
+      .filter((frame) => frame.memberIds.length > 0)
+    if (frames.length) doc.frames = frames
+    else delete doc.frames
+  }
   // Tags and wikilinks added by an external editor create the same addressable concept pages as in-app edits.
   const normalize = (text: string) => text.trim().normalize('NFC').toLocaleLowerCase()
   const concepts = new Set(

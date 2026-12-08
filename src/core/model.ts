@@ -50,6 +50,8 @@ export interface Placement extends Position {
   slice?: string
   /** Last free position before joining a group, used by the thought-chain view. */
   origin?: Position
+  /** Folded state of the depth subtree rooted at this card. */
+  collapsed?: boolean
 }
 export interface NoteDocument {
   id: string
@@ -58,12 +60,41 @@ export interface NoteDocument {
   description: string
   pdfSource?: Source
   items: Placement[]
+  /** 宣纸组框：把多张卡片打包成一个可折叠、可整体移动的视觉分组。 */
+  frames?: CanvasFrame[]
   createdAt: string
   updatedAt: string
 }
+/** 画布有向边类型：纵深层级、推演汇合、平行参照。 */
+export type LinkKind = 'hierarchy' | 'derive' | 'parallel'
+/** 行级溯源引用：把某条连线绑定到两张卡片的特定正文行。 */
+export interface RowLinkRef {
+  id: string
+  sourceAnchor?: SliceAnchor
+  targetAnchor: SliceAnchor
+  /** 未指定来源行时整卡作为来源。 */
+  sourceWholeCard?: boolean
+}
+/**
+ * 有向边 `a -> b`。例如母概念 `a` -> 子概念 `b`、前提 `a` -> 结论 `b`。
+ * 老数据没有 `kind` 时按无向 / parallel 兼容显示处理。
+ */
 export interface Link {
   a: string
   b: string
+  id?: string
+  kind?: LinkKind
+  label?: string
+  documentId?: string
+  rowRefs?: RowLinkRef[]
+}
+export interface CanvasFrame {
+  id: string
+  title: string
+  /** 存储 `Placement.id` 列表。 */
+  memberIds: string[]
+  collapsed?: boolean
+  color?: BubbleColor
 }
 export type HistoryAction = 'create' | 'reference' | 'magnetize' | 'detach' | 'remove'
 export interface HistoryEntry {

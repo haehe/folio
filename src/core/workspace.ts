@@ -1,18 +1,22 @@
 import {
   emptyWorkspace,
   uid,
+  type CanvasFrame,
   type DocumentKind,
   type HistoryAction,
   type Link,
+  type LinkKind,
   type NoteDocument,
   type Placement,
   type Position,
+  type RowLinkRef,
   type Segment,
   type SegmentDraft,
+  type SliceAnchor,
   type Workspace,
 } from './model'
 import { plugins, type LayoutEdge } from './plugins'
-import { reanchor } from './slices'
+import { anchorLine, reanchor, reanchorAnchor } from './slices'
 import { cardHeight, grouped, settle, stackGap, type CardHeights } from './layout'
 
 const now = () => new Date().toISOString()
@@ -27,6 +31,40 @@ export function getDocument(ws: Workspace, id: string): NoteDocument {
   const doc = ws.documents.find((item) => item.id === id)
   if (!doc) throw new Error('找不到此文档')
   return doc
+}
+/** 过滤组框中已不存在的成员，并清理空组框。 */
+function pruneFrames(doc: NoteDocument): NoteDocument {
+  if (!doc.frames?.length) return doc
+  const ids = new Set(doc.items.map((p) => p.id))
+  const frames = doc.frames
+    .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => ids.has(id)) }))
+    .filter((frame) => frame.memberIds.length > 0)
+  return frames.length ? { ...doc, frames } : { ...doc, frames: undefined }
+}
+/** 编辑源正文后，把依赖该碎片的行级溯源锚点重新定位；目标行失效则平滑降级。 */
+function reanchorLinkRowRefs(links: Link[], segmentId: string, previous: Segment, updated: Segment): Link[] {
+  return links.map((link) => {
+    if (!link.rowRefs?.length || (link.a !== segmentId && link.b !== segmentId)) return link
+    const rowRefs: RowLinkRef[] = []
+    for (const ref of link.rowRefs) {
+      const targetAnchor =
+        link.b === segmentId ? reanchorAnchor(ref.targetAnchor, previous, updated) : ref.targetAnchor
+      if (!targetAnchor) continue
+      let sourceAnchor = ref.sourceAnchor
+      let sourceWholeCard = ref.sourceWholeCard
+      if (link.a === segmentId && !ref.sourceWholeCard && ref.sourceAnchor) {
+        sourceAnchor = reanchorAnchor(ref.sourceAnchor, previous, updated)
+        if (!sourceAnchor) sourceWholeCard = true
+      }
+      rowRefs.push({
+        id: ref.id,
+        targetAnchor,
+        sourceWholeCard,
+        ...(sourceAnchor && !sourceWholeCard ? { sourceAnchor } : {}),
+      })
+    }
+    return rowRefs.length ? { ...link, rowRefs } : { ...link, rowRefs: undefined }
+  })
 }
 function record(
   ws: Workspace,
@@ -178,6 +216,7 @@ export function editSegment(ws: Workspace, segmentId: string, patch: Partial<Seg
         items: doc.items.map((item) => (selected(item) ? reanchor(item, updated, source) : item)),
       }
     })
+    result.links = reanchorLinkRowRefs(result.links, segmentId, source, updated)
   }
   return touchConcepts(result, updated)
 }
@@ -342,7 +381,7 @@ export function removePlacement(ws: Workspace, documentId: string, placementId: 
     throw new Error('此碎片仍有引用。请先移除相应文档中的引用。')
   const result = detach(ws, documentId, placementId),
     doc = getDocument(result, documentId)
-  const updated = { ...doc, items: doc.items.filter((p) => p.id !== placementId) },
+  const updated = pruneFrames({ ...doc, items: doc.items.filter((p) => p.id !== placementId) }),
     next = replaceDocument(result, updated)
   if (isOriginal) {
     next.segments = { ...next.segments }
@@ -371,7 +410,7 @@ export function removeDocument(ws: Workspace, documentId: string): Workspace {
     if (!ownedIds.has(id)) segments[id] = segment
   const documents = ws.documents
     .filter((doc) => doc.id !== documentId)
-    .map((doc) => ({ ...doc, items: doc.items.filter((item) => !ownedIds.has(item.segmentId)) }))
+    .map((doc) => pruneFrames({ ...doc, items: doc.items.filter((item) => !ownedIds.has(item.segmentId)) }))
   const links = ws.links.filter((link) => !ownedIds.has(link.a) && !ownedIds.has(link.b))
   const history = ws.history.filter(
     (entry) =>
@@ -468,3 +507,196 @@ export function autoLayout(
   return replaceDocument(ws, { ...doc, items: doc.items.map((p) => ({ ...p, ...positions.get(p.id)! })) })
 }
 export { emptyWorkspace }
+
+// —— 画布多维关系与宣纸组框（v0.2.0） ——
+
+/** 解析某张碎片作为「目标」时，来自各条边的行级溯源（已重新定位到当前正文行号）。 */
+export interface RowRefResolution {
+  refId: string
+  sourceSegmentId: string
+  sourceTitle: string
+  sourceWholeCard: boolean
+  sourceLine?: number
+  targetLine: number
+  /** 悬停预览要渲染的 Markdown 文本。 */
+  sourcePreview: string
+}
+export function rowRefsFor(ws: Workspace, targetSegmentId: string): RowRefResolution[] {
+  const target = ws.segments[targetSegmentId]
+  if (!target) return []
+  const result: RowRefResolution[] = []
+  for (const link of ws.links) {
+    if (link.b !== targetSegmentId || !link.rowRefs?.length) continue
+    const source = ws.segments[link.a]
+    if (!source) continue
+    for (const ref of link.rowRefs) {
+      const targetLine = anchorLine(target, ref.targetAnchor)
+      if (targetLine === undefined) continue
+      const sourceLine = ref.sourceWholeCard ? undefined : ref.sourceAnchor ? anchorLine(source, ref.sourceAnchor) : undefined
+      const lineText = source.body.split('\n')[sourceLine ?? 0]
+      const sourcePreview = ref.sourceWholeCard
+        ? [source.title, lineText].filter(Boolean).join('\n\n')
+        : (lineText ?? source.title)
+      result.push({
+        refId: ref.id,
+        sourceSegmentId: source.id,
+        sourceTitle: source.title,
+        sourceWholeCard: Boolean(ref.sourceWholeCard),
+        ...(sourceLine !== undefined ? { sourceLine } : {}),
+        targetLine,
+        sourcePreview,
+      })
+    }
+  }
+  return result
+}
+
+/** 建立或更新一条有向边 `a -> b`。同向已存在的边被合并，避免重复。 */
+export function upsertCanvasLink(
+  ws: Workspace,
+  documentId: string,
+  a: string,
+  b: string,
+  kind: LinkKind = 'derive',
+  label?: string,
+): Workspace {
+  if (a === b || !ws.segments[a] || !ws.segments[b]) return ws
+  const existing = ws.links.find((link) => link.a === a && link.b === b)
+  if (existing) {
+    const patch: Partial<Link> = { kind, documentId }
+    if (label !== undefined) patch.label = label
+    return { ...ws, links: ws.links.map((link) => (link === existing ? { ...link, ...patch } : link)) }
+  }
+  const link: Link = { id: uid('link'), a, b, kind, documentId }
+  if (label !== undefined) link.label = label
+  return { ...ws, links: [...ws.links, link] }
+}
+/** 切换连线类型或修改短注。 */
+export function updateCanvasLink(
+  ws: Workspace,
+  a: string,
+  b: string,
+  patch: Partial<Pick<Link, 'kind' | 'label'>>,
+): Workspace {
+  return {
+    ...ws,
+    links: ws.links.map((link) => (link.a === a && link.b === b ? { ...link, ...patch } : link)),
+  }
+}
+/** 删除一条有向边。 */
+export function removeCanvasLink(ws: Workspace, a: string, b: string): Workspace {
+  return { ...ws, links: ws.links.filter((link) => !(link.a === a && link.b === b)) }
+}
+/** 给一条 `source -> target` 的推导边绑定行级溯源（合并到已有边或新建 `derive` 边）。 */
+export function addRowLink(
+  ws: Workspace,
+  documentId: string,
+  sourceSegmentId: string,
+  targetSegmentId: string,
+  ref: Omit<RowLinkRef, 'id'> & { id?: string },
+): Workspace {
+  if (sourceSegmentId === targetSegmentId || !ws.segments[sourceSegmentId] || !ws.segments[targetSegmentId])
+    return ws
+  const rowRef: RowLinkRef = {
+    id: ref.id ?? uid('row'),
+    targetAnchor: ref.targetAnchor,
+    sourceWholeCard: Boolean(ref.sourceWholeCard),
+    ...(ref.sourceAnchor && !ref.sourceWholeCard ? { sourceAnchor: ref.sourceAnchor } : {}),
+  }
+  const existing = ws.links.find((link) => link.a === sourceSegmentId && link.b === targetSegmentId)
+  if (existing) {
+    return {
+      ...ws,
+      links: ws.links.map((link) =>
+        link === existing
+          ? {
+              ...link,
+              kind: link.kind ?? 'derive',
+              documentId: link.documentId ?? documentId,
+              rowRefs: [...(link.rowRefs ?? []), rowRef],
+            }
+          : link,
+      ),
+    }
+  }
+  return {
+    ...ws,
+    links: [
+      ...ws.links,
+      { id: uid('link'), a: sourceSegmentId, b: targetSegmentId, kind: 'derive', documentId, rowRefs: [rowRef] },
+    ],
+  }
+}
+/** 解除某条边上的单个行级关联。 */
+export function removeRowLink(ws: Workspace, a: string, b: string, rowRefId: string): Workspace {
+  return {
+    ...ws,
+    links: ws.links.map((link) => {
+      if (link.a !== a || link.b !== b || !link.rowRefs?.length) return link
+      const rowRefs = link.rowRefs.filter((ref) => ref.id !== rowRefId)
+      if (rowRefs.length === link.rowRefs.length) return link
+      return { ...link, rowRefs: rowRefs.length ? rowRefs : undefined }
+    }),
+  }
+}
+/** 把多张卡片打包为宣纸组框。成员同时只会属于一个组框。 */
+export function createCanvasFrame(
+  ws: Workspace,
+  documentId: string,
+  title: string,
+  memberIds: string[] = [],
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  const name = title.trim()
+  if (!name) throw new Error('请为组框拟一个眉题')
+  const members = [...new Set(memberIds.filter((id) => doc.items.some((p) => p.id === id)))]
+  const frames = (doc.frames ?? [])
+    .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => !members.includes(id)) }))
+    .filter((frame) => frame.memberIds.length > 0)
+  return replaceDocument(ws, { ...doc, frames: [...frames, { id: uid('frame'), title: name, memberIds: members }] })
+}
+/** 修改组框眉题、折叠态或颜色。 */
+export function updateCanvasFrame(
+  ws: Workspace,
+  documentId: string,
+  frameId: string,
+  patch: Partial<Pick<CanvasFrame, 'title' | 'collapsed' | 'color'>>,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  if (!doc.frames?.length) return ws
+  if (patch.title !== undefined && !patch.title.trim()) throw new Error('请为组框拟一个眉题')
+  return replaceDocument(ws, {
+    ...doc,
+    frames: doc.frames.map((frame) => (frame.id === frameId ? { ...frame, ...patch } : frame)),
+  })
+}
+/** 解散组框（保留成员卡片）。 */
+export function removeCanvasFrame(ws: Workspace, documentId: string, frameId: string): Workspace {
+  const doc = getDocument(ws, documentId)
+  if (!doc.frames?.length) return ws
+  const frames = doc.frames.filter((frame) => frame.id !== frameId)
+  return replaceDocument(ws, { ...doc, frames: frames.length ? frames : undefined })
+}
+/** 折叠 / 展开某张卡片下方的纵深子树。 */
+export function togglePlacementCollapse(ws: Workspace, documentId: string, placementId: string): Workspace {
+  const doc = getDocument(ws, documentId)
+  return replaceDocument(ws, {
+    ...doc,
+    items: doc.items.map((item) => (item.id === placementId ? { ...item, collapsed: !item.collapsed } : item)),
+  })
+}
+/** 批量落位卡片坐标（用于一键理序与平滑撤回）。 */
+export function applyCanvasPositions(
+  ws: Workspace,
+  documentId: string,
+  positions: ReadonlyMap<string, Position>,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  return replaceDocument(ws, {
+    ...doc,
+    items: doc.items.map((item) => {
+      const next = positions.get(item.id)
+      return next ? { ...item, x: next.x, y: next.y } : item
+    }),
+  })
+}

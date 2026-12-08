@@ -1,5 +1,13 @@
 import { parseWorkspace, serializeWorkspace } from './markdown'
-import { uid, type Link, type NoteDocument, type Placement, type Segment, type Workspace } from './model'
+import {
+  uid,
+  type CanvasFrame,
+  type Link,
+  type NoteDocument,
+  type Placement,
+  type Segment,
+  type Workspace,
+} from './model'
 
 /** 工作区数据包：网页版与桌面版之间互通的完整笔记库快照。 */
 export interface WorkspaceBundle {
@@ -100,7 +108,9 @@ function ownSignature(ws: Workspace, documentId: string): string {
     .join('\u0000')
 }
 function hasLink(links: Link[], a: string, b: string): boolean {
-  return links.some((link) => (link.a === a && link.b === b) || (link.a === b && link.b === a))
+  return links.some(
+    (link) => (link.a === a && link.b === b) || (!link.kind && link.a === b && link.b === a),
+  )
 }
 
 /**
@@ -118,6 +128,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   const segIds = new Set(Object.keys(current.segments))
   const placeIds = new Set(current.documents.flatMap((doc) => doc.items.map((item) => item.id)))
   const historyIds = new Set(current.history.map((entry) => entry.id))
+  const frameIds = new Set(current.documents.flatMap((doc) => (doc.frames ?? []).map((frame) => frame.id)))
 
   const fresh = (prefix: string, taken: Set<string>) => {
     let id = uid(prefix)
@@ -190,6 +201,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
     const targetId = mergeTarget.get(inDoc.id) ?? docIdMap.get(inDoc.id)!
     if (!docById.has(targetId)) {
       const created: NoteDocument = { ...inDoc, id: targetId, items: [] }
+      delete created.frames
       docById.set(targetId, created)
       resultDocs.push(created)
     }
@@ -223,18 +235,45 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
     }
   }
 
-  // 重映射双链与历史记录，跳过悬空引用与重复项。
+  const finalDocMap = new Map<string, string>()
+  for (const doc of incoming.documents) {
+    finalDocMap.set(doc.id, mergeTarget.get(doc.id) ?? docIdMap.get(doc.id) ?? doc.id)
+  }
+
+  // 重映射双链，保留方向、类型、短注与行级溯源；跳过悬空引用与重复项。
   for (const link of incoming.links) {
     const a = segIdMap.get(link.a)
     const b = segIdMap.get(link.b)
     if (!a || !b || !segments[a] || !segments[b]) continue
     if (hasLink(links, a, b)) continue
-    links.push({ a, b })
+    const documentId = link.documentId ? (finalDocMap.get(link.documentId) ?? link.documentId) : undefined
+    links.push({
+      ...link,
+      a,
+      b,
+      ...(documentId ? { documentId } : {}),
+      rowRefs: link.rowRefs ? link.rowRefs.map((ref) => ({ ...ref })) : undefined,
+    })
   }
-  const finalDocMap = new Map<string, string>()
-  for (const doc of incoming.documents) {
-    finalDocMap.set(doc.id, mergeTarget.get(doc.id) ?? docIdMap.get(doc.id) ?? doc.id)
+
+  // 合并宣纸组框，重映射成员位置 ID；成员缺失或组框为空则跳过。
+  for (const inDoc of incoming.documents) {
+    if (skipped.has(inDoc.id) || !inDoc.frames?.length) continue
+    const target = docById.get(mergeTarget.get(inDoc.id) ?? docIdMap.get(inDoc.id)!)!
+    const added: CanvasFrame[] = []
+    for (const frame of inDoc.frames) {
+      const memberIds = frame.memberIds
+        .map((id) => placeIdMap.get(id)!)
+        .filter((id) => target.items.some((item) => item.id === id))
+      if (!memberIds.length) continue
+      let id = frame.id
+      if (frameIds.has(id)) id = fresh('frame', frameIds)
+      frameIds.add(id)
+      added.push({ ...frame, id, memberIds })
+    }
+    if (added.length) target.frames = [...(target.frames ?? []), ...added]
   }
+
   for (const entry of incoming.history) {
     const documentId = finalDocMap.get(entry.documentId) ?? entry.documentId
     const segmentId = segIdMap.get(entry.segmentId)

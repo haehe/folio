@@ -34,25 +34,38 @@ import {
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import {
   addDocument,
+  addRowLink,
   addSegment,
-  autoLayout,
+  alignParallelBlockPositions,
+  applyCanvasPositions,
+  createCanvasFrame,
   detach,
   documentDeleteImpact,
   editDocument,
   editSegment,
   exportMarkdown,
   exportWorkspaceBundle,
+  findLineIndex,
+  localReflow,
   magnetize,
   mergeWorkspaces,
-  namedConcepts,
   moveGroup,
+  namedConcepts,
   parseWorkspaceBundle,
   plugins,
   referenceConcept,
   referenceSegment,
+  removeCanvasFrame,
+  removeCanvasLink,
   removeDocument,
   removePlacement,
+  removeRowLink,
+  slicePatch,
+  togglePlacementCollapse,
+  updateCanvasFrame,
+  updateCanvasLink,
   updatePlacement,
+  upsertCanvasLink,
   type DocumentKind,
   type NoteDocument,
   type Placement,
@@ -63,7 +76,7 @@ import {
   type Workspace,
   type WorkspaceBundle,
 } from './core'
-import { WritingDrawer } from './editor'
+import { WritingDrawer, MarkdownContent } from './editor'
 import { DerivationSettingsModal } from './editor/DerivationSettingsModal'
 import { PdfReader } from './pdf/PdfReader'
 import { change, download, downloadFile, flush, openVault, reload, useVault } from './services/vault'
@@ -72,12 +85,19 @@ import { Concepts, ConceptSources, PluginPanel, Reading, SearchPanel, Timeline }
 import { Dialog, IconButton, types } from './ui/common'
 import { APP_VERSION, CHANGELOG, unseenChangelog, type ChangelogEntry } from './core/changelog'
 import { clampFontSize, DEFAULT_FONT_SIZE, fontScaleOf, MAX_FONT_SIZE, MIN_FONT_SIZE } from './core/fontSize'
+import {
+  CANVAS_SPACING_PRESETS,
+  clampCanvasSpacing,
+  DEFAULT_CANVAS_SPACING,
+  MAX_CANVAS_SPACING,
+  MIN_CANVAS_SPACING,
+} from './core/canvasSpacing'
 
 type Mode = 'canvas' | 'read' | 'history'
 type NavEntry = { segmentId: string; placementId?: string }
 type Drawer =
   | { kind: 'search' | 'timeline' }
-  | { kind: 'inspect'; segmentId: string; placementId?: string; autoFocusBody?: boolean; sessionKey?: string; stack?: NavEntry[] }
+  | { kind: 'inspect'; segmentId: string; placementId?: string; autoFocusBody?: boolean; sessionKey?: string; stack?: NavEntry[]; flashLine?: number }
   | { kind: 'new'; key: string; pos?: Position; draft: Partial<SegmentDraft>; stack?: NavEntry[] }
   | { kind: 'plugin'; id: string }
 function stored<T>(key: string, fallback: T): T {
@@ -237,8 +257,12 @@ function Workbench({
     [fontSize, setFontSize] = useState(() => clampFontSize(stored('fontSize', DEFAULT_FONT_SIZE)))
   const [sortStar, setSortStar] = useState(false),
     [titlesOnly, setTitlesOnly] = useState(false)
+  const [canvasSpacing, setCanvasSpacing] = useState(() =>
+    clampCanvasSpacing(stored('canvasSpacing', DEFAULT_CANVAS_SPACING)),
+  )
   const [pdfKey, setPdfKey] = useState(0)
   const [jumpSource, setJumpSource] = useState<Source>()
+  const [layoutRequest, setLayoutRequest] = useState(0)
   const [historyStep, setHistoryStep] = useState<string>()
   const [deleteTarget, setDeleteTarget] = useState<NoteDocument>()
   const [bundlePreview, setBundlePreview] = useState<{
@@ -248,6 +272,12 @@ function Workbench({
   }>()
   const [whatsNew, setWhatsNew] = useState<ChangelogEntry[]>([])
   const whatsNewShownRef = useRef(false)
+  const [rowDrop, setRowDrop] = useState<{
+    source: Placement
+    targetSegmentId: string
+    targetLine: number
+    targetText: string
+  }>()
   const bundleInput = useRef<HTMLInputElement>(null)
   const pop = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -272,6 +302,9 @@ function Workbench({
     document.documentElement.style.setProperty('--font-scale', String(fontScaleOf(size)))
     keep('fontSize', size)
   }, [fontSize])
+  useEffect(() => {
+    keep('canvasSpacing', clampCanvasSpacing(canvasSpacing))
+  }, [canvasSpacing])
   useEffect(() => {
     if (!filterOpen) return
     const outside = (e: PointerEvent) => {
@@ -345,6 +378,69 @@ function Workbench({
       setMode('canvas')
       notify('已添加概念引用')
     })
+  }
+  function relate(id: string, target: string, side: 'left' | 'right' | 'top' | 'bottom', heights: Record<string, number>) {
+    const moving = doc.items.find((p) => p.id === id),
+      targetP = doc.items.find((p) => p.id === target)
+    if (!moving || !targetP) return
+    if (side === 'top') {
+      change((w) => magnetize(w, doc.id, id, target, 'before', heights))
+      notify('已拼接到前方')
+    } else if (side === 'bottom') {
+      change((w) => magnetize(w, doc.id, id, target, 'after', heights))
+      notify('已拼接到后方')
+    } else {
+      const dir = side === 'left' ? -1 : 1
+      change((w) => {
+        const moved = moveGroup(w, doc.id, id, targetP.x + dir * (272 + 32), targetP.y)
+        let linked = upsertCanvasLink(moved, doc.id, moving.segmentId, targetP.segmentId, 'parallel')
+        const parent = linked.links.find((l) => l.kind === 'hierarchy' && l.b === targetP.segmentId)
+        if (parent) linked = upsertCanvasLink(linked, doc.id, parent.a, moving.segmentId, 'hierarchy')
+        return reflow(linked, id, heights)
+      })
+      notify('已建立平行并列关系')
+    }
+  }
+  function reflow(w: Workspace, anchorId: string, cardHeights: Record<string, number>): Workspace {
+    const ndoc = w.documents.find((d) => d.id === doc.id)
+    if (!ndoc) return w
+    const positions = localReflow(ndoc, w.links, cardHeights, anchorId, canvasSpacing)
+    return applyCanvasPositions(w, doc.id, positions)
+  }
+  function moveCard(id: string, x: number, y: number, altKey: boolean) {
+    change((w) => {
+      if (altKey) return moveGroup(w, doc.id, id, x, y)
+      const moved = moveGroup(w, doc.id, id, x, y)
+      const ndoc = moved.documents.find((d) => d.id === doc.id)
+      if (!ndoc) return moved
+      const current = new Map(ndoc.items.map((item) => [item.id, { x: item.x, y: item.y }]))
+      const aligned = alignParallelBlockPositions(ndoc, moved.links, current, id)
+      return applyCanvasPositions(moved, doc.id, aligned)
+    })
+  }
+  function handleRowDrop(source: Placement, targetSegmentId: string, targetLine: number, targetText: string) {
+    setRowDrop({ source, targetSegmentId, targetLine, targetText })
+  }
+  function confirmRowLink(sourceLineIndex: number | 'whole') {
+    if (!rowDrop) return
+    const sourceSeg = ws.segments[rowDrop.source.segmentId],
+      targetSeg = ws.segments[rowDrop.targetSegmentId]
+    if (!sourceSeg || !targetSeg) {
+      setRowDrop(undefined)
+      return
+    }
+    const targetIdx = findLineIndex(targetSeg, rowDrop.targetText, rowDrop.targetLine)
+    const targetAnchor = slicePatch(targetSeg, targetIdx ?? 0).sliceAnchor
+    change((w) =>
+      addRowLink(w, doc.id, rowDrop.source.segmentId, rowDrop.targetSegmentId, {
+        ...(sourceLineIndex === 'whole'
+          ? { sourceWholeCard: true }
+          : { sourceAnchor: slicePatch(sourceSeg, sourceLineIndex).sliceAnchor }),
+        targetAnchor: targetAnchor!,
+      }),
+    )
+    setRowDrop(undefined)
+    notify('已建立行级溯源')
   }
   function goConcept(name: string) {
     const d = ws.documents.find((d) => d.kind === 'concept' && d.title === name)
@@ -837,7 +933,7 @@ function Workbench({
                   <button
                     className="tool-text"
                     onClick={() => {
-                      change((w) => autoLayout(w, doc.id))
+                      setLayoutRequest((value) => value + 1)
                       notify('已按组重新排布碎片')
                     }}
                   >
@@ -882,7 +978,7 @@ function Workbench({
               <div className="work-center">
                 {mode === 'read' ? (
                   <div className="scroll-column">
-                    <Reading ws={ws} doc={doc} items={visible} inspect={inspect} onConcept={goConcept} />
+                    <Reading ws={ws} doc={doc} items={visible} inspect={inspect} onConcept={goConcept} openSegment={inspectS} />
                     {doc.kind === 'concept' && <ConceptSources ws={ws} doc={doc} onInspect={inspectS} />}
                   </div>
                 ) : (
@@ -895,14 +991,22 @@ function Workbench({
                     doc={doc}
                     items={visible}
                     exploded={mode === 'history'}
+                    layoutRequest={layoutRequest}
+                    spacingScale={canvasSpacing}
                     onInspect={inspect}
                     onContext={inspect}
                     onNew={add}
-                    onMove={(id, x, y) => change((w) => moveGroup(w, doc.id, id, x, y))}
-                    onJoin={(id, target, before, heights) => {
-                      change((w) => magnetize(w, doc.id, id, target, before ? 'before' : 'after', heights))
-                      notify('已磁吸拼接，成文顺序已更新')
-                    }}
+                    onMove={moveCard}
+                    onRelate={relate}
+                    onLink={(a, b, kind, label) => change((w) => upsertCanvasLink(w, doc.id, a, b, kind, label))}
+                    onUpdateLink={(a, b, patch) => change((w) => updateCanvasLink(w, a, b, patch))}
+                    onRemoveLink={(a, b) => change((w) => removeCanvasLink(w, a, b))}
+                    onCreateFrame={(title, memberIds) => change((w) => createCanvasFrame(w, doc.id, title, memberIds))}
+                    onUpdateFrame={(frameId, patch) => change((w) => updateCanvasFrame(w, doc.id, frameId, patch))}
+                    onRemoveFrame={(frameId) => change((w) => removeCanvasFrame(w, doc.id, frameId))}
+                    onToggleCollapse={(placementId) => change((w) => togglePlacementCollapse(w, doc.id, placementId))}
+                    onApplyPositions={(positions) => change((w) => applyCanvasPositions(w, doc.id, positions))}
+                    onRowDrop={handleRowDrop}
                     onConceptReference={pullConcept}
                     onReference={reference}
                     clearFilter={cleanFilters}
@@ -1033,7 +1137,7 @@ function Workbench({
                       setDrawer(undefined)
                     })
                   }
-                  onOpenSegment={(targetSeg) => {
+                  onOpenSegment={(targetSeg, highlightLine) => {
                     const targetPlacement = doc.items.find((p) => p.segmentId === targetSeg.id)
                     setDrawer((prev) => {
                       const prevStack =
@@ -1046,9 +1150,15 @@ function Workbench({
                         segmentId: targetSeg.id,
                         placementId: targetPlacement?.id,
                         stack: nextStack,
+                        ...(highlightLine !== undefined ? { flashLine: highlightLine } : {}),
                       }
                     })
                   }}
+                  onRemoveRowRef={(sourceSegmentId, refId) => {
+                    if (inspecting) change((w) => removeRowLink(w, sourceSegmentId, inspecting.id, refId))
+                  }}
+                  onRemoveLink={(a, b) => change((w) => removeCanvasLink(w, a, b))}
+                  flashLineIndex={drawer?.kind === 'inspect' ? drawer.flashLine : undefined}
                 />
               )}
             </div>
@@ -1178,6 +1288,40 @@ function Workbench({
               <div className="font-size-preview" aria-hidden="true">
                 <span>研究笔记 · 有序整理与自由联想</span>
                 <span className="font-size-preview-math">a² + b² = c² · Σxᵢ · √n</span>
+              </div>
+            </div>
+            <div className="font-size-block">
+              <div className="font-size-head">
+                <span className="font-size-label">画布排布间距</span>
+                <span className="font-size-value">{canvasSpacing.toFixed(2)}×</span>
+                <button
+                  className="font-size-reset"
+                  disabled={canvasSpacing === DEFAULT_CANVAS_SPACING}
+                  onClick={() => setCanvasSpacing(DEFAULT_CANVAS_SPACING)}
+                >
+                  恢复默认
+                </button>
+              </div>
+              <input
+                className="font-size-slider"
+                type="range"
+                min={MIN_CANVAS_SPACING}
+                max={MAX_CANVAS_SPACING}
+                step={0.05}
+                value={canvasSpacing}
+                aria-label="画布排布间距"
+                onChange={(e) => setCanvasSpacing(clampCanvasSpacing(e.target.value))}
+              />
+              <div className="font-size-presets">
+                {CANVAS_SPACING_PRESETS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    className={canvasSpacing === preset.value ? 'on' : ''}
+                    onClick={() => setCanvasSpacing(preset.value)}
+                  >
+                    {preset.label} {preset.value}
+                  </button>
+                ))}
               </div>
             </div>
             <button className="list-row" onClick={() => setModal('library')}>
@@ -1419,6 +1563,29 @@ function Workbench({
         )
       })()}
       {modal === 'derivation' && <DerivationSettingsModal onClose={() => setModal(undefined)} />}
+      {rowDrop && ws.segments[rowDrop.source.segmentId] && (
+        <Dialog
+          title={`选择来源行（来自《${ws.segments[rowDrop.source.segmentId].title}》）`}
+          close={() => setRowDrop(undefined)}
+        >
+          <div className="form-root row-pick">
+            <button className="btn" onClick={() => confirmRowLink('whole')}>
+              整张卡片（不限定具体行）
+            </button>
+            <div className="row-pick-list">
+              {ws.segments[rowDrop.source.segmentId].body.split('\n').map((line, i) => {
+                if (!line.trim()) return null
+                return (
+                  <button key={i} className="row-pick-item" onClick={() => confirmRowLink(i)}>
+                    <span className="row-pick-idx">{i}</span>
+                    <MarkdownContent text={line} />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </Dialog>
+      )}
       {notice && (
         <div className="toast" role="status">
           <Check />

@@ -77,6 +77,10 @@ export function getSliceLine(segment: Segment, placement: Placement): number | u
   )
   return found < 0 ? undefined : found
 }
+/** 在源正文中重新解析一个指纹锚点所在的行号（失效返回 `undefined`）。 */
+export function anchorLine(segment: Segment, anchor: SliceAnchor): number | undefined {
+  return resolve(segment.body.split('\n').map(fingerprint), anchor)
+}
 export function placementTitle(segment: Segment, placement: Placement): string {
   const index = getSliceLine(segment, placement)
   return index === undefined ? segment.title : label(segment.body.split('\n')[index]) || segment.title
@@ -95,9 +99,40 @@ export function slicePatch(
     sliceAnchor: index === undefined ? undefined : makeAnchor(lines.map(fingerprint), index),
   }
 }
+/** Re-resolve a single fingerprint anchor after the source body changed. Returns `undefined` when the line vanished. */
+export function reanchorAnchor(
+  anchor: SliceAnchor,
+  previous: Segment,
+  segment: Segment,
+): SliceAnchor | undefined {
+  const hashes = segment.body.split('\n').map(fingerprint)
+  const before = previous.body.split('\n').map(fingerprint)
+  // Fast path: the anchor still resolves inside the new body using its context.
+  const resolved = resolve(hashes, anchor)
+  if (resolved !== undefined) return makeAnchor(hashes, resolved)
+  // The line may have shifted within an unchanged block: locate via surrounding lines first.
+  const prevLine = resolve(before, anchor)
+  if (prevLine !== undefined) {
+    const updated = resolve(hashes, makeAnchor(before, prevLine))
+    if (updated !== undefined) return makeAnchor(hashes, updated)
+  }
+  return undefined
+}
+/** 依据行文本在源正文中定位零起始行号（优先在提示行附近匹配），用于跨画布拖卡碰行。 */
+export function findLineIndex(segment: Segment, text: string, hint?: number): number | undefined {
+  const want = text.trim()
+  if (!want) return undefined
+  const lines = segment.body.split('\n')
+  const match = (line: string) =>
+    line.trim() === want || label(line) === want || line.replace(/^\s*[-#>]+\s*/, '').trim() === want
+  if (hint !== undefined && Number.isInteger(hint)) {
+    for (let i = Math.max(0, hint - 2); i < Math.min(lines.length, hint + 3); i++) if (match(lines[i])) return i
+  }
+  const found = lines.findIndex(match)
+  return found < 0 ? undefined : found
+}
 /** Migrate legacy label copies and refresh the line context after source or external-file edits. */
-export function reanchor(placement: Placement, segment: Segment, previous = segment): Placement {
-  const { slice, sliceAnchor, ...rest } = placement
+export function reanchor(placement: Placement, segment: Segment, previous = segment): Placement {  const { slice, sliceAnchor, ...rest } = placement
   if (!slice && !sliceAnchor) return 'slice' in placement || 'sliceAnchor' in placement ? rest : placement
   const legacyLine = !sliceAnchor && slice ? getSliceLine(previous, placement) : undefined
   const old = sliceAnchor ? placement : { ...rest, ...slicePatch(previous, legacyLine) }
