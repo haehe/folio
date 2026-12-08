@@ -1839,3 +1839,148 @@ p {
   font-size: inherit;
   padding: 0;
 }
+
+/* —— 双链关系分区：三种关系明显分组，只显示对方名字 —— */
+.relation-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 9px;
+}
+.relation-group {
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--line) 55%, transparent);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  border-radius: 6px;
+  padding: 5px 9px 6px;
+}
+.relation-group-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.relation-group-title span {
+  margin-left: auto;
+  font-size: 10px;
+  color: color-mix(in srgb, var(--muted) 78%, transparent);
+}
+.rel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.rel-hierarchy .rel-dot {
+  background: #6a8ca0;
+}
+.rel-derive .rel-dot {
+  background: #b08968;
+}
+.rel-parallel .rel-dot {
+  background: #7f9a8a;
+}
+.relation-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.relation-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  text-align: left;
+  color: var(--ink);
+  font-size: 12px;
+  flex: 1;
+}
+.relation-item-main:hover .relation-item-title {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.relation-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.relation-item-label {
+  font-size: 10px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 16px;
+  flex: none;
+}
+.relation-item-del {
+  flex: none;
+  padding: 2px;
+  color: var(--muted);
+  opacity: 0;
+  border-radius: 4px;
+}
+.relation-item:hover .relation-item-del {
+  opacity: 0.85;
+}
+.relation-item-del:hover {
+  color: var(--seal);
+}
+.inspector-links h4 {
+  margin: 16px 0 2px;
+}
+
+/* —— 连贯文档：拼接块连续分组、组框眉标、并列标识与补充碎片 —— */
+.reading-block + .reading-block {
+  margin-top: 2px;
+}
+.reading-splice {
+  border-left: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  padding-left: 12px;
+}
+.reading-splice-item + .reading-splice-item {
+  margin-top: 12px;
+  padding-top: 4px;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+.reading-frame-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  margin: 6px 0 4px;
+}
+.reading-frame-header::before {
+  content: '';
+  width: 9px;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.6;
+  border-radius: 1px;
+}
+.reading-parallel-mark {
+  flex: none;
+  font-size: 10px;
+  line-height: 15px;
+  color: color-mix(in srgb, var(--muted) 85%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.supplement-section {
+  margin-top: 30px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.supplement-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+  margin-bottom: 6px;
+}

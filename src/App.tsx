@@ -38,7 +38,9 @@ import {
   addSegment,
   alignParallelBlockPositions,
   applyCanvasPositions,
+  clampRowRefContextLines,
   createCanvasFrame,
+  DEFAULT_ROW_REF_CONTEXT_LINES,
   detach,
   documentDeleteImpact,
   editDocument,
@@ -48,7 +50,9 @@ import {
   findLineIndex,
   localReflow,
   magnetize,
+  MAX_ROW_REF_CONTEXT_LINES,
   mergeWorkspaces,
+  MIN_ROW_REF_CONTEXT_LINES,
   moveGroup,
   namedConcepts,
   parseWorkspaceBundle,
@@ -260,6 +264,9 @@ function Workbench({
   const [canvasSpacing, setCanvasSpacing] = useState(() =>
     clampCanvasSpacing(stored('canvasSpacing', DEFAULT_CANVAS_SPACING)),
   )
+  const [rowRefContextLines, setRowRefContextLines] = useState(() =>
+    clampRowRefContextLines(stored('rowRefContextLines', DEFAULT_ROW_REF_CONTEXT_LINES)),
+  )
   const [pdfKey, setPdfKey] = useState(0)
   const [jumpSource, setJumpSource] = useState<Source>()
   const [layoutRequest, setLayoutRequest] = useState(0)
@@ -305,6 +312,9 @@ function Workbench({
   useEffect(() => {
     keep('canvasSpacing', clampCanvasSpacing(canvasSpacing))
   }, [canvasSpacing])
+  useEffect(() => {
+    keep('rowRefContextLines', clampRowRefContextLines(rowRefContextLines))
+  }, [rowRefContextLines])
   useEffect(() => {
     if (!filterOpen) return
     const outside = (e: PointerEvent) => {
@@ -363,6 +373,15 @@ function Workbench({
       stack: [],
     })
   }
+  function openSegmentWithLine(s: Segment, line?: number) {
+    setDrawer({
+      kind: 'inspect',
+      segmentId: s.id,
+      placementId: doc.items.find((p) => p.segmentId === s.id)?.id,
+      stack: [],
+      ...(line !== undefined ? { flashLine: line } : {}),
+    })
+  }
   function reference(id: string, pos?: Position) {
     safe(() => {
       change((w) => referenceSegment(w, doc.id, id, pos))
@@ -391,8 +410,9 @@ function Workbench({
       notify('已拼接到后方')
     } else {
       const dir = side === 'left' ? -1 : 1
+      const gap = Math.round(52 * canvasSpacing)
       change((w) => {
-        const moved = moveGroup(w, doc.id, id, targetP.x + dir * (272 + 32), targetP.y)
+        const moved = moveGroup(w, doc.id, id, targetP.x + dir * (272 + gap), targetP.y)
         let linked = upsertCanvasLink(moved, doc.id, moving.segmentId, targetP.segmentId, 'parallel')
         const parent = linked.links.find((l) => l.kind === 'hierarchy' && l.b === targetP.segmentId)
         if (parent) linked = upsertCanvasLink(linked, doc.id, parent.a, moving.segmentId, 'hierarchy')
@@ -978,7 +998,20 @@ function Workbench({
               <div className="work-center">
                 {mode === 'read' ? (
                   <div className="scroll-column">
-                    <Reading ws={ws} doc={doc} items={visible} inspect={inspect} onConcept={goConcept} openSegment={inspectS} />
+                    <Reading
+                      ws={ws}
+                      doc={doc}
+                      items={visible}
+                      links={shownLinks}
+                      inspect={inspect}
+                      onConcept={goConcept}
+                      openSegment={inspectS}
+                      rowRefContextLines={rowRefContextLines}
+                      onOpenRowRef={(segmentId, line) => {
+                        const source = ws.segments[segmentId]
+                        if (source) openSegmentWithLine(source, line)
+                      }}
+                    />
                     {doc.kind === 'concept' && <ConceptSources ws={ws} doc={doc} onInspect={inspectS} />}
                   </div>
                 ) : (
@@ -1006,6 +1039,10 @@ function Workbench({
                     onRemoveFrame={(frameId) => change((w) => removeCanvasFrame(w, doc.id, frameId))}
                     onToggleCollapse={(placementId) => change((w) => togglePlacementCollapse(w, doc.id, placementId))}
                     onApplyPositions={(positions) => change((w) => applyCanvasPositions(w, doc.id, positions))}
+                    onDetach={(placementId) => {
+                      change((w) => detach(w, doc.id, placementId))
+                      notify('已脱离拼接')
+                    }}
                     onRowDrop={handleRowDrop}
                     onConceptReference={pullConcept}
                     onReference={reference}
@@ -1159,6 +1196,7 @@ function Workbench({
                   }}
                   onRemoveLink={(a, b) => change((w) => removeCanvasLink(w, a, b))}
                   flashLineIndex={drawer?.kind === 'inspect' ? drawer.flashLine : undefined}
+                  rowRefContextLines={rowRefContextLines}
                 />
               )}
             </div>
@@ -1320,6 +1358,40 @@ function Workbench({
                     onClick={() => setCanvasSpacing(preset.value)}
                   >
                     {preset.label} {preset.value}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="font-size-block">
+              <div className="font-size-head">
+                <span className="font-size-label">行引用悬停上下文行数</span>
+                <span className="font-size-value">{rowRefContextLines} 行</span>
+                <button
+                  className="font-size-reset"
+                  disabled={rowRefContextLines === DEFAULT_ROW_REF_CONTEXT_LINES}
+                  onClick={() => setRowRefContextLines(DEFAULT_ROW_REF_CONTEXT_LINES)}
+                >
+                  恢复默认
+                </button>
+              </div>
+              <input
+                className="font-size-slider"
+                type="range"
+                min={MIN_ROW_REF_CONTEXT_LINES}
+                max={MAX_ROW_REF_CONTEXT_LINES}
+                step={1}
+                value={rowRefContextLines}
+                aria-label="行引用悬停上下文行数"
+                onChange={(e) => setRowRefContextLines(clampRowRefContextLines(e.target.value))}
+              />
+              <div className="font-size-presets">
+                {[0, 1, 2, 4].map((v) => (
+                  <button
+                    key={v}
+                    className={rowRefContextLines === v ? 'on' : ''}
+                    onClick={() => setRowRefContextLines(v)}
+                  >
+                    {v === 0 ? '仅此行' : v === 1 ? '前后 1 行' : v === 2 ? '前后 2 行' : '前后 4 行'}
                   </button>
                 ))}
               </div>

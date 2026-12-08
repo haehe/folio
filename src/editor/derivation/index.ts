@@ -48,4 +48,10 @@ export {
 
 export { parseComplexSlots, rebuildComplexSlots } from './slots'
 
-export { buildContinuationLatex, formatDerivationRow, parseDerivationRow } from './rows'
+export {
+  buildCollapsedDerivationLatex,
+  buildContinuationLatex,
+  collectFormulaLatex,
+  formatDerivationRow,
+  parseDerivationRow,
+} from './rows'

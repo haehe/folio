@@ -58,3 +58,113 @@ export function formatDerivationRow(data: DerivationRowData): string {
   const note = data.note?.trim() ? ' // ' + data.note.trim() : ''
   return (data.done ? '∎ ' : '') + math + note
 }
+
+// —— 折叠展示「首行 = 结论」（v0.2.1 收尾） ——
+
+/** 顶层关系符（多字符命令在前，避免与 `<`、`>` 等单字符混淆）。 */
+const RELATION_COMMANDS = ['\\equiv', '\\approx', '\\le', '\\ge'] as const
+
+interface RelationSpan {
+  index: number
+  op: string
+}
+
+/**
+ * 扫描 LaTeX 中的顶层关系符（`=`、`\equiv`、`\approx`、`\le`、`\ge`、`<`、`>`），
+ * 跳过 `{}`、`()`、`[]` 与 `\left…\right` 内部；返回按出现顺序排列的 `{ index, op }`。
+ */
+function topLevelRelationSpans(s: string): RelationSpan[] {
+  const spans: RelationSpan[] = []
+  const stack: string[] = []
+  const open = new Set(['{', '(', '['])
+  const close = new Set(['}', ')', ']'])
+  const alpha = /[a-zA-Z]/
+  let i = 0
+  const n = s.length
+  while (i < n) {
+    const ch = s[i]
+    if (ch === '\\') {
+      let j = i + 1
+      while (j < n && alpha.test(s[j])) j++
+      const cmd = s.slice(i, j)
+      if (stack.length === 0) {
+        const rel = RELATION_COMMANDS.find((c) => c === cmd)
+        if (rel) spans.push({ index: i, op: rel })
+      }
+      if ((cmd === '\\left' || cmd === '\\right') && j < n) {
+        const delim = s[j]
+        if (cmd === '\\left') stack.push(delim)
+        else {
+          const k = stack.lastIndexOf(delim)
+          if (k >= 0) stack.splice(k, 1)
+          else stack.pop()
+        }
+        i = j + 1
+        continue
+      }
+      i = j
+      continue
+    }
+    if (stack.length === 0 && (ch === '=' || ch === '<' || ch === '>')) {
+      spans.push({ index: i, op: ch })
+      i++
+      continue
+    }
+    if (open.has(ch)) stack.push(ch)
+    else if (close.has(ch)) stack.pop()
+    i++
+  }
+  return spans
+}
+
+/**
+ * 把一条多步推导折叠为 `首行 = 结论`：
+ * - 取 `descendantLatexs` 中最后一个非空公式作为结论行；无有效后代时原样返回 `firstLatex`。
+ * - 首行取第一个顶层关系符左侧（无关系符则取整行），结论行取最后一个顶层关系符及其右侧
+ *   （无关系符则以 `=` 连接整行结论）。
+ * - 任一侧为空时安全回退为 `firstLatex`。
+ */
+export function buildCollapsedDerivationLatex(firstLatex: string, descendantLatexs: string[]): string {
+  const first = (firstLatex ?? '').trim()
+  if (!first) return first
+  const last = [...(descendantLatexs ?? [])]
+    .reverse()
+    .map((s) => (s ?? '').trim())
+    .find((s) => s.length > 0)
+  if (!last) return first
+
+  const firstOp = topLevelRelationSpans(first)[0]
+  const lhs = firstOp ? first.slice(0, firstOp.index).trim() : first
+
+  const lastSpans = topLevelRelationSpans(last)
+  const lastOp = lastSpans[lastSpans.length - 1]
+  const relOp = lastOp ? lastOp.op : '='
+  const rhs = lastOp ? last.slice(lastOp.index + lastOp.op.length).trim() : last
+
+  if (!lhs || !rhs) return first
+  return `${lhs} ${relOp} ${rhs}`
+}
+
+/**
+ * 从一段 Markdown 文本中收集公式 LaTeX：优先提取所有 `$$…$$` 块；
+ * 若一段文本没有任何 `$$` 包裹，则退化为逐行解析裸公式（剥离 `∎ ` 与 `// 批注`）。
+ */
+export function collectFormulaLatex(text: string): string[] {
+  const body = (text ?? '').replace(/\r\n/g, '\n')
+  const out: string[] = []
+  const re = /\$\$([\s\S]*?)\$\$/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(body))) {
+    const latex = m[1].trim()
+    if (latex) out.push(latex)
+  }
+  if (out.length) return out
+  for (const raw of body.split('\n')) {
+    let s = raw.trim()
+    if (!s) continue
+    if (s.startsWith('∎')) s = s.slice(1).trimStart()
+    s = s.replace(/\/\/.*$/, '').trim()
+    if (s && !s.startsWith('$$')) out.push(s)
+  }
+  return out
+}

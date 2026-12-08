@@ -1,4 +1,4 @@
-import type { Link, LinkKind, NoteDocument, Placement, Position } from './model'
+import type { Link, LinkKind, NoteDocument, Placement, Position, Workspace } from './model'
 import { cardHeight, cardWidth, stackGap, stackedGroupPositions, type CardHeights } from './layout'
 
 export type LayoutScope = 'global' | { kind: 'cluster'; seedPlacementId: string }
@@ -13,6 +13,7 @@ export interface BusRoute {
   a: string
   b: string
   kind: LinkKind | 'legacy'
+  linkCount: number
   path: string
   labelX: number
   labelY: number
@@ -28,11 +29,11 @@ export interface BusRoute {
 
 export type CanvasSnapSide = 'left' | 'right' | 'top' | 'bottom'
 
-const gapX = 36
-const layerGap = 64
-const clusterGap = 84
-const isolatedGapX = 36
-const isolatedGapY = 84
+const gapX = 52
+const layerGap = 88
+const clusterGap = 104
+const isolatedGapX = 52
+const isolatedGapY = 92
 const round = (n: number) => Math.round(n)
 
 function segmentMap(items: Placement[]): Map<string, Placement> {
@@ -115,8 +116,8 @@ function layoutCluster(
   collapsed: Set<string>,
   spacingScale = 1,
 ): Map<string, Position> {
-  const colGap = Math.max(4, Math.round(gapX * spacingScale))
-  const rowGap = Math.max(8, Math.round(layerGap * spacingScale))
+  const colGap = Math.max(24, Math.round(gapX * spacingScale))
+  const rowGap = Math.max(56, Math.round(layerGap * spacingScale))
   const bySeg = segmentMap(doc.items)
   const byId = new Map(doc.items.map((item) => [item.id, item]))
   const ids = [...cluster]
@@ -212,7 +213,7 @@ function layoutCluster(
   const groupWidth = new Map<string, number>()
   const groupMaxH = new Map<string, number>()
   for (const group of groups) {
-    groupWidth.set(group[0], group.reduce((sum, key) => sum + blockWidth.get(key)!, -colGap))
+    groupWidth.set(group[0], group.reduce((sum, key) => sum + blockWidth.get(key)! + colGap, -colGap))
     groupMaxH.set(group[0], Math.max(...group.map((key) => blockHeight.get(key)!)))
   }
   const groupMinX = (key: string) => {
@@ -454,7 +455,7 @@ function isolatedBlockLayout(comp: Set<string>, doc: NoteDocument, heights: Card
 
 /**
  * 自动排布：关系簇内部严格分层（parallel 同层并排、hierarchy/derive 严格父子分层、
- * 重心排序、多因居中、groupId 竖排块、同层 >= 32px、层距 >= 64px）；多个簇左到右；
+ * 重心排序、多因居中、groupId 竖排块、同层与层距随间距倍率缩放（默认 52px / 88px，下限 24px / 56px）；多个簇左到右；
  * 独立卡片统一排在外围网格（逐行累加高度，绝不压盖）。
  */
 export function computeLayeredLayout(
@@ -463,6 +464,7 @@ export function computeLayeredLayout(
   heights: CardHeights = {},
   scope: LayoutScope = 'global',
   spacingScale = 1,
+  respectCollapsed = true,
 ): Map<string, Position> {
   const cg = Math.round(clusterGap * spacingScale)
   const igx = Math.max(4, Math.round(isolatedGapX * spacingScale))
@@ -472,7 +474,7 @@ export function computeLayeredLayout(
   const result = new Map(items.map((item) => [item.id, { x: item.x, y: item.y }]))
   if (!items.length) return result
   const frameOfMap = frameOf(doc)
-  const collapsed = collapsedSet(doc)
+  const collapsed = respectCollapsed ? collapsedSet(doc) : new Set<string>()
   const components = connectedComponents(doc, links)
 
   if (scope !== 'global') {
@@ -574,20 +576,22 @@ function roundedOrtho(x1: number, y1: number, x2: number, y2: number, busY: numb
       ` L ${round(x2)} ${round(y2)}`
     )
   const s = x2 >= x1 ? 1 : -1
+  const sy1 = busY >= y1 ? 1 : -1
+  const sy2 = y2 >= busY ? 1 : -1
   return (
     `M ${round(x1)} ${round(y1)}` +
-    ` L ${round(x1)} ${round(busY - r)}` +
+    ` L ${round(x1)} ${round(busY - sy1 * r)}` +
     ` Q ${round(x1)} ${round(busY)} ${round(x1 + s * r)} ${round(busY)}` +
     ` L ${round(x2 - s * r)} ${round(busY)}` +
-    ` Q ${round(x2)} ${round(busY)} ${round(x2)} ${round(busY + r)}` +
+    ` Q ${round(x2)} ${round(busY)} ${round(x2)} ${round(busY + sy2 * r)}` +
     ` L ${round(x2)} ${round(y2)}`
   )
 }
 function detourPath(x1: number, y1: number, x2: number, y2: number, routeX: number, chTop: number, chBottom: number): string {
   const r = Math.min(
     8,
-    Math.abs(routeX - x1),
-    Math.abs(routeX - x2),
+    Math.abs(routeX - x1) / 2,
+    Math.abs(x2 - routeX) / 2,
     Math.abs(chTop - y1),
     Math.abs(chBottom - chTop) / 2,
     Math.abs(y2 - chBottom),
@@ -601,16 +605,17 @@ function detourPath(x1: number, y1: number, x2: number, y2: number, routeX: numb
       ` L ${round(x2)} ${round(chBottom)}` +
       ` L ${round(x2)} ${round(y2)}`
     )
-  const s = routeX >= x1 ? 1 : -1
+  const s1 = routeX >= x1 ? 1 : -1
+  const s2 = x2 >= routeX ? 1 : -1
   return (
     `M ${round(x1)} ${round(y1)}` +
     ` L ${round(x1)} ${round(chTop - r)}` +
-    ` Q ${round(x1)} ${round(chTop)} ${round(x1 + s * r)} ${round(chTop)}` +
-    ` L ${round(routeX - s * r)} ${round(chTop)}` +
+    ` Q ${round(x1)} ${round(chTop)} ${round(x1 + s1 * r)} ${round(chTop)}` +
+    ` L ${round(routeX - s1 * r)} ${round(chTop)}` +
     ` Q ${round(routeX)} ${round(chTop)} ${round(routeX)} ${round(chTop + r)}` +
     ` L ${round(routeX)} ${round(chBottom - r)}` +
-    ` Q ${round(routeX)} ${round(chBottom)} ${round(routeX - s * r)} ${round(chBottom)}` +
-    ` L ${round(x2 + s * r)} ${round(chBottom)}` +
+    ` Q ${round(routeX)} ${round(chBottom)} ${round(routeX + s2 * r)} ${round(chBottom)}` +
+    ` L ${round(x2 - s2 * r)} ${round(chBottom)}` +
     ` Q ${round(x2)} ${round(chBottom)} ${round(x2)} ${round(chBottom + r)}` +
     ` L ${round(x2)} ${round(y2)}`
   )
@@ -836,6 +841,27 @@ export function computeBusRoutes(
 ): BusRoute[] {
   const bySeg = segmentMap(doc.items)
   const byId = new Map(doc.items.map((item) => [item.id, item]))
+  // groupId 竖排拼接块：整块收发连线；拼接期间隐藏块内连线、视觉锚点统一到整块顶/底。
+  const groupMembers = new Map<string, Placement[]>()
+  const groupOf = new Map<string, string>()
+  for (const item of doc.items) {
+    if (!item.groupId) continue
+    groupOf.set(item.id, item.groupId)
+    const list = groupMembers.get(item.groupId) ?? []
+    list.push(item)
+    groupMembers.set(item.groupId, list)
+  }
+  const groupTop = new Map<string, Placement>()
+  const groupBottom = new Map<string, Placement>()
+  for (const [gid, members] of groupMembers) {
+    const sorted = members.slice().sort(
+      (a, b) =>
+        (positions.get(a.id)?.y ?? a.y) - (positions.get(b.id)?.y ?? b.y) ||
+        (positions.get(a.id)?.x ?? a.x) - (positions.get(b.id)?.x ?? b.x),
+    )
+    groupTop.set(gid, sorted[0])
+    groupBottom.set(gid, sorted[sorted.length - 1])
+  }
   const rows = rowBands(doc, positions, heights)
   const rects = doc.items.flatMap((item) => {
     const p = positions.get(item.id)
@@ -851,6 +877,7 @@ export function computeBusRoutes(
     ]
   })
   const routes: BusRoute[] = []
+  const mergedHierarchy = new Map<string, BusRoute>()
   for (const link of links) {
     const a = bySeg.get(link.a),
       b = bySeg.get(link.b)
@@ -862,6 +889,11 @@ export function computeBusRoutes(
     const bh = cardHeight(byId.get(b.id)!, heights)
     const kind = link.kind ?? 'legacy'
     const rowCount = link.rowRefs?.length ?? 0
+    const aGroup = groupOf.get(a.id)
+    const bGroup = groupOf.get(b.id)
+
+    // 拼接期间隐藏拼接块内部连线：不修改 links，脱离磁吸后自动恢复原路由。
+    if (aGroup && aGroup === bGroup) continue
 
     if (kind === 'parallel' || kind === 'legacy') {
       const top = Math.max(pa.y, pb.y)
@@ -873,6 +905,7 @@ export function computeBusRoutes(
         a: link.a,
         b: link.b,
         kind,
+        linkCount: 1,
         rowCount,
         path: `M ${round(x1)} ${round(lineY)} L ${round(x2)} ${round(lineY)}`,
         x1: round(x1),
@@ -885,13 +918,25 @@ export function computeBusRoutes(
       continue
     }
 
-    const sx = pa.x + cardWidth / 2
-    const sy = pa.y + ah
-    const tx = pb.x + cardWidth / 2
-    const ty = pb.y
-    const srcRow = rows.get(a.id)
-    const dstRow = rows.get(b.id)
-    const obstacles = rects.filter((rect) => rect.id !== a.id && rect.id !== b.id)
+    // hierarchy / derive：起点锚到拼接块最下方卡片底部中心，终点锚到最上方卡片顶部中心。
+    const src = aGroup ? groupBottom.get(aGroup)! : a
+    const dst = bGroup ? groupTop.get(bGroup)! : b
+    const pSrc = positions.get(src.id)
+    const pDst = positions.get(dst.id)
+    if (!pSrc || !pDst) continue
+    const hSrc = cardHeight(byId.get(src.id)!, heights)
+    const sx = pSrc.x + cardWidth / 2
+    const sy = pSrc.y + hSrc
+    const tx = pDst.x + cardWidth / 2
+    const ty = pDst.y
+    const srcRow = rows.get(src.id)
+    const dstRow = rows.get(dst.id)
+    const excluded = new Set<string>()
+    if (aGroup) for (const m of groupMembers.get(aGroup)!) excluded.add(m.id)
+    else excluded.add(a.id)
+    if (bGroup) for (const m of groupMembers.get(bGroup)!) excluded.add(m.id)
+    else excluded.add(b.id)
+    const obstacles = rects.filter((rect) => !excluded.has(rect.id!))
 
     let path: string
     let labelX: number
@@ -929,10 +974,20 @@ export function computeBusRoutes(
         }
       }
     }
-    routes.push({
+
+    // 同一拼接块对同一外部目标的同类型连线合并为一条视觉总线（保留 rowCount 累加）。
+    const mergeKey = src.id + '→' + dst.id + ':' + kind
+    const merged = mergedHierarchy.get(mergeKey)
+    if (merged) {
+      merged.linkCount += 1
+      merged.rowCount += rowCount
+      continue
+    }
+    const route: BusRoute = {
       a: link.a,
       b: link.b,
       kind,
+      linkCount: 1,
       rowCount,
       path,
       x1: round(sx),
@@ -943,7 +998,9 @@ export function computeBusRoutes(
       endY: round(ty),
       labelX: round(labelX),
       labelY: round(labelY),
-    })
+    }
+    mergedHierarchy.set(mergeKey, route)
+    routes.push(route)
   }
   return routes
 }
@@ -986,4 +1043,149 @@ export function computeLineage(segmentId: string, links: Link[]): Lineage {
     }
   }
   return { upstream: [...upstream], downstream: [...downstream], parallel: [...parallel] }
+}
+
+/** 连贯文档阅读计划中的一块：单个碎片，或一个不可拆散的 groupId 拼接块。 */
+export interface ReadingBlock {
+  /** 顺序排列的碎片；拼接块按块内自上而下，普通块为单个。 */
+  placements: Placement[]
+  /** 该块首个卡片所属宣纸组框的眉题（无则 undefined）。 */
+  frameTitle?: string
+  /** 是否为 groupId 拼接块（需要连续分组容器渲染）。 */
+  isGroup: boolean
+  /** 是否带轻量「并列」逻辑标识（与同簇卡片存在 parallel / legacy 关系）。 */
+  parallel: boolean
+}
+
+export interface ReadingPlan {
+  /** 主逻辑簇（含组框与拼接块），按拓扑分层顺序。 */
+  main: ReadingBlock[]
+  /** 末尾「补充碎片」：无连线且不属组框的独立散件 / 独立拼接块，按画布 y→x 排序。 */
+  supplemental: ReadingBlock[]
+}
+
+/**
+ * 严格按画布碎片逻辑生成连贯文档序列：主逻辑簇优先、独立散件在后；
+ * 簇内复用 `computeLayeredLayout` 的分层结果（上游前提排在下游结论之前，
+ * parallel 同层左到右，groupId 块连续不拆散）。
+ */
+export function buildReadingPlan(doc: NoteDocument, links: Link[], items?: Placement[]): ReadingPlan {
+  const subset = items ?? doc.items
+  const subsetIds = new Set(subset.map((p) => p.id))
+  const bySeg = segmentMap(doc.items)
+  const byId = new Map(doc.items.map((item) => [item.id, item]))
+  const positions = computeLayeredLayout(doc, links, {}, 'global', 1, false)
+  const components = connectedComponents(doc, links)
+
+  const frameTitleOf = new Map<string, string>()
+  for (const frame of doc.frames ?? []) for (const id of frame.memberIds) frameTitleOf.set(id, frame.title)
+
+  const hasParallelRelation = (id: string) =>
+    links.some((link) => {
+      if (link.kind && link.kind !== 'parallel') return false
+      const a = bySeg.get(link.a),
+        b = bySeg.get(link.b)
+      return (a?.id === id && Boolean(b)) || (b?.id === id && Boolean(a))
+    })
+
+  const clusters = components
+    .filter((comp) => comp.size > 1 && componentHasRelations(comp, doc, links))
+    .sort((a, b) => {
+      const pa = componentSortKey(a, doc),
+        pb = componentSortKey(b, doc)
+      return pa.y - pb.y || pa.x - pb.x
+    })
+  const clusterIds = new Set<string>()
+  const orderedMain: Placement[] = []
+  for (const comp of clusters) {
+    for (const id of comp) clusterIds.add(id)
+    const members = [...comp]
+      .filter((id) => subsetIds.has(id))
+      .map((id) => byId.get(id)!)
+    members.sort((a, b) => {
+      const pa = positions.get(a.id)!,
+        pb = positions.get(b.id)!
+      return pa.y - pb.y || pa.x - pb.x
+    })
+    orderedMain.push(...members)
+  }
+
+  const orderedSupplemental = subset.filter((p) => !clusterIds.has(p.id))
+  orderedSupplemental.sort((a, b) => a.y - b.y || a.x - b.x)
+
+  const toBlocks = (list: Placement[]): ReadingBlock[] => {
+    const blocks: ReadingBlock[] = []
+    for (let i = 0; i < list.length; ) {
+      const head = list[i]
+      const gid = head.groupId
+      if (gid) {
+        const members = [head]
+        let j = i + 1
+        while (j < list.length && list[j].groupId === gid) {
+          members.push(list[j])
+          j++
+        }
+        blocks.push({
+          placements: members,
+          frameTitle: frameTitleOf.get(head.id),
+          isGroup: true,
+          parallel: members.some((m) => hasParallelRelation(m.id)),
+        })
+        i = j
+      } else {
+        blocks.push({
+          placements: [head],
+          frameTitle: frameTitleOf.get(head.id),
+          isGroup: false,
+          parallel: hasParallelRelation(head.id),
+        })
+        i++
+      }
+    }
+    return blocks
+  }
+
+  return { main: toBlocks(orderedMain), supplemental: toBlocks(orderedSupplemental) }
+}
+
+/** 把某碎片的所有双向连接按三种关系与方向明确分区。 */
+export interface SegmentLinkPartition {
+  /** 纵深 · 上游来源（本碎片作为下游，`↑ 来源`）。 */
+  hierarchyUp: Link[]
+  /** 纵深 · 下游延伸（本碎片作为上游，`↓ 延伸`）。 */
+  hierarchyDown: Link[]
+  /** 推演 · 前提（`← 承接自`）。 */
+  derivePremise: Link[]
+  /** 推演 · 结论（`→ 推导出`）。 */
+  deriveConclusion: Link[]
+  /** 平行 / legacy（`⇄ 平行`）。 */
+  parallel: Link[]
+}
+
+/** 仅按对方碎片名字分区展示三种关系；`links` 缺省时使用工作区全部连线。 */
+export function partitionSegmentLinks(ws: Workspace, segmentId: string, links?: Link[]): SegmentLinkPartition {
+  const all = links ?? ws.links
+  const result: SegmentLinkPartition = {
+    hierarchyUp: [],
+    hierarchyDown: [],
+    derivePremise: [],
+    deriveConclusion: [],
+    parallel: [],
+  }
+  for (const link of all) {
+    const isSource = link.a === segmentId
+    const isTarget = link.b === segmentId
+    if (!isSource && !isTarget) continue
+    const kind = link.kind ?? 'legacy'
+    if (kind === 'hierarchy') {
+      if (isTarget) result.hierarchyUp.push(link)
+      else result.hierarchyDown.push(link)
+    } else if (kind === 'derive') {
+      if (isTarget) result.derivePremise.push(link)
+      else result.deriveConclusion.push(link)
+    } else {
+      result.parallel.push(link)
+    }
+  }
+  return result
 }

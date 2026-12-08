@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { plugins, type RowRefResolution } from '../core'
+import { plugins, type RowRefResolution, DEFAULT_ROW_REF_CONTEXT_LINES } from '../core'
 import {
   assignBodyLines,
   expandSnippet,
@@ -15,13 +15,13 @@ import {
   subtreeEnd,
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
-import { InlineContent } from './MarkdownContent'
-import { RowRefBadge } from './RowRefBadge'
+import { InlineContent, RowRefSubitem } from './MarkdownContent'
 import type { LogseqOutlinerHandle } from './LogseqOutliner'
 import {
   applyBinaryOpAfterTerm,
   applyMathOperatorToTerm,
   applyOperatorTemplate,
+  buildCollapsedDerivationLatex,
   buildContinuationLatex,
   deleteTokenRange,
   formatDerivationRow,
@@ -65,11 +65,13 @@ export interface DerivationOutlinerProps {
   onRemoveRowRef?: (sourceSegmentId: string, refId: string) => void
   /** 需要短暂水墨脉冲高亮的来源行号。 */
   flashLineIndex?: number
+  /** 行引用悬停上下文小窗的上下文行数。 */
+  rowRefContextLines?: number
 }
 
 export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOutlinerProps>(
   function DerivationOutliner(
-    { initial, onChange, suggestions = [], onConcept, placeholder = '输入公式推导，如 a + b = c…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex },
+    { initial, onChange, suggestions = [], onConcept, placeholder = '输入公式推导，如 a + b = c…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES },
     ref,
   ) {
     const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -1507,6 +1509,20 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
           const isNoteEditing = editingNoteId === row.id
           const hasGhost = !!ghostCopy && ghostCopy.rowId === row.id && !row.text.trim()
 
+          // 折叠 / 仅看主干时，公式父行（含子推导）展示「首行 = 结论」。
+          let collapsedLatex: string | undefined
+          if (!isActive && kind === 'formula' && hasChildren && (isFolded || trunkOnly) && row.text.trim()) {
+            const parentLatex = data.latex.trim()
+            if (parentLatex) {
+              const descendant: string[] = []
+              for (let j = rowIndex + 1; j < rows.length && rows[j].depth > row.depth; j++) {
+                const d = parseDerivationRow(rows[j].text).latex.trim()
+                if (d) descendant.push(d)
+              }
+              if (descendant.length) collapsedLatex = buildCollapsedDerivationLatex(parentLatex, descendant)
+            }
+          }
+
           return (
             <div
               key={row.id}
@@ -1734,6 +1750,15 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
                       </>
                     ) : kind === 'text' ? (
                       <InlineContent text={row.text} onConcept={onConcept} />
+                    ) : collapsedLatex ? (
+                      <span className="dv-formula dv-collapsed">
+                        {row.depth > 0 && (
+                          <span className="dv-connector" aria-hidden="true">
+                            ↳
+                          </span>
+                        )}
+                        <PreviewMath math={collapsedLatex} />
+                      </span>
                     ) : (
                       <span className="dv-formula">
                         {row.depth > 0 && (
@@ -1868,11 +1893,12 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
                   </div>
                 )}
                 {(badgeByRow.get(row.id) ?? []).map((badge) => (
-                  <RowRefBadge
+                  <RowRefSubitem
                     key={badge.refId}
                     badge={badge}
                     onOpen={(segmentId, line) => onOpenRowRef?.(segmentId, line)}
                     onRemove={(refId) => onRemoveRowRef?.(badge.sourceSegmentId, refId)}
+                    rowRefContextLines={rowRefContextLines}
                   />
                 ))}
 

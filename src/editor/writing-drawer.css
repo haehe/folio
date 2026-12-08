@@ -563,6 +563,11 @@
   border-radius: 4px;
 }
 
+/* 行级溯源子项目与 .wp-block-view 是兄弟节点，需显式对齐正文行的字号。 */
+.wp-block .row-ref-subitem {
+  font-size: calc(14.5px * var(--font-scale, 1));
+}
+
 .wp-placeholder {
   color: var(--muted);
   opacity: 0.52;

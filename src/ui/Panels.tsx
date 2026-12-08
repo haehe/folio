@@ -17,23 +17,28 @@ import {
   Unlink,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
+  buildReadingPlan,
   conceptEntries,
+  DEFAULT_ROW_REF_CONTEXT_LINES,
   plugins,
   referenceCount,
+  rowRefsFor,
   getSliceLine,
   placementTitle,
   slicePatch,
   searchSegments,
+  type Link,
   type NoteDocument,
   type Placement,
+  type ReadingBlock,
   type Segment,
   type Source,
   type Workspace,
 } from '../core'
 import { MarkdownContent } from '../editor'
-import { IconButton, types } from './common'
+import { IconButton, RelationLinks, types } from './common'
 
 export function SearchPanel({
   ws,
@@ -196,10 +201,7 @@ export function Inspector({
 }) {
   const origin = ws.documents.find((d) => d.id === s.documentId),
     Icon = types[s.kind].icon
-  const related = ws.links
-    .filter((l) => l.a === s.id || l.b === s.id)
-    .map((l) => ws.segments[l.a === s.id ? l.b : l.a])
-    .filter(Boolean)
+  const linkedCount = ws.links.filter((l) => l.a === s.id || l.b === s.id).length
   const refs = referenceCount(ws, s.id)
   const [confirm, setConfirm] = useState(false)
   const isRef = p?.reference || s.documentId !== doc.id
@@ -282,18 +284,12 @@ export function Inspector({
             </label>
           </section>
         )}
-        {related.length > 0 && (
-          <section>
+        {linkedCount > 0 && (
+          <section className="inspector-links">
             <h4>
-              双向连接 <span>{related.length}</span>
+              双向连接 <span>{linkedCount}</span>
             </h4>
-            {related.map((r) => (
-              <button key={r.id} className="list-row" onClick={() => openSegment(r)}>
-                <Link2 />
-                {r.title}
-                <ChevronRight />
-              </button>
-            ))}
+            <RelationLinks ws={ws} segmentId={s.id} onOpen={openSegment} />
           </section>
         )}
         {p?.groupId && (
@@ -339,18 +335,103 @@ export function Reading({
   ws,
   doc,
   items,
+  links,
   inspect,
   onConcept,
   openSegment,
+  onOpenRowRef,
+  rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
 }: {
   ws: Workspace
   doc: NoteDocument
   items: Placement[]
+  links?: Link[]
   inspect: (p: Placement) => void
   onConcept: (name: string) => void
   openSegment?: (s: Segment) => void
+  onOpenRowRef?: (segmentId: string, line?: number) => void
+  rowRefContextLines?: number
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const plan = useMemo(() => buildReadingPlan(doc, links ?? ws.links, items), [doc, links, items])
+
+  const toggleExpand = (id: string) =>
+    setExpanded((old) => {
+      const n = new Set(old)
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+
+  const renderPlacement = (p: Placement, parallel = false) => {
+    const s = ws.segments[p.segmentId]
+    if (!s) return null
+    const folded = p.reference && !expanded.has(p.id)
+    const rowRefs = rowRefsFor(ws, s.id, doc.id)
+    return (
+      <div className="reading-block">
+        <div className="reading-title">
+          {p.reference && (
+            <IconButton label={folded ? '展开引用' : '折叠引用'} onClick={() => toggleExpand(p.id)}>
+              {folded ? <ChevronRight /> : <ChevronDown />}
+            </IconButton>
+          )}
+          <h2>{placementTitle(s, p)}</h2>
+          {parallel && <span className="reading-parallel-mark">并列</span>}
+          <IconButton label={'查看' + s.title} onClick={() => inspect(p)}>
+            <ArrowUpRight />
+          </IconButton>
+        </div>
+        {!folded && (
+          <>
+            <MarkdownContent text={s.body} onConcept={onConcept} rowRefs={rowRefs} onOpenRowRef={onOpenRowRef} rowRefContextLines={rowRefContextLines} />
+            {p.context && <blockquote>{p.context}</blockquote>}
+            <RelationLinks ws={ws} segmentId={s.id} links={links} onOpen={openSegment} />
+          </>
+        )}
+        {p.reference && (
+          <small className="origin-note">
+            <Link2 />
+            引用自 {ws.documents.find((d) => d.id === s.documentId)?.title}
+          </small>
+        )}
+      </div>
+    )
+  }
+
+  const renderBlock = (block: ReadingBlock, index: number) => {
+    if (block.isGroup) {
+      return (
+        <section key={'g-' + index} className="reading-splice">
+          {block.placements.map((p) => (
+            <div key={p.id} className="reading-splice-item">
+              {renderPlacement(p, block.parallel)}
+            </div>
+          ))}
+        </section>
+      )
+    }
+    return <section key={'b-' + index}>{renderPlacement(block.placements[0], block.parallel)}</section>
+  }
+
+  const renderWithFrames = (blocks: ReadingBlock[]) => {
+    const nodes: ReactNode[] = []
+    let lastFrame: string | undefined
+    blocks.forEach((block, i) => {
+      if (block.frameTitle !== lastFrame) {
+        if (block.frameTitle)
+          nodes.push(
+            <div key={'frame-' + i} className="reading-frame-header">
+              {block.frameTitle}
+            </div>,
+          )
+        lastFrame = block.frameTitle
+      }
+      nodes.push(renderBlock(block, i))
+    })
+    return nodes
+  }
+
   return (
     <div className="reader-surface">
       <article className="paper">
@@ -361,65 +442,13 @@ export function Reading({
         </div>
         <h1>{doc.title}</h1>
         {doc.description && <p className="paper-desc">{doc.description}</p>}
-        {items.map((p) => {
-          const s = ws.segments[p.segmentId],
-            folded = p.reference && !expanded.has(p.id)
-          const upstream = ws.links
-            .filter((l) => l.b === s.id && l.a !== s.id && (l.kind === 'derive' || (l.rowRefs?.length ?? 0) > 0))
-            .map((l) => ws.segments[l.a])
-            .filter((segment): segment is Segment => Boolean(segment))
-          return (
-            <section key={p.id}>
-              <div className="reading-title">
-                {p.reference && (
-                  <IconButton
-                    label={folded ? '展开引用' : '折叠引用'}
-                    onClick={() =>
-                      setExpanded((old) => {
-                        const n = new Set(old)
-                        if (n.has(p.id)) n.delete(p.id)
-                        else n.add(p.id)
-                        return n
-                      })
-                    }
-                  >
-                    {folded ? <ChevronRight /> : <ChevronDown />}
-                  </IconButton>
-                )}
-                <h2>{placementTitle(s, p)}</h2>
-                <IconButton label={'查看' + s.title} onClick={() => inspect(p)}>
-                  <ArrowUpRight />
-                </IconButton>
-              </div>
-              {!folded && (
-                <>
-                  <MarkdownContent text={s.body} onConcept={onConcept} />
-                  {p.context && <blockquote>{p.context}</blockquote>}
-                </>
-              )}
-              {upstream.length > 0 && (
-                <small className="origin-note lineage-note">
-                  <GitBranch size={13} />
-                  承接自：
-                  {upstream.map((u, i) => (
-                    <span key={u.id}>
-                      {i > 0 && ' · '}
-                      <button className="lineage-link" onClick={() => openSegment?.(u)}>
-                        {u.title}
-                      </button>
-                    </span>
-                  ))}
-                </small>
-              )}
-              {p.reference && (
-                <small className="origin-note">
-                  <Link2 />
-                  引用自 {ws.documents.find((d) => d.id === s.documentId)?.title}
-                </small>
-              )}
-            </section>
-          )
-        })}
+        {renderWithFrames(plan.main)}
+        {plan.supplemental.length > 0 && (
+          <section className="supplement-section">
+            <h3 className="supplement-heading">补充碎片</h3>
+            {renderWithFrames(plan.supplemental)}
+          </section>
+        )}
         {!items.length && <p className="muted">这里会按磁吸顺序呈现文档中的碎片。</p>}
       </article>
     </div>

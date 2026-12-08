@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  DEFAULT_ROW_REF_CONTEXT_LINES,
   getSliceLine,
   plugins,
   referenceCount,
@@ -30,7 +31,7 @@ import {
   type Source,
   type Workspace,
 } from '../core'
-import { IconButton, types } from '../ui/common'
+import { IconButton, RelationLinks, types } from '../ui/common'
 import { archiveAsset, imageMarkdown } from './assets'
 import { LogseqOutliner, type LogseqOutlinerHandle } from './LogseqOutliner'
 import { DerivationOutliner } from './DerivationOutliner'
@@ -86,6 +87,8 @@ export interface WritingDrawerProps {
   onRemoveLink?: (a: string, b: string) => void
   /** 打开时短暂水墨脉冲高亮的来源行号。 */
   flashLineIndex?: number
+  /** 行引用悬停上下文小窗的上下文行数（以目标行为中心的展开半径）。 */
+  rowRefContextLines?: number
 }
 
 export function WritingDrawer({
@@ -111,6 +114,7 @@ export function WritingDrawer({
   onRemoveRowRef,
   onRemoveLink,
   flashLineIndex,
+  rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
 }: WritingDrawerProps) {
   const [draft, setDraft] = useState<SegmentDraft>(() =>
     segment
@@ -320,8 +324,7 @@ export function WritingDrawer({
   const isReference = Boolean(placement?.reference || (segment && segment.documentId !== doc.id))
   const refs = segment ? referenceCount(ws, segment.id) : 0
   const linkedLinks = segment ? ws.links.filter((l) => l.a === segment.id || l.b === segment.id) : []
-  const kindLabel: Record<string, string> = { hierarchy: '纵深', derive: '推演', parallel: '平行' }
-  const rowRefs = segment ? rowRefsFor(ws, segment.id) : []
+  const rowRefs = segment ? rowRefsFor(ws, segment.id, doc.id) : []
   const currentSwatch = colors.find((c) => c.key === draft.color) || colors[0]
   const currentKindMeta = types[draft.kind || 'text'] || types.text
   const KindIcon = currentKindMeta.icon
@@ -681,6 +684,7 @@ export function WritingDrawer({
               }}
               onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
               flashLineIndex={flashLineIndex}
+              rowRefContextLines={rowRefContextLines}
               onChange={(nextBody) => applyPatch({ body: nextBody })}
             />
           ) : (
@@ -697,6 +701,7 @@ export function WritingDrawer({
               }}
               onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
               flashLineIndex={flashLineIndex}
+              rowRefContextLines={rowRefContextLines}
               onChange={(nextBody) => applyPatch({ body: nextBody })}
             />
           )}
@@ -772,46 +777,12 @@ export function WritingDrawer({
               </button>
               {refsOpen && (
                 <div className="wp-links-list">
-                  {linkedLinks.map((link) => {
-                    const linked = ws.segments[link.a === segment!.id ? link.b : link.a]
-                    if (!linked) return null
-                    const linkedDoc = ws.documents.find((d) => d.id === linked.documentId)
-                    const preview = (linked.body || '')
-                      .replace(/\$\$[\s\S]*?\$\$/g, '[公式]')
-                      .replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]')
-                      .replace(/^\s*[-*+>#]+\s*/gm, '')
-                      .trim()
-                      .slice(0, 90)
-                    return (
-                      <div key={link.id ?? link.a + '→' + link.b} className="wp-link-card">
-                        <button type="button" className="wp-link-card-main" onClick={() => onOpenSegment?.(linked)}>
-                          <div className="wp-link-card-top">
-                            <strong>{linked.title}</strong>
-                            {linkedDoc && <span>{linkedDoc.title}</span>}
-                            <ChevronRight size={14} />
-                          </div>
-                          {preview && <p>{preview}</p>}
-                        </button>
-                        <span className="wp-link-kind">
-                          {link.kind ? kindLabel[link.kind] : '平行'}
-                          {link.label ? ' · ' + link.label : ''}
-                        </span>
-                        <button
-                          type="button"
-                          className="wp-link-del"
-                          title="删除此关联"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onRemoveLink?.(link.a, link.b)
-                          }}
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                    )
-                  })}
+                  <RelationLinks
+                    ws={ws}
+                    segmentId={segment!.id}
+                    onOpen={(linked) => onOpenSegment?.(linked)}
+                    onRemove={(a, b) => onRemoveLink?.(a, b)}
+                  />
                 </div>
               )}
             </section>

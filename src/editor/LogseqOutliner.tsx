@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { plugins, type RowRefResolution } from '../core'
+import { plugins, type RowRefResolution, DEFAULT_ROW_REF_CONTEXT_LINES } from '../core'
 import {
   assignBodyLines,
   expandSnippet,
@@ -16,8 +16,7 @@ import {
   subtreeEnd,
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
-import { InlineContent, MarkdownContent } from './MarkdownContent'
-import { RowRefBadge } from './RowRefBadge'
+import { InlineContent, MarkdownContent, RowRefSubitem } from './MarkdownContent'
 
 export interface LogseqOutlinerHandle {
   focusFirst: () => void
@@ -39,6 +38,8 @@ export interface LogseqOutlinerProps {
   onRemoveRowRef?: (sourceSegmentId: string, refId: string) => void
   /** 需要短暂水墨脉冲高亮的来源行号。 */
   flashLineIndex?: number
+  /** 行引用悬停上下文小窗的上下文行数。 */
+  rowRefContextLines?: number
 }
 
 function autoSizeTextarea(el: HTMLTextAreaElement | null) {
@@ -65,7 +66,7 @@ function CustomExtensionBlock({ render, text }: { render: (text: string) => HTML
 }
 
 export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerProps>(function LogseqOutliner(
-  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex },
+  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES },
   ref,
 ) {
   const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -989,11 +990,12 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                 </div>
               )}
               {(badgeByRow.get(row.id) ?? []).map((badge) => (
-                <RowRefBadge
+                <RowRefSubitem
                   key={badge.refId}
                   badge={badge}
                   onOpen={(segmentId, line) => onOpenRowRef?.(segmentId, line)}
                   onRemove={(refId) => onRemoveRowRef?.(badge.sourceSegmentId, refId)}
+                  rowRefContextLines={rowRefContextLines}
                 />
               ))}
             </div>

@@ -16,6 +16,7 @@ import {
   ScrollText,
   SearchX,
   SquareDashed,
+  Unlink,
   Workflow,
   X,
 } from 'lucide-react'
@@ -52,6 +53,7 @@ import {
   resolveNonOverlappingPositions,
 } from '../core'
 import { MarkdownContent } from '../editor'
+import { buildCollapsedDerivationLatex, collectFormulaLatex } from '../editor/derivation'
 import './canvas.css'
 import { IconButton, types } from './common'
 
@@ -88,6 +90,7 @@ type Props = {
   onRemoveFrame: (frameId: string) => void
   onToggleCollapse: (placementId: string) => void
   onApplyPositions: (positions: Map<string, Position>) => void
+  onDetach: (placementId: string) => void
   layoutRequest?: number
   spacingScale?: number
   onRowDrop: (source: Placement, targetSegmentId: string, targetLineHint: number, targetText: string) => void
@@ -107,7 +110,14 @@ type Drag = {
 }
 function preview(s: Segment) {
   if (s.kind === 'image') return s.body.match(/!\[[^\]]*\]\((?:<[^>]*>|[^)]*)\)/)?.[0] || s.body
-  if (s.kind === 'formula') return s.body.match(/\$\$[\s\S]+?\$\$/)?.[0] || s.body
+  if (s.kind === 'formula') {
+    const formulas = collectFormulaLatex(s.body)
+    if (formulas.length >= 2) {
+      const collapsed = buildCollapsedDerivationLatex(formulas[0], formulas.slice(1))
+      if (collapsed) return '$$' + collapsed + '$$'
+    }
+    return s.body.match(/\$\$[\s\S]+?\$\$/)?.[0] || s.body
+  }
   return s.body
     .split('\n')
     .filter(Boolean)
@@ -120,6 +130,12 @@ const sideLabel: Record<DragSide, string> = {
   right: '平行并列 · 松开水平对齐',
   top: '松开拼接到前方',
   bottom: '松开拼接到后方',
+}
+const edgeGlow: Record<DragSide, { dragged: DragSide; target: DragSide }> = {
+  left: { dragged: 'right', target: 'left' },
+  right: { dragged: 'left', target: 'right' },
+  top: { dragged: 'bottom', target: 'top' },
+  bottom: { dragged: 'top', target: 'bottom' },
 }
 export function Canvas(props: Props) {
   const { ws, doc, items, exploded } = props
@@ -157,6 +173,16 @@ export function Canvas(props: Props) {
   const rowHighlightRef = useRef<HTMLElement | undefined>(undefined)
   const handledLayoutRequest = useRef(props.layoutRequest ?? 0)
   const [heights, setHeights] = useState<Record<string, number>>({})
+  const [pendingParallel, setPendingParallel] = useState<{
+    sourceId: string
+    targetId: string
+    side: DragSide
+    x: number
+    y: number
+    dx: number
+    dy: number
+    alt: boolean
+  }>()
   const resizeCards = useCallback(() => {
     setHeights((prev) => {
       const next = Object.fromEntries([...cards.current].map(([id, el]) => [id, el.offsetHeight]))
@@ -166,6 +192,12 @@ export function Canvas(props: Props) {
         : next
     })
   }, [])
+  /** 从 DOM 实时读取卡片高度，防止字体放大或图片加载后旧高度缓存导致上下间距过近。 */
+  function currentHeights(): Record<string, number> {
+    const next: Record<string, number> = { ...heights }
+    for (const [id, el] of cards.current) next[id] = el.offsetHeight
+    return next
+  }
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -184,6 +216,7 @@ export function Canvas(props: Props) {
   useEffect(() => {
     setAutoFit(true)
     setPan({ x: 0, y: 0 })
+    setPendingParallel(undefined)
   }, [doc.id, exploded])
   useEffect(() => {
     if (linkEdit && linkFocus) {
@@ -213,6 +246,18 @@ export function Canvas(props: Props) {
         const current = next.get(p.id)
         if (current) next.set(p.id, { x: current.x + frameDrag.dx, y: current.y + frameDrag.dy })
       }
+    }
+    if (!drag && pendingParallel) {
+      const selected = items.find((item) => item.id === pendingParallel.sourceId)
+      if (!selected) return next
+      const movingIds = selected.groupId
+        ? items.filter((item) => item.groupId === selected.groupId).map((item) => item.id)
+        : [selected.id]
+      for (const id of movingIds) {
+        const current = next.get(id)
+        if (current) next.set(id, { x: current.x + pendingParallel.dx, y: current.y + pendingParallel.dy })
+      }
+      return pendingParallel.alt ? next : alignParallelBlockPositions(doc, props.links, next, selected.id)
     }
     if (!drag) return next
     const selected = items.find((item) => item.id === drag.id)
@@ -252,6 +297,23 @@ export function Canvas(props: Props) {
   const world = (x: number, y: number): Position => {
     const r = box.current!.getBoundingClientRect()
     return { x: (x - r.left - offset.x) / zoom, y: (y - r.top - offset.y) / zoom }
+  }
+  /** 把画布世界坐标换算为视口坐标并 clamp，供视口级弹层（createPortal 到 body）使用。 */
+  const popupPos = (wx: number, wy: number, dx = 0, dy = 0): Position => {
+    const r = box.current?.getBoundingClientRect()
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const margin = 12
+    const maxW = 420
+    const maxH = 240
+    const raw = r
+      ? { x: r.left + offset.x + wx * zoom + dx, y: r.top + offset.y + wy * zoom + dy }
+      : { x: (vw - maxW) / 2, y: (vh - maxH) / 2 }
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi))
+    return {
+      x: clamp(raw.x, margin, Math.max(margin, vw - maxW - margin)),
+      y: clamp(raw.y, margin, Math.max(margin, vh - maxH - margin)),
+    }
   }
   function changeZoom(next: number) {
     const n = Math.max(0.25, Math.min(2.4, next))
@@ -296,6 +358,25 @@ export function Canvas(props: Props) {
     return downstream.filter((s) => segSet.has(s)).length
   }
   const visibleItems = items.filter((p) => !hidden.has(p.id))
+  // 拼接块内的卡片序号与最下方卡片：用于「仅整块底部出端口」与「下方卡脱离磁吸」入口。
+  const groupStackIndex = new Map<string, number>()
+  const groupBottomId = new Map<string, string>()
+  {
+    const byGroup = new Map<string, Placement[]>()
+    for (const p of visibleItems) {
+      if (!p.groupId) continue
+      const list = byGroup.get(p.groupId) ?? []
+      list.push(p)
+      byGroup.set(p.groupId, list)
+    }
+    for (const [gid, members] of byGroup) {
+      const sorted = members
+        .slice()
+        .sort((a, b) => basePos(a).y - basePos(b).y || basePos(a).x - basePos(b).x)
+      sorted.forEach((m, i) => groupStackIndex.set(m.id, i))
+      groupBottomId.set(gid, sorted[sorted.length - 1].id)
+    }
+  }
   const allFrames = doc.frames ?? []
   const frames = allFrames
     .filter((frame) => !frame.collapsed)
@@ -340,6 +421,7 @@ export function Canvas(props: Props) {
     : undefined
 
   function start(e: ReactPointerEvent, p?: Placement) {
+    setPendingParallel(undefined)
     if ((e.button !== 0 && e.button !== 1)) return
     const t = e.target as HTMLElement
     if (t.closest('button, input, a, .route-hit, .route-label, .link-pop, .frame-draft, .frame-head')) return
@@ -444,6 +526,7 @@ export function Canvas(props: Props) {
     if (!d) return
     if (!d.moved && Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 5) return
     if (exploded) return
+    const liveHeights = currentHeights()
     const dx = (e.clientX - d.start.x) / zoom,
       dy = (e.clientY - d.start.y) / zoom
       const group = items.find((i) => i.id === d.id)?.groupId
@@ -452,7 +535,7 @@ export function Canvas(props: Props) {
       let target: Placement | undefined
       let side: DragSide = 'left'
       if (magnet) {
-        const snap = findMagnetTarget(items, stackedBasePositions, heights, d.id, { x: draggedX, y: draggedY })
+        const snap = findMagnetTarget(items, stackedBasePositions, liveHeights, d.id, { x: draggedX, y: draggedY })
         if (snap && (!group || items.find((p) => p.id === snap.targetId)?.groupId !== group)) {
           target = items.find((p) => p.id === snap.targetId)
           side = snap.side
@@ -494,8 +577,26 @@ export function Canvas(props: Props) {
       props.onRowDrop(p, d.rowTarget.segmentId, d.rowTarget.line, d.rowTarget.text)
       return
     }
-    if (d.target) props.onRelate(d.id, d.target, d.side, heights)
-    else props.onMove(d.id, Math.round(d.base.x + d.dx), Math.round(d.base.y + d.dy), d.alt)
+    if (d.target) {
+      const liveHeights = currentHeights()
+      if (d.side === 'left' || d.side === 'right') {
+        const x = Math.round(d.base.x + d.dx)
+        const y = Math.round(d.base.y + d.dy)
+        const target = items.find((item) => item.id === d.target)
+        if (target) {
+          const t = basePos(target)
+          const sh = liveHeights[d.id] || 180
+          const th = liveHeights[target.id] || 180
+          const leftCard = Math.min(x, t.x)
+          const rightCard = Math.max(x, t.x)
+          const barX = (leftCard + WIDTH + rightCard) / 2
+          const barY = (Math.max(y, t.y) + Math.min(y + sh, t.y + th)) / 2
+          setPendingParallel({ sourceId: d.id, targetId: target.id, side: d.side, x: barX, y: barY, dx: d.dx, dy: d.dy, alt: d.alt })
+        } else props.onMove(d.id, x, y, d.alt)
+      } else {
+        props.onRelate(d.id, d.target, d.side, liveHeights)
+      }
+    } else props.onMove(d.id, Math.round(d.base.x + d.dx), Math.round(d.base.y + d.dy), d.alt)
   }
   function handlePointerUp(e: ReactPointerEvent) {
     if (porting.current) {
@@ -583,13 +684,14 @@ export function Canvas(props: Props) {
   function reorder(scope: 'cluster' | 'global') {
     const before = new Map(items.map((p) => [p.id, { x: p.x, y: p.y }]))
     layoutUndo.current.push(before)
+    const cardHeights = currentHeights()
     if (scope === 'global') {
-      const positions = computeLayeredLayout(doc, props.links, heights, 'global', props.spacingScale ?? 1)
+      const positions = computeLayeredLayout(doc, props.links, cardHeights, 'global', props.spacingScale ?? 1)
       props.onApplyPositions(positions)
       fit()
     } else {
       const seed = selectedId ?? hoveredId ?? items[0]?.id ?? ''
-      const positions = computeLayeredLayout(doc, props.links, heights, { kind: 'cluster', seedPlacementId: seed }, props.spacingScale ?? 1)
+      const positions = computeLayeredLayout(doc, props.links, cardHeights, { kind: 'cluster', seedPlacementId: seed }, props.spacingScale ?? 1)
       props.onApplyPositions(positions)
     }
   }
@@ -615,6 +717,11 @@ export function Canvas(props: Props) {
     const onKey = (e: KeyboardEvent) => {
       const active = (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable=true]')
       if (active || document.querySelector('.modal-backdrop')) return
+      if (e.key === 'Escape' && pendingParallel) {
+        e.preventDefault()
+        setPendingParallel(undefined)
+        return
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         undoRef.current()
@@ -627,7 +734,10 @@ export function Canvas(props: Props) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selectedLink])
+  }, [selectedLink, pendingParallel])
+  const linkEditPos = linkEdit ? popupPos(linkEdit.x, linkEdit.y, -210, 8) : undefined
+  const pendingParallelPos = pendingParallel ? popupPos(pendingParallel.x, pendingParallel.y, -210, -120) : undefined
+  const frameDraftPos = frameDraft ? popupPos(frameDraft.x, frameDraft.y, 0, 0) : undefined
   return (
     <div
       className={
@@ -732,6 +842,7 @@ export function Canvas(props: Props) {
         <svg className="connections" aria-hidden="true">
           {routes.map((route) => {
             const link = linkFor(route.a, route.b)
+            const canEditRoute = route.linkCount === 1
             const dimmed = focusMode && focusSegments && !focusSegments.has(route.a) && !focusSegments.has(route.b)
             const focused = focusMode && focusSegments && (focusSegments.has(route.a) || focusSegments.has(route.b))
             const selected = selectedLink && selectedLink.a === route.a && selectedLink.b === route.b
@@ -746,24 +857,30 @@ export function Canvas(props: Props) {
                   d={route.path}
                   className="route-hit"
                   onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
-                  onDoubleClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
+                  onClick={() => canEditRoute && openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
+                  onDoubleClick={() => canEditRoute && openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
                 />
                 <path d={route.path} className="route-visible" />
                 {route.endX !== undefined && (
                   <circle cx={route.endX} cy={route.endY} r="3.2" className="route-anchor" />
                 )}
-                {(link?.label || route.rowCount > 0) &&
+                {(link?.label || route.rowCount > 0 || route.linkCount > 1) &&
                   (() => {
-                    const text = link?.label ? link.label : '含 ' + route.rowCount + ' 处行关联'
+                    const text = !canEditRoute
+                      ? route.rowCount > 0
+                        ? '合并 ' + route.linkCount + ' 条连线 · ' + route.rowCount + ' 处行关联'
+                        : '合并 ' + route.linkCount + ' 条连线'
+                      : link?.label
+                        ? link.label
+                        : '含 ' + route.rowCount + ' 处行关联'
                     const w = Math.max(48, text.length * 11 + 20)
                     return (
                       <g
                         className="route-label"
                         transform={'translate(' + route.labelX + ',' + route.labelY + ')'}
                         onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
-                        onDoubleClick={() => openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
+                        onClick={() => canEditRoute && openLinkEdit(route.a, route.b, route.labelX, route.labelY, false)}
+                        onDoubleClick={() => canEditRoute && openLinkEdit(route.a, route.b, route.labelX, route.labelY, true)}
                       >
                         <rect x={-w / 2} y="-11" width={w} height="22" rx="7" />
                         <text textAnchor="middle" dy="3.5">
@@ -789,8 +906,8 @@ export function Canvas(props: Props) {
           const focused = focusMode && focusSegments && (focusSegments.has(p.segmentId) || hoveredId === p.id)
           const isDragged = drag?.id === p.id && drag.target
           const isTarget = drag?.target === p.id
-          const draggedEdge = isDragged ? (drag.side === 'left' ? 'right' : 'left') : undefined
-          const targetEdge = isTarget ? (drag.side === 'left' ? 'left' : 'right') : undefined
+          const draggedEdge = isDragged ? edgeGlow[drag.side].dragged : undefined
+          const targetEdge = isTarget ? edgeGlow[drag.side].target : undefined
           return (
             <article
               key={p.id}
@@ -806,6 +923,8 @@ export function Canvas(props: Props) {
               className={
                 'card color-' +
                 s.color +
+                ' card-kind-' +
+                s.kind +
                 (!exploded && p.groupId ? ' joined' : '') +
                 (drag?.id === p.id ? ' dragging' : '') +
                 (isTarget ? ' target' : '') +
@@ -827,8 +946,23 @@ export function Canvas(props: Props) {
                 }
               }}
             >
-              {!exploded && (
+              {!exploded && (!p.groupId || groupBottomId.get(p.groupId) === p.id) && (
                 <span className="card-port port-bottom" onPointerDown={(e) => startPort(e, p, 'bottom')} />
+              )}
+              {!exploded && p.groupId && (groupStackIndex.get(p.id) ?? 0) > 0 && (
+                <button
+                  className="card-detach-tab"
+                  title="脱离磁吸拼接"
+                  aria-label="脱离磁吸拼接"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onDetach(p.id)
+                  }}
+                >
+                  <Unlink size={12} />
+                  <span className="detach-text">脱离</span>
+                </button>
               )}
               <div className="card-head">
                 <span className="card-kind">
@@ -928,80 +1062,152 @@ export function Canvas(props: Props) {
             松手建立推演 / 纵深 / 平行连线
           </div>
         )}
-        {linkEdit && (
-          <div
-            className="link-pop"
-            style={{ left: linkEdit.x, top: linkEdit.y }}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="link-pop-title">连线设置</div>
-            <div className="link-pop-kinds">
-              {(
-                [
-                  ['hierarchy', '纵深'],
-                  ['derive', '推演'],
-                  ['parallel', '平行'],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  className={linkFor(linkEdit.a, linkEdit.b)?.kind === value ? 'on' : ''}
-                  onClick={() => props.onUpdateLink(linkEdit.a, linkEdit.b, { kind: value })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <input
-              ref={linkLabelInputRef}
-              className="link-pop-label"
-              value={linkLabel}
-              placeholder="短注（2–4 字）"
-              onChange={(e) => setLinkLabel(e.target.value)}
-              onBlur={() => props.onUpdateLink(linkEdit.a, linkEdit.b, { label: linkLabel.trim() || undefined })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-              }}
-            />
-            <div className="link-pop-actions">
-              <button
-                className="danger"
-                onClick={() => {
-                  props.onRemoveLink(linkEdit.a, linkEdit.b)
-                  closeLinkEdit()
-                }}
-              >
-                删除连线
-              </button>
-              <button onClick={closeLinkEdit}>关闭</button>
-            </div>
-          </div>
-        )}
-        {frameDraft && (
-          <div className="frame-draft" style={{ left: frameDraft.x, top: frameDraft.y }}>
-            <input
-              autoFocus
-              value={frameTitle}
-              onChange={(e) => setFrameTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
-                  setFrameDraft(undefined)
-                }
-                if (e.key === 'Escape') setFrameDraft(undefined)
-              }}
-            />
-            <button
-              onClick={() => {
-                props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
-                setFrameDraft(undefined)
-              }}
+        {linkEdit &&
+          linkEditPos &&
+          createPortal(
+            <div
+              className="link-pop"
+              style={{ left: linkEditPos.x, top: linkEditPos.y }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
             >
-              打包为组框
-            </button>
-            <button onClick={() => setFrameDraft(undefined)}>取消</button>
-          </div>
-        )}
+              <div className="pop-title">连线设置</div>
+              <div className="pop-desc">选择关系类型，并可补充一句短注。</div>
+              <div className="link-pop-kinds">
+                {(
+                  [
+                    ['hierarchy', '纵深'],
+                    ['derive', '推演'],
+                    ['parallel', '平行'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={linkFor(linkEdit.a, linkEdit.b)?.kind === value ? 'on' : ''}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      props.onUpdateLink(linkEdit.a, linkEdit.b, { kind: value })
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <input
+                ref={linkLabelInputRef}
+                className="link-pop-label"
+                value={linkLabel}
+                placeholder="短注（2–4 字）"
+                onChange={(e) => setLinkLabel(e.target.value)}
+                onBlur={() => props.onUpdateLink(linkEdit.a, linkEdit.b, { label: linkLabel.trim() || undefined })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                }}
+              />
+              <div className="link-pop-actions">
+                <button
+                  className="danger"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onRemoveLink(linkEdit.a, linkEdit.b)
+                    closeLinkEdit()
+                  }}
+                >
+                  删除连线
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    closeLinkEdit()
+                  }}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )}
+        {pendingParallel &&
+          pendingParallelPos &&
+          createPortal(
+            <div
+              className="pending-parallel"
+              style={{ left: pendingParallelPos.x, top: pendingParallelPos.y }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="pop-title">建立平行关系？</div>
+              <div className="pop-desc">将这两张卡片左右并排，作为同一层级的平行参照。</div>
+              <div className="pending-parallel-actions">
+                <button
+                  className="pending-parallel-confirm"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onRelate(pendingParallel.sourceId, pendingParallel.targetId, pendingParallel.side, currentHeights())
+                    setPendingParallel(undefined)
+                  }}
+                >
+                  建立平行关系
+                </button>
+                <button
+                  className="pending-parallel-cancel"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPendingParallel(undefined)
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )}
+        {frameDraft &&
+          frameDraftPos &&
+          createPortal(
+            <div
+              className="frame-draft"
+              style={{ left: frameDraftPos.x, top: frameDraftPos.y }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="pop-title">命名宣纸组框</div>
+              <input
+                autoFocus
+                value={frameTitle}
+                onChange={(e) => setFrameTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                    setFrameDraft(undefined)
+                  }
+                  if (e.key === 'Escape') setFrameDraft(undefined)
+                }}
+              />
+              <div className="frame-draft-actions">
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                    setFrameDraft(undefined)
+                  }}
+                >
+                  打包为组框
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setFrameDraft(undefined)
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )}
         {marquee && (
           <div
             className="marquee"

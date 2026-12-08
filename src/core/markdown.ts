@@ -8,7 +8,8 @@ import {
   type Workspace,
 } from './model'
 import { reanchor } from './slices'
-import { getDocument, namedConcepts } from './workspace'
+import { buildReadingPlan } from './canvasGraph'
+import { getDocument, namedConcepts, rowRefsFor } from './workspace'
 
 type SegmentMeta = Pick<Segment, 'color' | 'kind' | 'source' | 'createdAt' | 'updatedAt'>
 type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed'>
@@ -50,20 +51,42 @@ function stableId(text: string) {
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619)
   return (hash >>> 0).toString(36)
 }
+function safeCommentText(text: string) {
+  return text.replace(/\r?\n+/g, ' ').replace(/-->/g, ' - ').replace(/--+/g, ' - ').trim()
+}
 export function exportMarkdown(ws: Workspace, docId: string): string {
   const doc = getDocument(ws, docId),
     chunks = [`# ${doc.title}`]
   if (doc.description) chunks.push(doc.description)
-  for (const p of doc.items) {
-    const segment = ws.segments[p.segmentId]
-    if (!segment) throw new Error(`缺少碎片 ${p.segmentId}`)
-    chunks.push(`## ${segment.title}`)
-    if (segment.body) chunks.push(segment.body)
-    if (p.context) chunks.push(p.context)
-    if (segment.source) chunks.push(sourceLine(segment, false))
-    if (p.reference) {
-      const source = ws.documents.find((d) => d.id === segment.documentId)
-      if (source) chunks.push(`> 引用自《${source.title}》`)
+  const plan = buildReadingPlan(doc, ws.links)
+  let lastFrame: string | undefined
+  for (const block of [...plan.main, ...plan.supplemental]) {
+    // 组框小节注释：同一组框的连续卡片只标一次眉标。
+    if (block.frameTitle && block.frameTitle !== lastFrame) {
+      chunks.push(`<!-- 组框：${safeCommentText(block.frameTitle)} -->`)
+      lastFrame = block.frameTitle
+    } else if (!block.frameTitle) {
+      lastFrame = undefined
+    }
+    for (const p of block.placements) {
+      const segment = ws.segments[p.segmentId]
+      if (!segment) throw new Error(`缺少碎片 ${p.segmentId}`)
+      chunks.push(`## ${segment.title}`)
+      if (segment.body) chunks.push(segment.body)
+      // 行关联缩进子项：仅作导出投影，绝不改动源库 Markdown（见 serializeWorkspace）。
+      for (const ref of rowRefsFor(ws, segment.id, doc.id)) {
+        const label = ref.sourceWholeCard
+          ? `← ${ref.sourceTitle}`
+          : `← ${ref.sourceTitle} · L${(ref.sourceLine ?? 0) + 1}`
+        const preview = ref.sourcePreview.replace(/\r?\n/g, '\n  ')
+        chunks.push(`  - ${label}\n    ${preview}`)
+      }
+      if (p.context) chunks.push(p.context)
+      if (segment.source) chunks.push(sourceLine(segment, false))
+      if (p.reference) {
+        const source = ws.documents.find((d) => d.id === segment.documentId)
+        if (source) chunks.push(`> 引用自《${source.title}》`)
+      }
     }
   }
   return chunks.join('\n\n') + '\n'

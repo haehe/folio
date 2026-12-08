@@ -204,6 +204,11 @@
   background: color-mix(in srgb, var(--soft) 30%, transparent);
 }
 
+/* 行级溯源子项目与 .dv-view 是兄弟节点，需显式对齐正文/推导行的字号。 */
+.dv-row .row-ref-subitem {
+  font-size: calc(14.5px * var(--font-scale, 1));
+}
+
 .dv-placeholder {
   color: var(--muted);
   opacity: 0.5;

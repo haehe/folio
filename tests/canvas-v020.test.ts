@@ -6,13 +6,18 @@ import {
   addSegment,
   alignParallelBlockPositions,
   applyCanvasPositions,
+  buildReadingPlan,
+  clampRowRefContextLines,
   computeBusRoutes,
   computeLayeredLayout,
   computeLineage,
   createCanvasFrame,
   createDemoWorkspace,
+  detach,
   editSegment,
   emptyWorkspace,
+  exportMarkdown,
+  extractRowContextWindow,
   getDocument,
   getSliceLine,
   localReflow,
@@ -20,6 +25,7 @@ import {
   mergeWorkspaces,
   findMagnetTarget,
   parseWorkspace,
+  partitionSegmentLinks,
   removeCanvasFrame,
   removeCanvasLink,
   removePlacement,
@@ -33,8 +39,10 @@ import {
   updateCanvasLink,
   upsertCanvasLink,
   type Placement,
+  type Position,
   type Workspace,
 } from '../src/core/index'
+import { buildCollapsedDerivationLatex } from '../src/editor/derivation'
 
 function workspaceWith(docId: string, segId: string, placeId: string, title: string, body: string): Workspace {
   return {
@@ -391,6 +399,32 @@ test('rowRefsFor resolves target and source lines and whole-card sources', () =>
   assert.equal(whole[0].sourceLine, undefined)
 })
 
+test('rowRefsFor scopes row links to the current document', () => {
+  let ws = addDocument(emptyWorkspace(), '主文档')
+  const docId = ws.documents[0].id
+  ws = addSegment(ws, docId, { title: '主来源' })
+  ws = addSegment(ws, docId, { title: '主目标' })
+  ws = addDocument(ws, '旁路文档')
+  const otherDocId = ws.documents[1].id
+  ws = addSegment(ws, otherDocId, { title: '旁路来源' })
+  const mainDoc = getDocument(ws, docId)
+  const otherDoc = getDocument(ws, otherDocId)
+  const [mainSource, target] = mainDoc.items
+  const [otherSource] = otherDoc.items
+  const targetAnchor = slicePatch(ws.segments[target.segmentId], 0).sliceAnchor
+  ws = addRowLink(ws, docId, mainSource.segmentId, target.segmentId, {
+    sourceAnchor: slicePatch(ws.segments[mainSource.segmentId], 0).sliceAnchor,
+    targetAnchor,
+  })
+  ws = addRowLink(ws, otherDocId, otherSource.segmentId, target.segmentId, {
+    sourceAnchor: slicePatch(ws.segments[otherSource.segmentId], 0).sliceAnchor,
+    targetAnchor,
+  })
+
+  assert.deepEqual(rowRefsFor(ws, target.segmentId, docId).map((ref) => ref.sourceSegmentId), [mainSource.segmentId])
+  assert.deepEqual(rowRefsFor(ws, target.segmentId, otherDocId).map((ref) => ref.sourceSegmentId), [otherSource.segmentId])
+})
+
 test('parallel cards in the same cluster share the same y after layout', () => {
   let ws = addDocument(emptyWorkspace(), '平行')
   const docId = ws.documents[0].id
@@ -595,7 +629,8 @@ test('computeBusRoutes stays simple while dragging even if a card blocks the sta
   const heights = { [parent.id]: 120, [obstacle.id]: 150, [child.id]: 120 }
   const staticRoute = computeBusRoutes(doc, ws.links, heights, positions).find((r) => r.kind === 'derive')!
   const dragRoute = computeBusRoutes(doc, ws.links, heights, positions, { isDragging: true }).find((r) => r.kind === 'derive')!
-  assert.ok(maxPathX(staticRoute.path) > maxPathX(dragRoute.path), '拖动时不应保留静止态绕行外扩')
+  assert.ok(staticRoute.path.includes('470'), '静止态应绕过障碍右缘绕行')
+  assert.ok(!dragRoute.path.includes('470'), '拖动时不应保留静止态绕行外扩')
   assert.equal(dragRoute.labelY, Math.round(((55 + 120) + 365) / 2))
 })
 
@@ -834,4 +869,380 @@ test('findMagnetTarget rejects shallow vertical overlap and far horizontal gaps 
   const heights: Record<string, number> = { m: 200, t: 200 }
   assert.equal(findMagnetTarget(items, positions, heights, 'm', { x: 35, y: 250 }), undefined)
   assert.equal(findMagnetTarget(items, positions, heights, 'm', { x: 35, y: 100 }), undefined)
+})
+
+test('same-layer siblings without parallel links keep >= colGap and scale with spacingScale', () => {
+  let ws = addDocument(emptyWorkspace(), '无平行兄弟')
+  const docId = ws.documents[0].id
+  for (const title of ['源头', '中间', 'interconnection', 'Simplify', 'timescales']) ws = addSegment(ws, docId, { title })
+  const doc = getDocument(ws, docId)
+  const [source, mid, interconnection, simplify, timescales] = doc.items
+  ws = upsertCanvasLink(ws, docId, source.segmentId, mid.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, mid.segmentId, interconnection.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, interconnection.segmentId, simplify.segmentId, 'derive')
+  ws = upsertCanvasLink(ws, docId, timescales.segmentId, simplify.segmentId, 'derive')
+  const gap = (m: Map<string, Position>) =>
+    Math.abs(m.get(timescales.id)!.x - m.get(interconnection.id)!.x) - 272
+  const tight = computeLayeredLayout(getDocument(ws, docId), ws.links, {}, 'global', 1)
+  const loose = computeLayeredLayout(getDocument(ws, docId), ws.links, {}, 'global', 1.8)
+  assert.equal(tight.get(timescales.id)!.y, tight.get(interconnection.id)!.y, '无平行关系的并列兄弟应同层')
+  assert.ok(gap(tight) >= 52, `同层兄弟横向边间距应 >= colGap(52)，实际 ${gap(tight)}`)
+  assert.ok(gap(loose) >= gap(tight) + 30, `spacingScale 从 1.0 调到 1.8 应显著拉开间距`)
+})
+
+test('a tall sibling in a layer keeps the next layer below its bottom plus rowGap', () => {
+  let ws = addDocument(emptyWorkspace(), '层距')
+  const docId = ws.documents[0].id
+  for (const title of ['父', '高卡', '矮卡', '子']) ws = addSegment(ws, docId, { title })
+  const doc = getDocument(ws, docId)
+  const [parent, tall, short, child] = doc.items
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, tall.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, short.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, tall.segmentId, short.segmentId, 'parallel')
+  ws = upsertCanvasLink(ws, docId, tall.segmentId, child.segmentId, 'hierarchy')
+  const heights = { [parent.id]: 120, [tall.id]: 300, [short.id]: 120, [child.id]: 120 }
+  const positions = computeLayeredLayout(getDocument(ws, docId), ws.links, heights, 'global')
+  const layer1Bottom = Math.max(
+    positions.get(tall.id)!.y + heights[tall.id],
+    positions.get(short.id)!.y + heights[short.id],
+  )
+  assert.ok(positions.get(child.id)!.y >= layer1Bottom + 56, '下一层应严格低于上一层最高卡底部 + rowGap(>=56)')
+})
+
+test('a parallel super-node of n cards spans n*cardWidth + (n-1)*colGap and keeps colGap from siblings', () => {
+  let ws = addDocument(emptyWorkspace(), '超节点')
+  const docId = ws.documents[0].id
+  for (const title of ['父', '甲', '乙', '丙']) ws = addSegment(ws, docId, { title })
+  const doc = getDocument(ws, docId)
+  const [parent, a, b, c] = doc.items
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, a.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, b.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, c.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, a.segmentId, b.segmentId, 'parallel')
+  const positions = computeLayeredLayout(getDocument(ws, docId), ws.links, {}, 'global')
+  assert.equal(positions.get(a.id)!.y, positions.get(b.id)!.y, 'parallel 成员应同层')
+  assert.equal(positions.get(a.id)!.y, positions.get(c.id)!.y, '同层非平行兄弟应同 y')
+  const groupLeft = Math.min(positions.get(a.id)!.x, positions.get(b.id)!.x)
+  const groupRight = Math.max(positions.get(a.id)!.x, positions.get(b.id)!.x) + 272
+  assert.equal(groupRight - groupLeft, 2 * 272 + 52, 'parallel 超节点宽度应为 n*cardWidth + (n-1)*colGap')
+  const cLeft = positions.get(c.id)!.x
+  const cRight = cLeft + 272
+  const gap = Math.max(groupLeft - cRight, cLeft - groupRight)
+  assert.ok(gap >= 52, `超节点与相邻非平行卡应保持 >= colGap 间距，实际 ${gap}`)
+})
+
+function spliceGroupFixture() {
+  let ws = addDocument(emptyWorkspace(), '拼接块连线')
+  const docId = ws.documents[0].id
+  ws = addSegment(ws, docId, { title: '上方卡' })
+  ws = addSegment(ws, docId, { title: '下方卡' })
+  ws = addSegment(ws, docId, { title: '外部结论' })
+  const doc = getDocument(ws, docId)
+  const [top, bottom, external] = doc.items
+  ws = patchDocument(ws, docId, (d) => ({
+    ...d,
+    items: d.items.map((p) =>
+      p.id === top.id
+        ? { ...p, x: 35, y: 55, groupId: 'g-splice' }
+        : p.id === bottom.id
+          ? { ...p, x: 35, y: 250, groupId: 'g-splice' }
+          : { ...p, x: 35, y: 470 },
+    ),
+  }))
+  // 块内连线（上方卡 -> 下方卡）与外部连线（上方卡 -> 外部结论）。
+  ws = upsertCanvasLink(ws, docId, top.segmentId, bottom.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, top.segmentId, external.segmentId, 'derive')
+  return { ws, docId, top, bottom, external }
+}
+
+test('group-internal hierarchy/derive links are hidden while links stay intact', () => {
+  const { ws, docId, top, bottom, external } = spliceGroupFixture()
+  const doc = getDocument(ws, docId)
+  const heights = { [top.id]: 190, [bottom.id]: 190, [external.id]: 190 }
+  const positions = new Map(doc.items.map((p) => [p.id, { x: p.x, y: p.y }]))
+  const routes = computeBusRoutes(doc, ws.links, heights, positions)
+  assert.equal(
+    routes.find((r) => r.a === top.segmentId && r.b === bottom.segmentId),
+    undefined,
+    '拼接块内部连线应被隐藏',
+  )
+  assert.equal(ws.links.length, 2, '隐藏仅影响渲染，links 数据应保持不变')
+})
+
+test('a hierarchy/derive link from an upper card anchors to the splice block bottom', () => {
+  const { ws, docId, top, bottom, external } = spliceGroupFixture()
+  const doc = getDocument(ws, docId)
+  const heights = { [top.id]: 190, [bottom.id]: 190, [external.id]: 190 }
+  const positions = new Map(doc.items.map((p) => [p.id, { x: p.x, y: p.y }]))
+  const route = computeBusRoutes(doc, ws.links, heights, positions).find((r) => r.kind === 'derive')!
+  const blockBottom = positions.get(bottom.id)!.y + heights[bottom.id]
+  const upperBottom = positions.get(top.id)!.y + heights[top.id]
+  assert.equal(route.y1, Math.round(blockBottom), '起点应锚在拼接块最下方卡片底部')
+  assert.notEqual(route.y1, Math.round(upperBottom))
+})
+
+test('detach restores internal and external links to their normal routes', () => {
+  const { ws, docId, top, bottom, external } = spliceGroupFixture()
+  const linkCount = ws.links.length
+  const detached = detach(ws, docId, bottom.id)
+  const doc = getDocument(detached, docId)
+  const topAfter = doc.items.find((p) => p.id === top.id)!
+  const bottomAfter = doc.items.find((p) => p.id === bottom.id)!
+  assert.equal(topAfter.groupId, undefined)
+  assert.equal(bottomAfter.groupId, undefined)
+  assert.equal(detached.links.length, linkCount, '脱离后应保留全部 links')
+  const heights = { [top.id]: 190, [bottom.id]: 190, [external.id]: 190 }
+  const positions = new Map(doc.items.map((p) => [p.id, { x: p.x, y: p.y }]))
+  const routes = computeBusRoutes(doc, detached.links, heights, positions)
+  const internal = routes.find((r) => r.a === top.segmentId && r.b === bottom.segmentId)
+  assert.ok(internal, '脱离后块内连线应恢复显示')
+  assert.equal(internal!.kind, 'hierarchy')
+  const derive = routes.find((r) => r.kind === 'derive')
+  assert.ok(derive)
+  assert.equal(derive!.y1, Math.round(topAfter.y + heights[top.id]), '外部连线应回到上方卡自身底部')
+})
+
+test('merged splice-block buses keep aggregate counts instead of pretending to be one editable link', () => {
+  let { ws, docId, top, bottom, external } = spliceGroupFixture()
+  ws = upsertCanvasLink(ws, docId, bottom.segmentId, external.segmentId, 'derive')
+  const doc = getDocument(ws, docId)
+  const heights = { [top.id]: 190, [bottom.id]: 190, [external.id]: 190 }
+  const positions = new Map(doc.items.map((p) => [p.id, { x: p.x, y: p.y }]))
+  const routes = computeBusRoutes(doc, ws.links, heights, positions).filter((r) => r.kind === 'derive')
+  assert.equal(routes.length, 1, '同一拼接块到同一目标的外连应视觉合并为一条总线')
+  assert.equal(routes[0].linkCount, 2, '合并总线必须记录真实连线数，供 UI 禁止单条编辑')
+})
+
+function readingPlanFixture() {
+  let ws = addDocument(emptyWorkspace(), '阅读计划')
+  const docId = ws.documents[0].id
+  for (const title of ['子', '散件', '甲', '乙', '根', '并列', '孙']) ws = addSegment(ws, docId, { title })
+  const doc = getDocument(ws, docId)
+  const [child, stray, a, b, root, peer, grand] = doc.items
+  ws = patchDocument(ws, docId, (d) => ({
+    ...d,
+    items: d.items.map((p) =>
+      p.id === root.id
+        ? { ...p, x: 35, y: 55 }
+        : p.id === child.id
+          ? { ...p, x: 35, y: 220 }
+          : p.id === peer.id
+            ? { ...p, x: 363, y: 220 }
+            : p.id === grand.id
+              ? { ...p, x: 363, y: 405 }
+              : p.id === a.id
+                ? { ...p, x: 691, y: 220, groupId: 'g-ab' }
+                : p.id === b.id
+                  ? { ...p, x: 691, y: 415, groupId: 'g-ab' }
+                  : p.id === stray.id
+                    ? { ...p, x: 1200, y: 90 }
+                    : p,
+    ),
+  }))
+  ws = upsertCanvasLink(ws, docId, root.segmentId, child.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, child.segmentId, grand.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, child.segmentId, peer.segmentId, 'parallel')
+  ws = upsertCanvasLink(ws, docId, a.segmentId, grand.segmentId, 'derive')
+  return { ws, docId, root, child, peer, grand, a, b, stray }
+}
+
+test('buildReadingPlan follows canvas topology, keeps splice blocks contiguous, marks parallel blocks, and isolates strays', () => {
+  const { ws, docId, root, child, peer, grand, a, b, stray } = readingPlanFixture()
+  const plan = buildReadingPlan(getDocument(ws, docId), ws.links)
+  const mainIds = plan.main.flatMap((blk) => blk.placements.map((p) => p.id))
+  const supplementalIds = plan.supplemental.flatMap((blk) => blk.placements.map((p) => p.id))
+
+  assert.ok(mainIds.indexOf(root.id) < mainIds.indexOf(child.id), '上游前提应排在子节点之前')
+  assert.ok(mainIds.indexOf(child.id) < mainIds.indexOf(grand.id), '中层应在孙节点之前')
+  assert.ok(mainIds.indexOf(a.id) < mainIds.indexOf(grand.id), '推演前提应在结论之前')
+  assert.ok(mainIds.indexOf(child.id) < mainIds.indexOf(peer.id), '同层并列块应按左到右排序')
+
+  const spliceBlock = plan.main.find((blk) => blk.isGroup && blk.placements.some((p) => p.id === a.id))
+  assert.ok(spliceBlock, '甲、乙应作为一个 groupId 拼接块')
+  assert.deepEqual(spliceBlock!.placements.map((p) => p.id), [a.id, b.id], '拼接块连续不拆散且按自上而下顺序')
+
+  const parallelBlock = plan.main.find((blk) => blk.placements.some((p) => p.id === child.id))
+  assert.equal(parallelBlock?.parallel, true, 'parallel 标识应基于 segmentId 连线识别，而非 placement.id')
+
+  assert.ok(!mainIds.includes(stray.id), '独立散件不应进入主逻辑簇')
+  assert.deepEqual(supplementalIds, [stray.id], '独立散件应归入末尾补充碎片区')
+})
+
+test('buildReadingPlan respects a filtered subset while preserving relative order', () => {
+  const { ws, docId, root, grand, stray } = readingPlanFixture()
+  const doc = getDocument(ws, docId)
+  const subset = doc.items.filter((p) => [root.id, grand.id, stray.id].includes(p.id))
+  const plan = buildReadingPlan(doc, ws.links, subset)
+  const mainIds = plan.main.flatMap((blk) => blk.placements.map((p) => p.id))
+  assert.ok(mainIds.indexOf(root.id) < mainIds.indexOf(grand.id))
+  assert.deepEqual(plan.supplemental.flatMap((blk) => blk.placements.map((p) => p.id)), [stray.id])
+})
+
+test('buildReadingPlan stays stable when intermediate cards are visually collapsed', () => {
+  const { ws, docId, root, child, grand } = readingPlanFixture()
+  const beforeIds = buildReadingPlan(getDocument(ws, docId), ws.links).main.flatMap((blk) => blk.placements.map((p) => p.id))
+  const collapsed = togglePlacementCollapse(ws, docId, child.id)
+  const afterIds = buildReadingPlan(getDocument(collapsed, docId), collapsed.links).main.flatMap((blk) => blk.placements.map((p) => p.id))
+  assert.deepEqual(afterIds, beforeIds, '阅读顺序不应被画布折叠态改写')
+  assert.ok(afterIds.indexOf(root.id) < afterIds.indexOf(grand.id))
+})
+
+test('partitionSegmentLinks splits hierarchy, derive and parallel into directional buckets', () => {
+  let ws = addDocument(emptyWorkspace(), '分区')
+  const docId = ws.documents[0].id
+  for (const title of ['本', '上', '下', '前提', '结论', '平行甲', '平行乙']) ws = addSegment(ws, docId, { title })
+  const doc = getDocument(ws, docId)
+  const [me, up, down, premise, concl, par, par2] = doc.items
+  ws = upsertCanvasLink(ws, docId, up.segmentId, me.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, me.segmentId, down.segmentId, 'hierarchy')
+  ws = upsertCanvasLink(ws, docId, premise.segmentId, me.segmentId, 'derive')
+  ws = upsertCanvasLink(ws, docId, me.segmentId, concl.segmentId, 'derive')
+  ws = upsertCanvasLink(ws, docId, me.segmentId, par.segmentId, 'parallel')
+  ws = { ...ws, links: [...ws.links, { a: me.segmentId, b: par2.segmentId }] } // legacy -> parallel
+
+  const part = partitionSegmentLinks(ws, me.segmentId)
+  assert.deepEqual(part.hierarchyUp.map((l) => l.a), [up.segmentId], '上游来源')
+  assert.deepEqual(part.hierarchyDown.map((l) => l.b), [down.segmentId], '下游延伸')
+  assert.deepEqual(part.derivePremise.map((l) => l.a), [premise.segmentId], '承接自前提')
+  assert.deepEqual(part.deriveConclusion.map((l) => l.b), [concl.segmentId], '推导出结论')
+  assert.deepEqual(
+    part.parallel.map((l) => (l.a === me.segmentId ? l.b : l.a)).sort(),
+    [par.segmentId, par2.segmentId].sort(),
+    'parallel 与 legacy 均归入平行',
+  )
+})
+
+test('exportMarkdown follows topology, scopes row refs, escapes frame comments, and never rewrites serialized source blocks', () => {
+  const { ws, docId, root, child, grand } = readingPlanFixture()
+  let state = addRowLink(ws, docId, root.segmentId, child.segmentId, {
+    sourceAnchor: slicePatch(ws.segments[root.segmentId], 0).sliceAnchor,
+    targetAnchor: slicePatch(ws.segments[child.segmentId], 0).sliceAnchor,
+  })
+  state = addDocument(state, '外部文档')
+  const otherDocId = state.documents.at(-1)!.id
+  state = addSegment(state, otherDocId, { title: '外部前提' })
+  const otherDoc = getDocument(state, otherDocId)
+  const otherSource = otherDoc.items[0]
+  state = addRowLink(state, otherDocId, otherSource.segmentId, child.segmentId, {
+    sourceAnchor: slicePatch(state.segments[otherSource.segmentId], 0).sliceAnchor,
+    targetAnchor: slicePatch(state.segments[child.segmentId], 0).sliceAnchor,
+  })
+  state = createCanvasFrame(state, docId, '眉题 -->\n注入', [root.id, child.id])
+  const before = serializeWorkspace(state)
+  const md = exportMarkdown(state, docId)
+
+  assert.ok(md.indexOf('## 根') < md.indexOf('## 子'), '上游应排在子节点之前')
+  assert.ok(md.indexOf('## 子') < md.indexOf('## 孙'), '中层应排在孙节点之前')
+  assert.ok(md.indexOf('## 孙') < md.indexOf('## 散件'), '无连线散件应落在主逻辑簇之后')
+  assert.match(md, /← 根 · L1/, '导出的连贯 Markdown 应包含行关联缩进子项')
+  assert.doesNotMatch(md, /← 外部前提 · L1/, '导出不应串入其他文档的行关联')
+  assert.match(md, /<!-- 组框：眉题\s+-\s+注入 -->/, '组框眉题应转义为安全注释文本')
+
+  // 源库 Markdown 完全不变：行关联仅是导出投影，绝不污染 serializeWorkspace。
+  assert.deepEqual(serializeWorkspace(state), before, 'serializeWorkspace 不得被 exportMarkdown 改写')
+  assert.doesNotMatch(before[`documents/${docId}.md`], /← 根 · L1/, '源库文件不应包含行关联投影')
+  assert.deepEqual(parseWorkspace(before), state)
+})
+
+test('detour between endpoints keeps orientation and never folds back past the target', () => {
+  let ws = addDocument(emptyWorkspace(), '绕行方向')
+  const docId = ws.documents[0].id
+  ws = addSegment(ws, docId, { title: '父' })
+  ws = addSegment(ws, docId, { title: '障碍' })
+  ws = addSegment(ws, docId, { title: '子' })
+  const doc = getDocument(ws, docId)
+  const [parent, obstacle, child] = doc.items
+  ws = upsertCanvasLink(ws, docId, parent.segmentId, child.segmentId, 'hierarchy')
+  const positions = new Map([
+    [parent.id, { x: 35, y: 55 }],
+    [obstacle.id, { x: 180, y: 190 }],
+    [child.id, { x: 420, y: 355 }],
+  ])
+  const heights = { [parent.id]: 120, [obstacle.id]: 150, [child.id]: 120 }
+  const route = computeBusRoutes(doc, ws.links, heights, positions).find((r) => r.kind === 'hierarchy')!
+  const tx = Math.round(positions.get(child.id)!.x + 272 / 2)
+  const ty = positions.get(child.id)!.y
+  assert.ok(route.path.includes('Q'), '绕行应带圆角')
+  assert.equal(route.x2, tx, '路径终点 x 应为子卡顶部中心')
+  assert.equal(route.y2, ty, '路径终点 y 应为子卡顶部')
+  assert.equal(maxPathX(route.path), tx, '绕行不得越过终点水平坐标（无反向折返毛刺）')
+  assert.ok(route.path.endsWith(`L ${tx} ${ty}`), '终点应垂直向下进入子卡，无反向圆角尖刺')
+})
+
+test('clampRowRefContextLines clamps to [0, 6] and falls back to the default', () => {
+  assert.equal(clampRowRefContextLines(0), 0)
+  assert.equal(clampRowRefContextLines(2), 2)
+  assert.equal(clampRowRefContextLines(6), 6)
+  assert.equal(clampRowRefContextLines(99), 6)
+  assert.equal(clampRowRefContextLines(-3), 0)
+  assert.equal(clampRowRefContextLines('4'), 4)
+  assert.equal(clampRowRefContextLines('2.6'), 3)
+  assert.equal(clampRowRefContextLines(undefined), 2)
+  assert.equal(clampRowRefContextLines('abc'), 2)
+})
+
+test('extractRowContextWindow centers a window, marks the target and flags truncation', () => {
+  const body = 'a\nb\nc\nd\ne\nf\ng'
+  const win = extractRowContextWindow(body, 3, 2)
+  assert.deepEqual(win.lines.map((l) => l.lineIndex), [1, 2, 3, 4, 5])
+  assert.equal(win.lines[2].text, 'd')
+  assert.equal(win.lines[2].isTarget, true)
+  assert.equal(win.lines.filter((l) => l.isTarget).length, 1)
+  assert.equal(win.truncatedTop, true)
+  assert.equal(win.truncatedBottom, true)
+})
+
+test('extractRowContextWindow clamps at the top and bottom boundaries', () => {
+  const body = 'a\nb\nc'
+  const top = extractRowContextWindow(body, 0, 2)
+  assert.deepEqual(top.lines.map((l) => l.lineIndex), [0, 1, 2])
+  assert.equal(top.truncatedTop, false)
+  assert.equal(top.truncatedBottom, false)
+
+  const bottom = extractRowContextWindow(body, 2, 2)
+  assert.deepEqual(bottom.lines.map((l) => l.lineIndex), [0, 1, 2])
+  assert.equal(bottom.truncatedTop, false)
+  assert.equal(bottom.truncatedBottom, false)
+})
+
+test('extractRowContextWindow supports radius=0 and whole-card references', () => {
+  const body = 'a\nb\nc\nd'
+  const zero = extractRowContextWindow(body, 1, 0)
+  assert.deepEqual(zero.lines.map((l) => l.lineIndex), [1])
+  assert.equal(zero.lines[0].isTarget, true)
+  assert.equal(zero.truncatedTop, true)
+  assert.equal(zero.truncatedBottom, true)
+
+  const whole = extractRowContextWindow(body, undefined, 1)
+  assert.deepEqual(whole.lines.map((l) => l.lineIndex), [0, 1, 2], '整卡引用取前 1 + 1*2 = 3 行')
+  assert.ok(whole.lines.every((l) => !l.isTarget))
+  assert.equal(whole.truncatedBottom, true)
+})
+
+test('extractRowContextWindow normalizes CRLF line endings', () => {
+  const win = extractRowContextWindow('a\r\nb\r\nc', 1, 0)
+  assert.deepEqual(win.lines.map((l) => l.text), ['b'])
+})
+
+test('buildCollapsedDerivationLatex collapses a multi-step derivation to first = last', () => {
+  assert.equal(buildCollapsedDerivationLatex('a = b + c', ['b + c = d', 'd = e']), 'a = e')
+  assert.equal(buildCollapsedDerivationLatex('x^2 + y^2 = r^2', ['r^2 = z']), 'x^2 + y^2 = z')
+})
+
+test('buildCollapsedDerivationLatex treats a first line without a relation op as the lhs', () => {
+  assert.equal(buildCollapsedDerivationLatex('a + b', ['x = y']), 'a + b = y')
+})
+
+test('buildCollapsedDerivationLatex ignores relations nested in braces and parens', () => {
+  assert.equal(buildCollapsedDerivationLatex('f(x = 1) = 2', ['2 = 3']), 'f(x = 1) = 3')
+  assert.equal(buildCollapsedDerivationLatex('\\frac{a = b}{c} = d', ['d = e']), '\\frac{a = b}{c} = e')
+  assert.equal(
+    buildCollapsedDerivationLatex('\\left( a = b \\right) = c', ['c = d']),
+    '\\left( a = b \\right) = d',
+  )
+})
+
+test('buildCollapsedDerivationLatex returns the first latex unchanged without descendants', () => {
+  assert.equal(buildCollapsedDerivationLatex('a = b', []), 'a = b')
+  assert.equal(buildCollapsedDerivationLatex('a = b', ['', '   ']), 'a = b')
 })

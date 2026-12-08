@@ -520,12 +520,17 @@ export interface RowRefResolution {
   targetLine: number
   /** 悬停预览要渲染的 Markdown 文本。 */
   sourcePreview: string
+  /** 来源碎片的完整源正文（只读视图字段，供悬停上下文小窗逐行截取；严禁改写）。 */
+  sourceBody: string
+  /** 来源碎片所属文档标题（跨文档引用时用于上下文小窗顶栏展示）。 */
+  sourceDocTitle?: string
 }
-export function rowRefsFor(ws: Workspace, targetSegmentId: string): RowRefResolution[] {
+export function rowRefsFor(ws: Workspace, targetSegmentId: string, documentId?: string): RowRefResolution[] {
   const target = ws.segments[targetSegmentId]
   if (!target) return []
   const result: RowRefResolution[] = []
   for (const link of ws.links) {
+    if (documentId !== undefined && link.documentId !== documentId) continue
     if (link.b !== targetSegmentId || !link.rowRefs?.length) continue
     const source = ws.segments[link.a]
     if (!source) continue
@@ -545,6 +550,8 @@ export function rowRefsFor(ws: Workspace, targetSegmentId: string): RowRefResolu
         ...(sourceLine !== undefined ? { sourceLine } : {}),
         targetLine,
         sourcePreview,
+        sourceBody: source.body,
+        sourceDocTitle: ws.documents.find((d) => d.id === source.documentId)?.title,
       })
     }
   }

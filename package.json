@@ -1,6 +1,6 @@
 {
   "name": "shixu-folio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "拾序 · 本地研究笔记工作台",
