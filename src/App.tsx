@@ -66,6 +66,7 @@ import {
   removeRowLink,
   slicePatch,
   togglePlacementCollapse,
+  togglePlacementDerivationBlock,
   updateCanvasFrame,
   updateCanvasLink,
   updatePlacement,
@@ -1122,19 +1123,22 @@ function Workbench({
                         }
                       : undefined
                   }
-                  onCreate={(draft, focusBodyAfter) =>
+                  onCreate={(draft, focusBodyAfter, derivationLines) =>
                     safe(() => {
                       let createdSegmentId = ''
                       let createdPlacementId = ''
                       const dropPos = drawer?.kind === 'new' ? drawer.pos : undefined
                       const sessionKey = drawer?.kind === 'new' ? drawer.key : undefined
                       change((w) => {
-                        const next = addSegment(w, doc.id, draft, dropPos)
+                        let next = addSegment(w, doc.id, draft, dropPos)
                         const nextDoc = next.documents.find((d) => d.id === doc.id)
                         const lastItem = nextDoc?.items.at(-1)
                         if (lastItem) {
                           createdSegmentId = lastItem.segmentId
                           createdPlacementId = lastItem.id
+                          for (const block of derivationLines ?? []) {
+                            next = togglePlacementDerivationBlock(next, doc.id, lastItem.id, block.line, block.mode)
+                          }
                         }
                         return next
                       })

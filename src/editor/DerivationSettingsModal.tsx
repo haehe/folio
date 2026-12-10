@@ -4,6 +4,7 @@ import {
   DEFAULT_CONFIG,
   loadConfig,
   saveConfig,
+  SHORTCUT_MATRIX,
   type DerivationConfig,
   type DerivationKeys,
 } from './derivationConfig'
@@ -101,6 +102,15 @@ export function DerivationSettingsModal({ onClose }: { onClose: () => void }) {
             <kbd>Enter</kbd> 创建下一行 · <kbd>+ - * / =</kbd> 直接输入运算符 ·{' '}
             <kbd>Delete / Backspace</kbd> 删除 · <kbd>Tab / Shift+Tab</kbd> 缩进中间步 ·{' '}
             <kbd>Ctrl+Enter</kbd> 沿用续推 · <kbd>Ctrl+Z / Ctrl+Y</kbd> 撤销重做
+          </div>
+          <div className="dv-shortcut-matrix">
+            {SHORTCUT_MATRIX.map((entry) => (
+              <div key={entry.key + entry.label} className="dv-shortcut-row">
+                <kbd>{entry.key}</kbd>
+                <span>{entry.label}</span>
+                <em>{entry.scope === 'chip' ? '选中项' : entry.scope === 'row' ? '整行' : '全局'}</em>
+              </div>
+            ))}
           </div>
         </section>
 

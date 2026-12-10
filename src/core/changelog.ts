@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.2.1'
+export const APP_VERSION = '0.3.0'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.3.0',
+    title: '自由推导器（实验性）与离线代数引擎',
+    items: [
+      '任意大纲支持 Enter + Tab 自由推导块、单边自动续推、退出保留边框与双击重新进入。',
+      '\\ 输入法式 LaTeX 候选（覆盖 100+ 工科符号，精确匹配置顶）与 \\frac{}{} 智能槽位跳转。',
+      '芯片全面升级为无闪烁 Pointer 拖拽，支持 ( 加括号、单步分配律展开、MathJSON 约分（可选公因式）与 Enter 自动等价校验。',
+      '分式与角标支持分数线/主体整选、分子分母与上下标独立编辑及双向拖入/移出（同行入/出分母自动取倒数）。',
+      '⚠️ 已知说明：自由推导块仍处于实验性阶段，当前仍有较多边界交互与复杂代数问题，将在后续版本持续修复打磨。',
+    ],
+  },
   {
     version: '0.2.1',
     title: '画布磁吸与自动排布修正',

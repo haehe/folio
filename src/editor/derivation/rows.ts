@@ -30,7 +30,9 @@ export function buildContinuationLatex(sourceLatex: string): string {
   return '= ' + s
 }
 
-/** 解析一行 Markdown 为推导步骤数据（容忍缺省 `$$` 的纯文本行）。 */
+/**
+ * 解析一行 Markdown 为推导步骤数据（支持 `$$…$$` 与整行 `$…$`，容忍缺省公式的纯文本行）。
+ */
 export function parseDerivationRow(text: string): DerivationRowData {
   let s = (text ?? '').trim()
   let done = false
@@ -42,14 +44,44 @@ export function parseDerivationRow(text: string): DerivationRowData {
     const close = s.indexOf('$$', 2)
     if (close >= 0) {
       const latex = s.slice(2, close).trim()
-      let remainder = s.slice(close + 2).trimStart()
+      const remainder = s.slice(close + 2).trimStart()
       let note: string | undefined
       if (remainder.startsWith('//')) note = remainder.slice(2).trim() || undefined
       else if (remainder.includes('//')) note = remainder.slice(remainder.indexOf('//') + 2).trim() || undefined
       return { latex, note, done }
     }
   }
+  // 整行单美元公式：仅当 `$…$` 恰好包裹整行（右侧紧邻 `// 批注` 或行尾）时按公式解析。
+  if (s.startsWith('$') && !s.startsWith('$$') && s.length >= 2) {
+    const close = s.indexOf('$', 1)
+    if (close > 1) {
+      const remainder = s.slice(close + 1)
+      if (/^\s*(\/\/[\s\S]*)?$/.test(remainder)) {
+        const latex = s.slice(1, close).trim()
+        const ni = remainder.indexOf('//')
+        const note = ni >= 0 ? remainder.slice(ni + 2).trim() || undefined : undefined
+        return { latex, note, done }
+      }
+    }
+  }
   return { latex: s, note: undefined, done }
+}
+
+/** 判断一行是否为「整行公式」：`$$…$$` 或 `$…$` 恰好包裹整行（可带 `∎` 前缀与 `// 批注`）。 */
+export function isWholeLineFormula(text: string): boolean {
+  let s = (text ?? '').trim()
+  if (!s) return false
+  if (s.startsWith('∎')) s = s.slice(1).trimStart()
+  if (s.startsWith('$$')) {
+    const close = s.indexOf('$$', 2)
+    return close >= 0
+  }
+  if (s.startsWith('$') && s.length >= 2) {
+    const close = s.indexOf('$', 1)
+    if (close <= 1) return false
+    return /^\s*(\/\/[\s\S]*)?$/.test(s.slice(close + 1))
+  }
+  return false
 }
 
 /** 把推导步骤数据编码为标准 Markdown 行（兼容现有 outline 编解码与外部编辑器）。 */

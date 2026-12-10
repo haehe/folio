@@ -33,11 +33,25 @@ export {
   applyMathOperatorToTerm,
   applyOperatorTemplate,
   insertTermIntoLatex,
+  insertTermIntoFracPart,
+  insertTermIntoScriptPart,
   isCrossEqualsDrop,
+  moveFracSubTermOut,
+  moveFracSubTermOutSameRow,
+  moveScriptSubTermOutSameRow,
   moveTermInLatex,
+  moveTermIntoFracPart,
+  moveTermIntoScriptPart,
+  parseScriptTerm,
+  rebuildScriptTerm,
+  reciprocalTermLatex,
+  removeFracSubTerm,
+  removeScriptSubTerm,
   replaceOperatorAt,
   sanitizeOperatorSequence,
+  wrapRangeInParens,
 } from './ops'
+export type { ScriptTerm } from './ops'
 
 export {
   insertTermIntoWrapperBody,
@@ -46,12 +60,53 @@ export {
   unwrapWrapperTerm,
 } from './wrapper'
 
+export { splitFrac } from './scan'
+
 export { parseComplexSlots, rebuildComplexSlots } from './slots'
+
+import {
+  buildCollapsedDerivationLatex,
+  buildContinuationLatex,
+  collectFormulaLatex,
+  formatDerivationRow,
+  isWholeLineFormula,
+  parseDerivationRow,
+} from './rows'
 
 export {
   buildCollapsedDerivationLatex,
   buildContinuationLatex,
   collectFormulaLatex,
   formatDerivationRow,
+  isWholeLineFormula,
   parseDerivationRow,
-} from './rows'
+}
+
+/**
+ * 单边推导中判断当前行是否仍为「上一行自动续推出的未修改克隆」或空行：
+ * 用于阻止在未做任何改动时按 Enter 机械复制出重复行，此时应退出编辑态展示积木视图。
+ */
+export function isUnmodifiedContinuation(currLatex: string, prevLatex: string): boolean {
+  const curr = (currLatex ?? '').trim()
+  if (!curr) return true
+  const cont = buildContinuationLatex(prevLatex)
+  return !!cont && curr === cont
+}
+
+export {
+  cancelFactorInFractionLatex,
+  canExpandParens,
+  canFactorOut,
+  canSimplifyOrCancel,
+  checkDerivationEquivalence,
+  expandParensLatex,
+  expandSelectedInLatex,
+  factorOutLatex,
+  simplifyOrCancelLatex,
+  suggestCancelFactors,
+} from './algebra'
+export type {
+  AlgebraGuardResult,
+  DerivationEquivalenceResult,
+  DerivationEquivalenceStatus,
+} from './algebra'

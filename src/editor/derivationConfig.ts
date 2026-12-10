@@ -28,7 +28,41 @@ export interface DerivationConfig {
   operators: OperatorDef[]
 }
 
-export const DEFAULT_KEYS: DerivationKeys = { popover: 'p', pack: 'g', split: 'u', edit: 'F2' }
+export const DEFAULT_KEYS: DerivationKeys = { popover: 'p', pack: '(', split: 'u', edit: 'F2' }
+
+/** 代数辅助固定快捷键（不进入 DerivationKeys 录制，内置统一矩阵）。 */
+export interface AlgebraShortcut {
+  id: 'factor' | 'expand' | 'simplify'
+  /** 显示用快捷键（匹配时按 `Alt + F/E/S` 判断）。 */
+  key: string
+  label: string
+  hint: string
+}
+
+export const ALGEBRA_SHORTCUTS: AlgebraShortcut[] = [
+  { id: 'factor', key: 'Alt+F', label: '提取公因式', hint: '选中括号组/行项后输入任意因子 c' },
+  { id: 'expand', key: 'Alt+E', label: '展开括号', hint: '分配律展开选中括号或乘积结构' },
+  { id: 'simplify', key: 'Alt+S', label: '约分化简', hint: '约分与合并同类项' },
+]
+
+/** 统一快捷键矩阵（供设置弹窗查看）。 */
+export interface ShortcutEntry {
+  key: string
+  label: string
+  scope: 'chip' | 'row' | 'any'
+}
+
+export const SHORTCUT_MATRIX: ShortcutEntry[] = [
+  { key: '(', label: '括号分组', scope: 'chip' },
+  { key: 'Alt+F', label: '提取公因式', scope: 'chip' },
+  { key: 'Alt+E', label: '展开括号', scope: 'chip' },
+  { key: 'Alt+S', label: '约分化简', scope: 'chip' },
+  { key: 'P', label: '扩展算子菜单', scope: 'chip' },
+  { key: 'U', label: '拆分内部因子', scope: 'chip' },
+  { key: 'F2', label: '源码编辑', scope: 'row' },
+  { key: 'Enter', label: '新建下一行（自动等价校验）', scope: 'row' },
+  { key: 'Ctrl+Enter', label: '沿用上一行续推', scope: 'row' },
+]
 
 export const DEFAULT_OPERATORS: OperatorDef[] = [
   { id: 'int', symbol: '∫', label: '不定积分', template: '\\int $1\\,dx', enabled: true, builtin: true },

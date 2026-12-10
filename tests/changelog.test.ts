@@ -34,7 +34,7 @@ test('unseenChangelog returns every entry newer than the last seen version', () 
 })
 
 test('unseenChangelog returns nothing when already up to date or ahead', () => {
-  assert.deepEqual(unseenChangelog('0.2.1'), [])
+  assert.deepEqual(unseenChangelog('0.3.0'), [])
   assert.deepEqual(unseenChangelog('v0.1.5', '0.1.5'), [])
   assert.deepEqual(unseenChangelog('0.1.6', '0.1.5'), [])
 })

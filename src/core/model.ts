@@ -37,6 +37,14 @@ export interface SliceAnchor {
   before: string[]
   after: string[]
 }
+/**
+ * 笔记内的「自由推导块」：以行指纹锚定到一条含公式的父行（与 `sliceAnchor` 同构），
+ * 元数据仅持久化到 `.chenxi/index.json`，源 Markdown 保持纯标准缩进公式列表。
+ */
+export interface DerivationBlock {
+  anchor: SliceAnchor
+  mode: 'one-sided' | 'two-sided'
+}
 export interface Placement extends Position {
   id: string
   segmentId: string
@@ -52,6 +60,8 @@ export interface Placement extends Position {
   origin?: Position
   /** Folded state of the depth subtree rooted at this card. */
   collapsed?: boolean
+  /** 自由推导块（按行指纹定位，仅存于索引，不写入 Markdown）。 */
+  derivationBlocks?: DerivationBlock[]
 }
 export interface NoteDocument {
   id: string

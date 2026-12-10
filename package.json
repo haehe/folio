@@ -1,6 +1,6 @@
 {
   "name": "shixu-folio",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "拾序 · 本地研究笔记工作台",
@@ -14,6 +14,7 @@
     "package:win": "npm run build && node scripts/package-win.cjs"
   },
   "dependencies": {
+    "@cortex-js/compute-engine": "^0.173.0",
     "katex": "0.16.25",
     "lucide-react": "0.468.0",
     "pdfjs-dist": "4.10.38",

@@ -12,7 +12,7 @@ import { buildReadingPlan } from './canvasGraph'
 import { getDocument, namedConcepts, rowRefsFor } from './workspace'
 
 type SegmentMeta = Pick<Segment, 'color' | 'kind' | 'source' | 'createdAt' | 'updatedAt'>
-type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed'>
+type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed' | 'derivationBlocks'>
 interface Index {
   version: 1
   order: string[]

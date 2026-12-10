@@ -134,10 +134,10 @@ test('insertTermIntoLatex 空行、并置插入与移项变号（跨行不再自
   assert.equal(insertTermIntoLatex('', 'c^3', 0), 'c^3')
   assert.equal(insertTermIntoLatex('', 'c^3', 0, { flipSign: true }), '-c^3')
   // 跨行插入：仅用空格并置拼接，不自动补 +
-  assert.equal(insertTermIntoLatex('c', 'a', 1), 'c a')
-  assert.equal(insertTermIntoLatex('c', 'a', 0), 'a c')
-  assert.equal(insertTermIntoLatex('a + c', 'b', 1), 'a b + c')
-  assert.equal(insertTermIntoLatex('a = p', 'x', 2), 'a = x p')
+  assert.equal(insertTermIntoLatex('c', 'a', 1), 'c \\cdot a')
+  assert.equal(insertTermIntoLatex('c', 'a', 0), 'a \\cdot c')
+  assert.equal(insertTermIntoLatex('a + c', 'b', 1), 'a \\cdot b + c')
+  assert.equal(insertTermIntoLatex('a = p', 'x', 2), 'a = x \\cdot p')
   // 跨等号移项变号仍带符号
   assert.equal(insertTermIntoLatex('a + b = c', 'b', 5, { flipSign: true }), 'a + b = c - b')
 })
@@ -222,7 +222,7 @@ test('deleteTokenRange 删项连带符号、删运算符与等号侧补 0', () =
   assert.equal(deleteTokenRange('3b - e = 0', 2, 2), '3b = 0')
   assert.equal(deleteTokenRange('a + b = c', 0, 0), 'b = c')
   assert.equal(deleteTokenRange('a = c', 0, 0), '0 = c')
-  assert.equal(deleteTokenRange('c + a', 1, 1), 'c a')
+  assert.equal(deleteTokenRange('c + a', 1, 1), 'c \\cdot a')
   assert.equal(deleteTokenRange('c', 0, 0), '')
 })
 
@@ -366,7 +366,7 @@ test('derivationConfig 默认值与序列化校验', () => {
     operators: [{ id: 'x', symbol: 'X', label: '自定义', template: '\\boxed{$1}', enabled: true }],
   })
   assert.equal(partial.keys.popover, 'q')
-  assert.equal(partial.keys.pack, 'g')
+  assert.equal(partial.keys.pack, '(')
   assert.equal(partial.operators.length, 1)
   assert.equal(partial.operators[0].id, 'x')
 })

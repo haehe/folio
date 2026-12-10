@@ -37,6 +37,39 @@ export function indentSubtree(rows: OutlineRow[], index: number, outdent: boolea
 }
 
 /**
+ * 提取以 `rootIdx` 为根的整棵子树，并按相对缩进（`depth - baseDepth`）标准化为根 `depth = 0`，
+ * 方便交给内嵌推导器渲染与编辑。
+ */
+export function extractSubtree(rows: OutlineRow[], rootIdx: number): OutlineRow[] {
+  if (rootIdx < 0 || rootIdx >= rows.length) return []
+  const base = rows[rootIdx].depth
+  const end = subtreeEnd(rows, rootIdx)
+  return rows.slice(rootIdx, end).map((row) => ({ ...row, depth: row.depth - base }))
+}
+
+/**
+ * 把（相对缩进的）子树写回 `rootIdx` 位置替换旧子树，恢复 `baseDepth`。
+ * 位置对齐时可复用旧行的 `id`，避免内嵌编辑器因根行 id 变化被整体重挂载。
+ */
+export function mergeSubtree(
+  rows: OutlineRow[],
+  rootIdx: number,
+  subRows: OutlineRow[],
+  baseDepth: number,
+): OutlineRow[] {
+  if (rootIdx < 0 || rootIdx >= rows.length) return rows
+  const end = subtreeEnd(rows, rootIdx)
+  const previous = rows.slice(rootIdx, end)
+  const restored = subRows.map((row, i) => {
+    const prev = previous[i]
+    return { ...row, id: prev ? prev.id : row.id, depth: Math.max(0, row.depth + baseDepth) }
+  })
+  const next = rows.slice()
+  next.splice(rootIdx, end - rootIdx, ...restored)
+  return next
+}
+
+/**
  * 移动整棵子树（携带全部缩进后代）。
  *
  * `placement`：`before` 插到目标行之前（同深度）、`after` 插到目标行子树之后（同深度）、

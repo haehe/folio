@@ -15,6 +15,8 @@ export interface DerivationToolbarProps {
   canRedo: boolean
   onUndo: () => void
   onRedo: () => void
+  /** 覆盖默认操作提示文案（内嵌推导块用）。 */
+  hint?: string
 }
 
 export function DerivationToolbar({
@@ -25,13 +27,16 @@ export function DerivationToolbar({
   canRedo,
   onUndo,
   onRedo,
+  hint,
 }: DerivationToolbarProps) {
   return (
     <div className="dv-toolbar">
       <button type="button" className={'dv-toolbar-btn' + (trunkOnly ? ' is-on' : '')} onClick={onToggleTrunk}>
         {trunkOnly ? '展开全部' : '仅看主干（折叠中间步）'}
       </button>
-      <span className="dv-toolbar-hint">单击项选中 · {popoverKey.toUpperCase()} 扩展算子 · 双击编辑</span>
+      <span className="dv-toolbar-hint">
+        {hint ?? `单击项选中 · ${popoverKey.toUpperCase()} 扩展算子 · 双击编辑`}
+      </span>
       <div className="dv-toolbar-actions">
         <button type="button" className="dv-toolbar-icon" title="撤销 (Ctrl+Z)" disabled={!canUndo} onClick={onUndo}>
           <Undo2 size={13} />

@@ -8,6 +8,7 @@ import katex from 'katex'
 import type { OutlineRow } from '../outline'
 import type { ComplexSlots, WrapperStructure } from './types'
 import { tokenizeLatexTerms } from './tokens'
+import { isWholeLineFormula } from './rows'
 
 export interface DragState {
   sourceRowId: string
@@ -15,6 +16,14 @@ export interface DragState {
   raw: string
   sourceLatex: string
   isMultiCopy?: boolean
+  /** 从分式分子/分母拖出子项时的标记。 */
+  fracPart?: 'num' | 'den'
+  /** 被拖出子项在分子/分母内部的 token 索引。 */
+  fracSubTokenIndex?: number
+  /** 从角标上标/下标拖出子项时的标记。 */
+  scriptPart?: 'sup' | 'sub'
+  /** 被拖出子项在上标/下标内部的 token 索引。 */
+  scriptSubTokenIndex?: number
 }
 
 export interface ExtMenuState {
@@ -25,6 +34,16 @@ export interface ExtMenuState {
   raw: string
   multi: boolean
   splittable: boolean
+  /** 选中位于分式/角标子项内部时的写回目标（非行级选区）。 */
+  sub?: SubTarget
+}
+
+/** 分式分子/分母 或 角标上标/下标 的统一子项选中目标（供就地编辑 / 操作胶囊写回）。 */
+export interface SubTarget {
+  tokenIndex: number
+  part: 'num' | 'den' | 'sup' | 'sub'
+  body: string
+  rebuild: (body: string) => string
 }
 
 export type ChipEditState =
@@ -72,6 +91,50 @@ export type ChipEditState =
       wrapper: WrapperStructure
       slotValues: Record<string, string>
     }
+  | {
+      mode: 'inline'
+      scope: 'frac'
+      rowId: string
+      tokenIndex: number
+      part: 'num' | 'den'
+      from: number
+      to: number
+      snapshot: string
+      inlineValue: string
+      fracRaw: string
+    }
+  | {
+      mode: 'slot'
+      scope: 'frac'
+      rowId: string
+      tokenIndex: number
+      snapshot: string
+      inlineValue: string
+      parsed: ComplexSlots
+      slotValues: Record<string, string>
+    }
+  | {
+      mode: 'inline'
+      scope: 'script'
+      rowId: string
+      tokenIndex: number
+      part: 'sup' | 'sub'
+      from: number
+      to: number
+      snapshot: string
+      inlineValue: string
+      scriptRaw: string
+    }
+  | {
+      mode: 'slot'
+      scope: 'script'
+      rowId: string
+      tokenIndex: number
+      snapshot: string
+      inlineValue: string
+      parsed: ComplexSlots
+      slotValues: Record<string, string>
+    }
 
 export type WrapperFocusState = {
   rowId: string
@@ -80,6 +143,22 @@ export type WrapperFocusState = {
   innerIndices: number[]
   innerAnchor: number
   innerFocus: number
+}
+
+/** 分式分子/分母内部子项选中态（独立于 wrapper 下钻）。 */
+export interface FracFocusState {
+  rowId: string
+  tokenIndex: number
+  part: 'num' | 'den'
+  indices: number[]
+}
+
+/** 角标上标/下标内部子项选中态（与分子/分母子项享受同一套选中/编辑/操作逻辑）。 */
+export interface ScriptFocusState {
+  rowId: string
+  tokenIndex: number
+  part: 'sup' | 'sub'
+  indices: number[]
 }
 
 export function autoSize(el: HTMLTextAreaElement | null) {
@@ -116,7 +195,7 @@ export function PreviewMath({ math }: { math: string }) {
 export function rowKind(row: OutlineRow): 'formula' | 'text' {
   const t = row.text.trim()
   if (!t) return 'formula'
-  return /^\s*(∎\s*)?\$\$/.test(t) ? 'formula' : 'text'
+  return isWholeLineFormula(t) ? 'formula' : 'text'
 }
 
 export function computeSlot(container: HTMLElement, latex: string, clientX: number): number {

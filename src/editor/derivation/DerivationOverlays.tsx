@@ -8,6 +8,7 @@
 import { Copy, Trash2 } from 'lucide-react'
 import type { DerivationConfig } from '../derivationConfig'
 import type { ChipEditState, ExtMenuState } from './helpers'
+import { canExpandParens, canFactorOut, canSimplifyOrCancel } from './algebra'
 import { rebuildComplexSlots } from './slots'
 
 export interface DerivationExtPopoverProps {
@@ -15,6 +16,10 @@ export interface DerivationExtPopoverProps {
   config: DerivationConfig
   onApplyTemplate: (rowId: string, from: number, to: number, template: string) => void
   onMerge: (rowId: string, indices: number[]) => void
+  onWrap: (rowId: string, indices: number[]) => void
+  onFactor: (rowId: string, indices: number[]) => void
+  onExpand: (rowId: string, indices: number[]) => void
+  onSimplify: (rowId: string, indices: number[]) => void
   onSplit: (rowId: string, from: number) => void
   onCopy: (raw: string) => void
   onDelete: (rowId: string, indices: number[]) => void
@@ -25,10 +30,18 @@ export function DerivationExtPopover({
   config,
   onApplyTemplate,
   onMerge,
+  onWrap,
+  onFactor,
+  onExpand,
+  onSimplify,
   onSplit,
   onCopy,
   onDelete,
 }: DerivationExtPopoverProps) {
+  const wrapMode = config.keys.pack === '('
+  const factorGuard = canFactorOut(extMenu.raw)
+  const expandGuard = canExpandParens(extMenu.raw)
+  const simplifyGuard = canSimplifyOrCancel(extMenu.raw)
   return (
     <div className="dv-ext-popover" onClick={(ev) => ev.stopPropagation()}>
       <div className="dv-ext-title">扩展算子</div>
@@ -50,11 +63,39 @@ export function DerivationExtPopover({
           ))}
       </div>
       <div className="dv-ext-aux">
-        {extMenu.multi && (
+        {wrapMode ? (
+          <button type="button" onClick={() => onWrap(extMenu.rowId, extMenu.indices)}>
+            括号分组（( / （）
+          </button>
+        ) : extMenu.multi ? (
           <button type="button" onClick={() => onMerge(extMenu.rowId, extMenu.indices)}>
             打包（{config.keys.pack.toUpperCase()}）
           </button>
-        )}
+        ) : null}
+        <button
+          type="button"
+          disabled={!factorGuard.ok}
+          title={factorGuard.ok ? '提取公因式（Alt+F）' : factorGuard.reason}
+          onClick={() => onFactor(extMenu.rowId, extMenu.indices)}
+        >
+          提因式（Alt+F）
+        </button>
+        <button
+          type="button"
+          disabled={!expandGuard.ok}
+          title={expandGuard.ok ? '展开括号（Alt+E）' : expandGuard.reason}
+          onClick={() => onExpand(extMenu.rowId, extMenu.indices)}
+        >
+          展开（Alt+E）
+        </button>
+        <button
+          type="button"
+          disabled={!simplifyGuard.ok}
+          title={simplifyGuard.ok ? '约分化简（Alt+S）' : simplifyGuard.reason}
+          onClick={() => onSimplify(extMenu.rowId, extMenu.indices)}
+        >
+          约分化简（Alt+S）
+        </button>
         {extMenu.splittable && (
           <button type="button" onClick={() => onSplit(extMenu.rowId, extMenu.from)}>
             拆开（{config.keys.split.toUpperCase()}）
@@ -181,13 +222,15 @@ export function DerivationChipEditor({
             title="切为源码编辑"
             onClick={() => {
               const rebuilt = rebuildComplexSlots(chipEdit.parsed, chipEdit.slotValues)
-              if (chipEdit.scope === 'row') {
+              if (chipEdit.scope === 'row' || chipEdit.scope === 'frac' || chipEdit.scope === 'script') {
+                const from = chipEdit.scope === 'row' ? chipEdit.from : chipEdit.tokenIndex
+                const to = chipEdit.scope === 'row' ? chipEdit.to : chipEdit.tokenIndex
                 setChipEdit({
                   mode: 'inline',
                   scope: 'row',
                   rowId: chipEdit.rowId,
-                  from: chipEdit.from,
-                  to: chipEdit.to,
+                  from,
+                  to,
                   snapshot: chipEdit.snapshot,
                   inlineValue: rebuilt,
                 })

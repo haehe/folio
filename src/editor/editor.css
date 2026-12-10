@@ -71,8 +71,8 @@
 .en-md-text:empty { height:.45em }
 .en-inline-image { display:block; max-width:100%; max-height:34vh; margin:.2em auto; object-fit:contain }
 .en-image-placeholder { display:block; padding:8px; color:inherit; opacity:.66; font-size:11px }
-.en-display-math { display:block; overflow:auto hidden; scrollbar-width:thin; font-size:.98em }
-.en-display-math .katex-display { margin:.4em 0 }
+.en-display-math { display:block; overflow:auto hidden; scrollbar-width:thin; font-size:.98em; text-align:left }
+.en-display-math .katex-display { margin:.15em 0; text-align:left }
 .en-inline-math .katex { font-size:1.08em }
 .en-concept { border:0; padding:0; font:inherit; color:var(--en-accent); background:transparent }
 button.en-concept { cursor:pointer; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px }
@@ -241,4 +241,264 @@ button.en-concept { cursor:pointer; text-decoration:underline; text-decoration-s
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* —— `\` LaTeX 实时候选浮窗（视口级 portal） —— */
+.latex-ime-popup {
+  position: fixed;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: min(420px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(16, 21, 25, 0.22);
+  padding: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  text-align: left;
+}
+.latex-ime-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.latex-ime-item:hover,
+.latex-ime-item.is-active {
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--ink);
+}
+.latex-ime-item.is-active {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.latex-ime-preview {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 26px;
+  padding: 1px 4px;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  color: var(--ink);
+  overflow: hidden;
+}
+.latex-ime-preview .katex {
+  font-size: 1.1em;
+}
+.latex-ime-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.latex-ime-template {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.latex-ime-name {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.latex-ime-key {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 50%, transparent);
+}
+
+/* —— 自由推导块：确认条 / 左竖线徽标 / 三态等价徽标 —— */
+.wp-deriv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0 4px;
+  padding: 4px 10px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+}
+.wp-deriv-bar button {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wp-deriv-bar button:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.wp-block.is-derivation {
+  box-shadow: -3px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.wp-deriv-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.wp-deriv-mode button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.wp-deriv-mode button.is-on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.wp-deriv-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+  flex: none;
+}
+.wp-deriv-check.is-eq {
+  color: #2f7d4f;
+  background: color-mix(in srgb, #2f7d4f 12%, transparent);
+}
+.wp-deriv-check.is-mismatch {
+  color: var(--seal);
+  background: color-mix(in srgb, var(--seal) 12%, transparent);
+}
+.wp-deriv-check.is-skip {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+}
+
+/* —— 内嵌自由推导块：外层容器与「转为推导块」触发按钮 —— */
+.wp-block.is-embedded {
+  padding-top: 2px;
+}
+.wp-block.is-embedded .dv-outliner {
+  margin: 2px 0 2px 2px;
+}
+.wp-deriv-convert {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.wp-block:hover .wp-deriv-convert,
+.wp-block.is-active .wp-deriv-convert,
+.wp-deriv-convert:focus {
+  opacity: 1;
+}
+
+/* —— 推导块阅读态外壳：退出后保留柔和边框，双击重新进入交互态 —— */
+.wp-deriv-shell {
+  position: relative;
+  margin: 2px 0;
+  padding: 2px 4px 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 3%, transparent);
+  cursor: default;
+}
+
+.wp-deriv-shell.is-folded {
+  padding-bottom: 2px;
+}
+
+/* 阅读态外壳右上角 hover 显现的低调操作条。 */
+.wp-deriv-shell-bar {
+  position: absolute;
+  top: -11px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+  z-index: 5;
+}
+
+.wp-deriv-shell:hover .wp-deriv-shell-bar,
+.wp-deriv-shell:focus-within .wp-deriv-shell-bar {
+  opacity: 1;
+}
+
+.wp-deriv-shell-bar button {
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 1px 8px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wp-deriv-shell-bar button:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+/* 推导块（交互态 / 阅读态 / 子树内）的所有块级公式统一左对齐，绝不居中。 */
+.wp-deriv-shell .katex-display,
+.wp-block.is-derivation .katex-display,
+.wp-block.is-in-derivation .katex-display {
+  text-align: left;
+  margin: 0.2em 0;
 }

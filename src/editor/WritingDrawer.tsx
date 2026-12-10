@@ -18,12 +18,14 @@ import {
 } from 'lucide-react'
 import {
   DEFAULT_ROW_REF_CONTEXT_LINES,
+  anchorLine,
   getSliceLine,
   plugins,
   referenceCount,
   rowRefsFor,
   slicePatch,
   type BubbleColor,
+  type DerivationBlock,
   type NoteDocument,
   type Placement,
   type Segment,
@@ -35,6 +37,7 @@ import { IconButton, RelationLinks, types } from '../ui/common'
 import { archiveAsset, imageMarkdown } from './assets'
 import { LogseqOutliner, type LogseqOutlinerHandle } from './LogseqOutliner'
 import { DerivationOutliner } from './DerivationOutliner'
+import { anchorForLine, liveBodySegment, resolveDerivationLines, type DerivationLine } from './derivationEmbed'
 import { DerivationSettingsModal } from './DerivationSettingsModal'
 import './writing-drawer.css'
 
@@ -76,7 +79,11 @@ export interface WritingDrawerProps {
   onGoBack?: () => void
   onClose: () => void
   onLiveUpdate?: (patch: Partial<SegmentDraft>) => void
-  onCreate?: (draft: SegmentDraft, focusBodyAfter: boolean) => void
+  onCreate?: (
+    draft: SegmentDraft,
+    focusBodyAfter: boolean,
+    derivationLines?: DerivationLine[],
+  ) => void
   onSource?: (source: Source) => void
   onConcept?: (name: string) => void
   onUpdatePlacement?: (patch: Partial<Placement>) => void
@@ -153,6 +160,8 @@ export function WritingDrawer({
   const [showLatexHelp, setShowLatexHelp] = useState(false)
   const [showDerivSettings, setShowDerivSettings] = useState(false)
   const [showMoreMenu, setShowMoreMenu] = useState(false)
+  // 新建卡尚未落盘时的自由推导块锚点，正文插行/缩进后仍能跟随实时草稿重定位。
+  const [localDerivationBlocks, setLocalDerivationBlocks] = useState<DerivationBlock[]>([])
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
@@ -225,7 +234,8 @@ export function WritingDrawer({
     const next: SegmentDraft = { ...draftRef.current, ...patch }
     if (patch.body !== undefined && !userPickedKindRef.current && !patch.kind) {
       const trimmed = patch.body.trimStart().replace(/^[-*+]\s+/, '')
-      next.kind = trimmed.startsWith('![') ? 'image' : trimmed.startsWith('$') ? 'formula' : 'text'
+      // 仅图片自动识别；`$` 公式不再强切为旧版整页 formula 卡片，普通大纲里可自由开启推导块。
+      next.kind = trimmed.startsWith('![') ? 'image' : 'text'
     }
     draftRef.current = next
     setDraft(next)
@@ -251,7 +261,8 @@ export function WritingDrawer({
       return false
     }
     autoCreatedRef.current = true
-    onCreate?.({ ...cur, title: cleanTitle }, focusBodyAfter)
+    const derivationLines = resolveDerivationLines(cur.body ?? '', localDerivationBlocks)
+    onCreate?.({ ...cur, title: cleanTitle }, focusBodyAfter, derivationLines.length ? derivationLines : undefined)
     return true
   }
 
@@ -329,6 +340,113 @@ export function WritingDrawer({
   const currentKindMeta = types[draft.kind || 'text'] || types.text
   const KindIcon = currentKindMeta.icon
   const source = draft.source
+
+  // 自由推导块：以实时草稿正文解析锚点（新卡未落盘时回退到本地状态）。
+  const hasPlacement = Boolean(placement && segment)
+  // 锚点瞬时未解析（正文刚落字、索引尚未重锚）时沿用上一次命中的行号，避免内嵌推导块闪屏。
+  const stickyDerivRef = useRef(new Map<string, number>())
+  const derivationLines: DerivationLine[] = hasPlacement
+    ? (placement!.derivationBlocks ?? [])
+        .map((block): DerivationLine | null => {
+          const key = block.anchor.hash + ':' + block.anchor.line
+          const line = anchorLine(liveBodySegment(segment!, draft.body ?? ''), block.anchor)
+          if (line !== undefined) {
+            stickyDerivRef.current.set(key, line)
+            return { line, mode: block.mode }
+          }
+          const sticky = stickyDerivRef.current.get(key)
+          return sticky === undefined ? null : { line: sticky, mode: block.mode }
+        })
+        .filter((item): item is DerivationLine => item !== null)
+    : resolveDerivationLines(draft.body ?? '', localDerivationBlocks)
+
+  // 若当前有未同步的草稿正文，先同步回源碎片，保证锚点与持久化正文一致。
+  const syncLiveDraft = () => {
+    if (isNew || !segment) return
+    const cur = draftRef.current
+    if (!cur.title.trim()) return
+    onLiveUpdate?.({
+      title: cur.title.trim(),
+      body: cur.body,
+      kind: cur.kind,
+      color: cur.color,
+      tags: cur.tags,
+    })
+  }
+
+  const derivBlockKey = (block: DerivationBlock) => block.anchor.hash + ':' + block.anchor.line
+  // 查找已有推导块：同时匹配实时锚点行号与 sticky 缓存，避免改过根行文本后锚点短暂失配。
+  const derivBlockMatchesLine = (block: DerivationBlock, live: Segment, lineIndex: number): boolean =>
+    anchorLine(live, block.anchor) === lineIndex || stickyDerivRef.current.get(derivBlockKey(block)) === lineIndex
+
+  const toggleDerivationBlock = (lineIndex: number, mode: 'one-sided' | 'two-sided') => {
+    if (!placement || !segment || !onUpdatePlacement) {
+      const anchor = anchorForLine(draftRef.current.body ?? '', lineIndex)
+      if (!anchor) return
+      const live = liveBodySegment(undefined, draftRef.current.body ?? '')
+      setLocalDerivationBlocks((prev) => {
+        const existing = prev.findIndex((block) => derivBlockMatchesLine(block, live, lineIndex))
+        return existing >= 0 ? prev.filter((_, i) => i !== existing) : [...prev, { anchor, mode }]
+      })
+      return
+    }
+    syncLiveDraft()
+    const live = liveBodySegment(segment, draftRef.current.body ?? '')
+    const anchor = anchorForLine(draftRef.current.body ?? '', lineIndex)
+    if (!anchor) return
+    const blocks = placement.derivationBlocks ?? []
+    const existing = blocks.findIndex((block) => derivBlockMatchesLine(block, live, lineIndex))
+    if (existing >= 0) {
+      stickyDerivRef.current.delete(derivBlockKey(blocks[existing]))
+      const next = blocks.filter((_, i) => i !== existing)
+      onUpdatePlacement({ derivationBlocks: next.length ? next : undefined })
+      return
+    }
+    onUpdatePlacement({ derivationBlocks: [...blocks, { anchor, mode }] })
+  }
+
+  const setDerivationMode = (lineIndex: number, mode: 'one-sided' | 'two-sided') => {
+    if (!placement || !segment || !onUpdatePlacement) {
+      setLocalDerivationBlocks((prev) => {
+        const live = liveBodySegment(undefined, draftRef.current.body ?? '')
+        return prev.map((block) => (derivBlockMatchesLine(block, live, lineIndex) ? { ...block, mode } : block))
+      })
+      return
+    }
+    syncLiveDraft()
+    const live = liveBodySegment(segment, draftRef.current.body ?? '')
+    const blocks = (placement.derivationBlocks ?? []).map((block) =>
+      derivBlockMatchesLine(block, live, lineIndex) ? { ...block, mode } : block,
+    )
+    onUpdatePlacement({ derivationBlocks: blocks })
+  }
+
+  // 幂等开启推导块：已开启时仅确保模式匹配，绝不反手关闭（供激活推导块时安全调用）。
+  const enableDerivationBlock = (lineIndex: number, mode: 'one-sided' | 'two-sided') => {
+    if (!placement || !segment || !onUpdatePlacement) {
+      const anchor = anchorForLine(draftRef.current.body ?? '', lineIndex)
+      if (!anchor) return
+      setLocalDerivationBlocks((prev) => {
+        const live = liveBodySegment(undefined, draftRef.current.body ?? '')
+        const existing = prev.findIndex((block) => derivBlockMatchesLine(block, live, lineIndex))
+        return existing >= 0
+          ? prev.map((block, i) => (i === existing ? { ...block, mode } : block))
+          : [...prev, { anchor, mode }]
+      })
+      return
+    }
+    syncLiveDraft()
+    const live = liveBodySegment(segment, draftRef.current.body ?? '')
+    const anchor = anchorForLine(draftRef.current.body ?? '', lineIndex)
+    if (!anchor) return
+    const blocks = placement.derivationBlocks ?? []
+    const existing = blocks.findIndex((block) => derivBlockMatchesLine(block, live, lineIndex))
+    const next: DerivationBlock[] =
+      existing >= 0
+        ? blocks.map((block, i) => (i === existing ? { ...block, mode } : block))
+        : [...blocks, { anchor, mode }]
+    onUpdatePlacement({ derivationBlocks: next })
+  }
 
   return (
     <aside
@@ -702,6 +820,30 @@ export function WritingDrawer({
               onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
               flashLineIndex={flashLineIndex}
               rowRefContextLines={rowRefContextLines}
+              derivationLines={derivationLines}
+              onToggleDerivationBlock={toggleDerivationBlock}
+              onEnableDerivationBlock={enableDerivationBlock}
+              onSetDerivationMode={setDerivationMode}
+              renderDerivationBlock={({ rowId, body, mode, onChange, onModeChange, onClose }) => (
+                <DerivationOutliner
+                  key={rowId}
+                  embedded
+                  mode={mode}
+                  onModeChange={onModeChange}
+                  onCloseEmbedded={onClose}
+                  initial={body}
+                  suggestions={suggestions}
+                  onConcept={onConcept}
+                  segmentId={segment?.id}
+                  rowRefs={rowRefs}
+                  onOpenRowRef={(segmentId, line) => {
+                    const source = ws.segments[segmentId]
+                    if (source) onOpenSegment?.(source, line)
+                  }}
+                  onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
+                  onChange={onChange}
+                />
+              )}
               onChange={(nextBody) => applyPatch({ body: nextBody })}
             />
           )}

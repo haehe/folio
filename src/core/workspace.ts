@@ -2,6 +2,7 @@ import {
   emptyWorkspace,
   uid,
   type CanvasFrame,
+  type DerivationBlock,
   type DocumentKind,
   type HistoryAction,
   type Link,
@@ -16,7 +17,7 @@ import {
   type Workspace,
 } from './model'
 import { plugins, type LayoutEdge } from './plugins'
-import { anchorLine, reanchor, reanchorAnchor } from './slices'
+import { anchorLine, reanchor, reanchorAnchor, slicePatch } from './slices'
 import { cardHeight, grouped, settle, stackGap, type CardHeights } from './layout'
 
 const now = () => new Date().toISOString()
@@ -216,6 +217,22 @@ export function editSegment(ws: Workspace, segmentId: string, patch: Partial<Seg
         items: doc.items.map((item) => (selected(item) ? reanchor(item, updated, source) : item)),
       }
     })
+    result.documents = result.documents.map((doc) => {
+      if (!doc.items.some((item) => item.segmentId === segmentId && item.derivationBlocks?.length)) return doc
+      return {
+        ...doc,
+        items: doc.items.map((item) => {
+          if (item.segmentId !== segmentId || !item.derivationBlocks?.length) return item
+          const blocks = item.derivationBlocks
+            .map((block) => {
+              const anchor = reanchorAnchor(block.anchor, source, updated)
+              return anchor ? { ...block, anchor } : null
+            })
+            .filter((block): block is DerivationBlock => block !== null)
+          return blocks.length ? { ...item, derivationBlocks: blocks } : { ...item, derivationBlocks: undefined }
+        }),
+      }
+    })
     result.links = reanchorLinkRowRefs(result.links, segmentId, source, updated)
   }
   return touchConcepts(result, updated)
@@ -262,7 +279,7 @@ export function updatePlacement(
   ws: Workspace,
   documentId: string,
   placementId: string,
-  patch: Partial<Pick<Placement, 'x' | 'y' | 'context' | 'slice' | 'sliceAnchor'>>,
+  patch: Partial<Pick<Placement, 'x' | 'y' | 'context' | 'slice' | 'sliceAnchor' | 'derivationBlocks'>>,
 ): Workspace {
   const doc = getDocument(ws, documentId)
   return replaceDocument(ws, {
@@ -271,6 +288,7 @@ export function updatePlacement(
       if (item.id !== placementId) return item
       const next = { ...item, ...patch }
       if ('slice' in patch && !('sliceAnchor' in patch)) delete next.sliceAnchor
+      if ('derivationBlocks' in patch && patch.derivationBlocks === undefined) delete next.derivationBlocks
       return reanchor(next, ws.segments[item.segmentId])
     }),
   })
@@ -690,6 +708,61 @@ export function togglePlacementCollapse(ws: Workspace, documentId: string, place
   return replaceDocument(ws, {
     ...doc,
     items: doc.items.map((item) => (item.id === placementId ? { ...item, collapsed: !item.collapsed } : item)),
+  })
+}
+/** 以 `lineIndex` 为锚点，在某处出现位置中开启 / 关闭一个自由推导块。 */
+export function togglePlacementDerivationBlock(
+  ws: Workspace,
+  documentId: string,
+  placementId: string,
+  lineIndex: number,
+  mode: 'one-sided' | 'two-sided' = 'one-sided',
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  const placement = doc.items.find((p) => p.id === placementId)
+  if (!placement) return ws
+  const segment = ws.segments[placement.segmentId]
+  if (!segment) return ws
+  const anchor = slicePatch(segment, lineIndex).sliceAnchor
+  if (!anchor) return ws
+  const blocks = placement.derivationBlocks ?? []
+  const targetLine = anchorLine(segment, anchor)
+  const existing = blocks.findIndex((block) => anchorLine(segment, block.anchor) === targetLine)
+  const next = existing >= 0 ? blocks.filter((_, i) => i !== existing) : [...blocks, { anchor, mode }]
+  return replaceDocument(ws, {
+    ...doc,
+    items: doc.items.map((item) =>
+      item.id === placementId
+        ? next.length
+          ? { ...item, derivationBlocks: next }
+          : { ...item, derivationBlocks: undefined }
+        : item,
+    ),
+  })
+}
+/** 切换某处出现位置中，一个自由推导块的「单边 / 双边」模式。 */
+export function setPlacementDerivationMode(
+  ws: Workspace,
+  documentId: string,
+  placementId: string,
+  lineIndex: number,
+  mode: 'one-sided' | 'two-sided',
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  const placement = doc.items.find((p) => p.id === placementId)
+  if (!placement?.derivationBlocks?.length) return ws
+  const segment = ws.segments[placement.segmentId]
+  if (!segment) return ws
+  let changed = false
+  const blocks = placement.derivationBlocks.map((block) => {
+    if (anchorLine(segment, block.anchor) !== lineIndex || block.mode === mode) return block
+    changed = true
+    return { ...block, mode }
+  })
+  if (!changed) return ws
+  return replaceDocument(ws, {
+    ...doc,
+    items: doc.items.map((item) => (item.id === placementId ? { ...item, derivationBlocks: blocks } : item)),
   })
 }
 /** 批量落位卡片坐标（用于一键理序与平滑撤回）。 */
