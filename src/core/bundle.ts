@@ -49,8 +49,8 @@ const reservedKeys = new Set(['__proto__', 'prototype', 'constructor'])
 const filePathPattern = /^(documents|concepts)\/([^/]+)\.md$/i
 const assetPathPattern = /^assets\/([^/\\]+)$/i
 const indexPath = '.chenxi/index.json'
-const markdownAssetPattern = /!?\[[^\]]*\]\(\s*(<[^>\n]+>|[^)\n]+)\s*\)/g
-const inlineAssetPattern = /(?:\.\.\/|\.\/)?assets\/[^\s<>()'"`]+/g
+// Match a Markdown target or a standalone local path in one pass. Never rescan replacements.
+const textAssetPattern = /!?\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\n]+)\s*\)|(?<![\w./:-])(?:\.\.\/|\.\/)?assets\/[^\s<>()'"`]+/g
 const exportableAssetPattern = /\.(?:png|jpg|jpeg|webp|gif|svg|bmp|avif|pdf)$/i
 const pdfAssetPattern = /\.pdf$/i
 
@@ -74,17 +74,18 @@ function assetPathFromMarkdownTarget(target: string): string {
   return trimmed.split(/\s+/, 1)[0] ?? ''
 }
 
-function collectInlineAssetPaths(text: string | undefined, found: Set<string>) {
-  if (!text) return
-  const bareText = text.replace(markdownAssetPattern, (full, target: string) => {
-    const normalized = normalizeAssetPath(assetPathFromMarkdownTarget(target ?? ''))
-    if (normalized) found.add(normalized)
-    return ' '
+function mapTextAssets(text: string, map: (path: string) => string): string {
+  return text.replace(textAssetPattern, (full: string, target?: string) => {
+    const path = assetPathFromMarkdownTarget(target ?? full).split(/[?#]/, 1)[0]
+    const normalized = normalizeAssetPath(path)
+    if (!normalized) return full
+    const start = full.indexOf(normalized, target ? full.indexOf('](') + 2 : 0)
+    return start < 0 ? full : full.slice(0, start) + map(normalized) + full.slice(start + normalized.length)
   })
-  for (const match of bareText.matchAll(inlineAssetPattern)) {
-    const normalized = normalizeAssetPath(match[0])
-    if (normalized) found.add(normalized)
-  }
+}
+
+function collectInlineAssetPaths(text: string | undefined, found: Set<string>) {
+  if (text) mapTextAssets(text, path => { found.add(path); return path })
 }
 
 function collectSourceAssetPath(path: string | undefined, found: Set<string>) {
@@ -92,17 +93,8 @@ function collectSourceAssetPath(path: string | undefined, found: Set<string>) {
   if (normalized) found.add(normalized)
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 function replaceTextAssetPaths(text: string, pathMap: ReadonlyMap<string, string>): string {
-  let next = text
-  for (const [from, to] of pathMap) {
-    next = next.replace(new RegExp(escapeRegExp(from), 'g'), to)
-    next = next.replace(new RegExp(escapeRegExp('../' + from), 'g'), '../' + to)
-  }
-  return next
+  return mapTextAssets(text, path => pathMap.get(path) ?? path)
 }
 
 function remapDirectAssetPath(path: string | undefined, pathMap: ReadonlyMap<string, string>): string | undefined {
@@ -130,6 +122,9 @@ export function collectWorkspaceAssetPaths(ws: Workspace): string[] {
   for (const attachment of Object.values(ws.formulaAttachments ?? {})) {
     collectSourceAssetPath(attachment.cropAsset, found)
     collectSourceAssetPath(attachment.source.pdfPath, found)
+  }
+  for (const card of Object.values(ws.flashcards ?? {})) {
+    for (const text of [card.front, card.hint, card.back]) collectInlineAssetPaths(text, found)
   }
   return [...found].sort()
 }
@@ -369,26 +364,42 @@ export function remapWorkspaceAssetPaths(ws: Workspace, pathMap: Map<string, str
       )
     : undefined
 
+  const flashcards = { ...ws.flashcards }
+  for (const [id, card] of Object.entries(flashcards)) {
+    const [front, hint, back] = [card.front, card.hint, card.back].map(text => replaceTextAssetPaths(text, normalizedMap))
+    if (front === card.front && hint === card.hint && back === card.back) continue
+    flashcards[id] = { ...card, front, hint, back }
+    changed = true
+  }
   if (!changed) return ws
   return {
     ...ws,
     documents,
     segments,
+    ...(ws.flashcards ? { flashcards } : {}),
     ...(formulaAttachments ? { formulaAttachments } : ws.formulaAttachments ? { formulaAttachments: ws.formulaAttachments } : {}),
   }
 }
 
 const normalizeName = (text: string) => text.trim().normalize('NFC').toLocaleLowerCase()
-function segmentSignature(segment: Segment): string {
-  return JSON.stringify([segment.title, segment.body, segment.tags, segment.kind, segment.color])
+// Parsed bundles and the in-memory vault can have different property order.
+function signature(value: unknown): string {
+  return JSON.stringify(value, (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+      : item,
+  )
 }
-/** 文档自有碎片内容的顺序无关指纹，用于判断两份同 ID 文档是否内容一致。 */
-function ownSignature(ws: Workspace, documentId: string): string {
-  return Object.values(ws.segments)
-    .filter((segment) => segment.documentId === documentId)
-    .map(segmentSignature)
-    .sort()
-    .join('\u0000')
+function segmentSignature(segment: Segment): string {
+  return signature([segment.title, segment.body, segment.tags, segment.kind, segment.color, segment.source])
+}
+// Compare ordered contents independently of generated placement IDs and free canvas coordinates.
+function documentSignature(ws: Workspace, doc: NoteDocument): string {
+  const items = doc.items.map(({ segmentId, reference, context, slice, sliceAnchor, derivationBlocks, groupId, collapsed }) => {
+    const s = ws.segments[segmentId]
+    return [reference ? segmentId : null, s && segmentSignature(s), context, slice, sliceAnchor, derivationBlocks, groupId, collapsed]
+  })
+  return signature([doc.kind, doc.title, doc.description, doc.pdfSource, items, doc.frames])
 }
 function hasLink(links: Link[], a: string, b: string): boolean {
   return links.some(
@@ -445,7 +456,13 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   for (const inDoc of incoming.documents) {
     if (inDoc.kind !== 'concept') {
       const existing = current.documents.find((doc) => doc.id === inDoc.id)
-      if (existing && existing.title === inDoc.title && ownSignature(current, existing.id) === ownSignature(incoming, inDoc.id)) {
+      if (existing && documentSignature(current, existing) === documentSignature(incoming, inDoc)) {
+        // References in other documents must resolve to the retained owners.
+        inDoc.items.forEach((item, index) => {
+          const retained = existing.items[index]
+          placeIdMap.set(item.id, retained.id)
+          if (!item.reference) segIdMap.set(item.segmentId, retained.segmentId)
+        })
         skipped.add(inDoc.id)
         skippedDocs++
         continue
@@ -504,15 +521,18 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
     for (const item of inDoc.items) {
       const newSegId = segIdMap.get(item.segmentId)!
       if (!segments[newSegId]) continue
-      if (isMerge && !item.reference && duplicateSegments.has(item.segmentId)) continue
+      if (isMerge) {
+        const retained = target.items.find(p => p.segmentId === newSegId &&
+          (item.reference
+            ? p.reference && signature([p.context, p.slice, p.sliceAnchor]) === signature([item.context, item.slice, item.sliceAnchor])
+            : !p.reference && duplicateSegments.has(item.segmentId)))
+        if (retained) {
+          placeIdMap.set(item.id, retained.id)
+          continue
+        }
+      }
       const newPlaceId = placeIdMap.get(item.id)!
       if (target.items.some((p) => p.id === newPlaceId)) continue
-      if (
-        isMerge &&
-        item.reference &&
-        target.items.some((p) => p.reference && p.segmentId === newSegId && (p.context ?? '') === (item.context ?? ''))
-      )
-        continue
       const placement: Placement = { ...item, id: newPlaceId, segmentId: newSegId }
       target.items.push(placement)
     }
@@ -524,14 +544,18 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   }
 
   // 重映射双链，保留方向、类型、短注与行级溯源；跳过悬空引用与重复项。
+  const linkIds = new Set(links.flatMap(link => link.id ? [link.id] : []))
   for (const link of incoming.links) {
     const a = segIdMap.get(link.a)
     const b = segIdMap.get(link.b)
     if (!a || !b || !segments[a] || !segments[b]) continue
     if (hasLink(links, a, b)) continue
     const documentId = link.documentId ? (finalDocMap.get(link.documentId) ?? link.documentId) : undefined
+    const id = link.id && linkIds.has(link.id) ? fresh('link', linkIds) : link.id
+    if (id) linkIds.add(id)
     links.push({
       ...link,
+      ...(id ? { id } : {}),
       a,
       b,
       ...(documentId ? { documentId } : {}),
@@ -549,6 +573,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
         .map((id) => placeIdMap.get(id)!)
         .filter((id) => target.items.some((item) => item.id === id))
       if (!memberIds.length) continue
+      if (target.frames?.some(f => signature(f) === signature({ ...frame, memberIds }))) continue
       let id = frame.id
       if (frameIds.has(id)) id = fresh('frame', frameIds)
       frameIds.add(id)
@@ -558,14 +583,20 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   }
 
   for (const entry of incoming.history) {
-    const documentId = finalDocMap.get(entry.documentId) ?? entry.documentId
+    const documentId = finalDocMap.get(entry.documentId)
+    if (!documentId) continue
     const segmentId = segIdMap.get(entry.segmentId)
     const targetId = entry.targetId ? segIdMap.get(entry.targetId) : undefined
     if (!segmentId || !segments[segmentId]) continue
     if (targetId !== undefined && !segments[targetId]) continue
-    if (historyIds.has(entry.id)) continue
-    historyIds.add(entry.id)
-    history.push({ ...entry, documentId, segmentId, ...(targetId ? { targetId } : {}) })
+    const order = entry.order.map(id => placeIdMap.get(id) ?? id)
+    const mapped = { ...entry, documentId, segmentId, order, ...(targetId ? { targetId } : {}) }
+    if (historyIds.has(entry.id)) {
+      if (documentId === entry.documentId && segmentId === entry.segmentId) continue
+      mapped.id = fresh('h', historyIds)
+    }
+    historyIds.add(mapped.id)
+    history.push(mapped)
   }
 
   // 合并公式附件：重映射 cardId（与碎片 ID 同步）与附件 id，丢弃悬空记录。
@@ -574,6 +605,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   for (const [id, attachment] of Object.entries(incoming.formulaAttachments ?? {})) {
     const cardId = segIdMap.get(attachment.cardId)
     if (!cardId || !segments[cardId]) continue
+    if (signature(formulaAttachments[id]) === signature({ ...attachment, cardId })) continue
     let nextId = id
     if (faIds.has(nextId)) nextId = fresh('fa', faIds)
     faIds.add(nextId)
@@ -595,10 +627,15 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   const schedules: Record<string, ScheduleItem> = { ...(current.schedules ?? {}) }
   const scheduleIds = new Set(Object.keys(schedules))
   for (const [id, item] of Object.entries(incoming.schedules ?? {})) {
+    const link = item.link && { ...item.link }
+    if (link?.documentId) link.documentId = finalDocMap.get(link.documentId)
+    if (link?.segmentId) link.segmentId = segIdMap.get(link.segmentId)
+    const mapped = link ? { ...item, link } : item
+    if (signature(schedules[id]) === signature(mapped)) continue
     let nextId = id
     if (scheduleIds.has(nextId)) nextId = fresh('sch', scheduleIds)
     scheduleIds.add(nextId)
-    schedules[nextId] = { ...item, id: nextId }
+    schedules[nextId] = { ...mapped, id: nextId }
   }
 
   const flashcardDecks: Record<string, FlashcardDeck> = { ...(current.flashcardDecks ?? {}) }
@@ -606,7 +643,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   const deckIdMap = new Map<string, string>()
   for (const [id, deck] of Object.entries(incoming.flashcardDecks ?? {})) {
     deckIdMap.set(id, id)
-    if (deckIds.has(id)) deckIdMap.set(id, fresh('deck', deckIds))
+    if (deckIds.has(id) && signature(flashcardDecks[id]) !== signature(deck)) deckIdMap.set(id, fresh('deck', deckIds))
   }
   for (const [id, deck] of Object.entries(incoming.flashcardDecks ?? {})) {
     const nextId = deckIdMap.get(id)!
@@ -619,6 +656,7 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
   for (const [id, card] of Object.entries(incoming.flashcards ?? {})) {
     const deckId = deckIdMap.get(card.deckId)
     if (!deckId || !flashcardDecks[deckId]) continue
+    if (signature(flashcards[id]) === signature({ ...card, deckId })) continue
     let nextId = id
     if (cardIds.has(nextId)) nextId = fresh('card', cardIds)
     cardIds.add(nextId)

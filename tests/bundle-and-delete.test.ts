@@ -207,3 +207,16 @@ test('mergeWorkspaces appends a brand-new document and never loses existing cont
   assert.ok(ws.segments['s-b'])
   assert.deepEqual(parseWorkspace(serializeWorkspace(ws)), ws)
 })
+
+test('跳过相同文档时仍能在新文档中引用原碎片', () => {
+  const local = workspaceWith('d','s','p','同一文档','正文')
+  const copy = workspaceWith('d','s2','p2','同一文档','正文')
+  const next = addDocument(copy, '引用集')
+  const target = next.documents.find(d => d.title === '引用集')!
+  const { workspace } = mergeWorkspaces(local, referenceSegment(next, target.id, 's2'))
+  assert.equal(getDocument(workspace, target.id).items[0]?.segmentId, 's')
+  const same = addDocument(local,'同 ID 引用集')
+  const other = same.documents.find(d => d.title === '同 ID 引用集')!
+  const merged = mergeWorkspaces(local, referenceSegment(same, other.id, 's'))
+  assert.equal(getDocument(merged.workspace, other.id).items[0]?.segmentId,'s')
+})

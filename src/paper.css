@@ -1,0 +1,396 @@
+/* Paper and black-blue palettes for the advanced workspace. */
+:root[data-view='advanced'] {
+  color-scheme: light;
+  --paper: #fafaf8;
+  --surface: #fff;
+  --canvas: #f2f3f0;
+  --soft: #edeeeb;
+  --line: #dedfdb;
+  --ink: #232724;
+  --card-ink: #303532;
+  --muted: #636864;
+  --sidebar: #efefec;
+  --side-text: #424744;
+  --side-dim: #5f645e;
+  --accent: #37675e;
+  --accent-fill: #335e56;
+  --accent-light: #e3eeea;
+  --seal: #ad4236;
+  --mark: #293934;
+  --nav-icon: #5e6560;
+  --nav-search: #e6e7e3;
+  --nav-line: #dcdfd9;
+  --nav-hover: #e4e5e1;
+  --nav-selected: #fff;
+  --nav-ink: #232924;
+  --nav-accent: #39695e;
+  --nav-current: transparent;
+  --header-ink: #414742;
+  --content-ink: #303632;
+  --insert-bg: #fff;
+  --insert-ink: #333b36;
+  --insert-line: #d7dbd6;
+  --connection-bg: #f6f8f6;
+  --connection-key: #b7ccc1;
+  --focus: #3569bf;
+  --status: #52846e;
+  --star: #9c6d24;
+  --hairline: color-mix(in srgb, var(--ink) 8%, transparent);
+  --faint: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+/* Black: keep every large surface and all reading text achromatic. */
+:root[data-view='advanced'][data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #131313;
+  --surface: #1b1b1b;
+  --canvas: #0e0e0e;
+  --soft: #242424;
+  --line: #303030;
+  --ink: #f2f2f2;
+  --card-ink: #dfdfdf;
+  --muted: #aaaaaa;
+  --seal: #ef8b86;
+  --sidebar: #080808;
+  --side-text: #cccccc;
+  --side-dim: #a0a0a0;
+  --nav-icon: #ababab;
+  --nav-search: #1b1b1b;
+  --nav-line: #252525;
+  --nav-hover: #202020;
+  --nav-ink: #c4ddff;
+  --nav-selected: #152c4c;
+  --nav-accent: #83b7ff;
+  --accent: #76adff;
+  --accent-light: #182e4d;
+  --accent-fill: #265eb5;
+  --mark: #e6e6e6;
+  --header-ink: #e6e6e6;
+  --content-ink: #d8d8d8;
+  --insert-bg: #242424;
+  --insert-ink: #eaeaea;
+  --insert-line: #393939;
+  --connection-bg: #1f2023;
+  --connection-key: #395372;
+  --status: #8ebdff;
+  --focus: #84b7ff;
+  --star: #ecbe71;
+  --hairline: #ffffff15;
+  --faint: #ffffff09;
+  accent-color: var(--accent);
+  caret-color: var(--focus);
+}
+:root[data-view='advanced'][data-theme='dark'] :is(.en-overlay, .en-reader) {
+  --en-surface: var(--surface);
+  --en-tint: var(--soft);
+  --en-ink: var(--ink);
+  --en-muted: var(--muted);
+  --en-line: var(--line);
+  --en-accent: var(--accent);
+  --en-action: var(--accent-fill);
+  --en-soft: var(--accent-light);
+}
+:root[data-view='advanced'][data-theme='dark'] .canvas {
+  background-color: var(--canvas);
+  background-image: radial-gradient(circle, #353535 .8px, transparent .9px);
+  background-size: 17px 17px;
+}
+:root[data-view='advanced'][data-theme='dark'] .canvas .card {
+  --card-bg: color-mix(in srgb, var(--tag) 10%, #191919);
+  --card-edge: color-mix(in srgb, var(--tag) 23%, #202020);
+}
+/* Same dimensions, target areas, order and animation as the working client. */
+:root[data-view='advanced'] {
+  .sidebar {
+    box-shadow: inset -1px 0 var(--nav-line);
+  }
+  .brand b {
+    color: var(--mark);
+  }
+  .brand span:nth-child(3) {
+    color: var(--side-dim);
+  }
+  .brand-collapse {
+    opacity: 1;
+    color: var(--nav-icon);
+  }
+  .brand-collapse:hover,
+  .head-actions button:hover,
+  .side-nav:hover,
+  .side-doc:hover,
+  .side-bottom-row button:hover,
+  .vault-switch:hover {
+    color: var(--ink);
+    background: var(--nav-hover);
+  }
+  .sidebar-search {
+    background: var(--nav-search);
+    color: var(--side-text);
+    border-color: transparent;
+  }
+  .sidebar-search:hover {
+    background: var(--nav-hover);
+    border-color: var(--nav-line);
+  }
+  .sidebar-search kbd,
+  .side-nav .side-kbd {
+    color: var(--side-dim);
+    border-color: transparent;
+  }
+  .sidebar :is(.side-nav, .side-doc, .side-bottom-row button, .side-tags button, .sidebar-channel-pill) {
+    color: var(--side-text);
+  }
+  .sidebar :is(.side-nav, .side-doc, .side-bottom-row button, .icon-btn, .vault-switch, .sidebar-search) svg {
+    color: var(--nav-icon);
+  }
+  .sidebar .side-nav.active {
+    background: var(--nav-current);
+    color: var(--ink);
+  }
+  .sidebar .side-nav.active:hover {
+    background: var(--nav-hover);
+  }
+  .sidebar .side-nav.active svg {
+    color: var(--nav-accent);
+  }
+  .sidebar .side-doc.selected {
+    background: var(--nav-selected);
+    color: var(--nav-ink);
+    box-shadow:
+      0 1px 2px var(--hairline),
+      0 0 0 0.5px var(--faint);
+  }
+  .sidebar .side-doc.selected > svg {
+    color: var(--nav-ink);
+  }
+  .side-doc b,
+  .save-state:not(.saving, .error) i {
+    background: var(--status);
+  }
+  .side-doc b {
+    background: var(--nav-accent);
+  }
+  .sidebar .side-doc.selected .side-delete svg {
+    color: var(--side-dim);
+  }
+  .sidebar .side-doc .side-delete:hover {
+    color: var(--seal);
+    background: color-mix(in srgb, var(--seal) 9%, transparent);
+  }
+  .sidebar .side-doc .side-delete:hover svg {
+    color: var(--seal);
+  }
+  .sidebar > .side-bottom,
+  .side-bottom-row,
+  .side-divider,
+  .side-tags button,
+  .sidebar-channel-pill {
+    border-color: var(--nav-line);
+  }
+  .side-tags button:hover,
+  .side-tags button.chosen {
+    background: var(--nav-hover);
+    border-color: var(--nav-icon);
+  }
+  .vault-icon {
+    background: transparent;
+    color: var(--side-text);
+  }
+  .vault-switch b {
+    color: var(--ink);
+  }
+  .sidebar .icon-btn:not(.side-delete) {
+    opacity: 1;
+    color: var(--side-dim);
+  }
+  .topbar {
+    border-color: var(--hairline);
+  }
+  .doc-label,
+  .section-type,
+  .back-to-reading,
+  .mode-switch .on svg {
+    color: var(--muted);
+  }
+  .label-accent {
+    background: var(--nav-accent);
+  }
+  .title-line h1 {
+    color: var(--header-ink);
+  }
+  .title-line .icon-btn,
+  .breadcrumb svg {
+    color: var(--nav-icon);
+  }
+  .title-line .filled,
+  .sidebar .side-doc .filled,
+  .sidebar .icon-btn .filled {
+    color: var(--star);
+    fill: var(--star);
+  }
+  .hero-actions .btn.primary {
+    background: var(--insert-bg);
+    border-color: var(--insert-line);
+    color: var(--insert-ink);
+  }
+  .hero-actions .btn.primary:hover {
+    background: var(--accent-light);
+    border-color: var(--connection-key);
+    color: var(--accent);
+    filter: none;
+  }
+  .mode-switch {
+    background: var(--soft);
+    border-color: transparent;
+  }
+  .mode-switch .on {
+    box-shadow:
+      0 1px 2px var(--hairline),
+      0 0 0 0.5px var(--faint);
+  }
+  .mode-switch .on svg {
+    color: var(--ink);
+  }
+  .mode-switch button:not(.on):hover {
+    background: var(--faint);
+    color: var(--ink);
+  }
+  .workspace-tools,
+  .statusbar {
+    border-color: var(--hairline);
+  }
+  .reader-surface .paper {
+    background: var(--surface);
+    color: var(--content-ink);
+    border-color: var(--hairline);
+    box-shadow: 0 1px 3px var(--faint);
+  }
+  .paper h1,
+  .paper h2 {
+    color: var(--ink);
+  }
+  .paper .reading-splice {
+    border-color: var(--connection-key);
+  }
+  .reading-parallel-mark {
+    color: var(--muted);
+    background: var(--soft);
+    border-color: transparent;
+  }
+  .paper .relation-group {
+    background: var(--connection-bg);
+    border-color: transparent;
+  }
+  .paper .relation-item-main {
+    color: var(--accent);
+  }
+  .paper .relation-group-title span {
+    color: var(--muted);
+  }
+  .paper .rel-parallel .rel-dot {
+    background: var(--nav-accent);
+  }
+  .reading-title > .icon-btn:last-child {
+    opacity: 1;
+    color: var(--nav-icon);
+  }
+  .reading-title > .icon-btn:last-child:hover {
+    background: var(--accent-light);
+    color: var(--accent);
+  }
+  :is(button, a, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .sidebar :focus-visible {
+    outline-offset: -2px;
+  }
+  .vault-switch small,
+  .reading-parallel-mark,
+  .statusbar,
+  .paper .relation-group-title span,
+  .side-nav .side-kbd,
+  .sidebar-search kbd {
+    font-size: 11px;
+  }
+  .reading-title > .icon-btn:last-child:not(:hover) {
+    color: color-mix(in srgb, var(--muted) 83%, var(--surface));
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--focus) 20%, transparent);
+  }
+}
+:root[data-view='advanced'][data-theme='dark'] .mode-switch .on {
+  background: color-mix(in srgb, var(--ink) 11%, var(--soft));
+}
+@media (max-width: 1130px) {
+  :root[data-view='advanced'] .brand {
+    padding-inline: 16px;
+    gap: 8px;
+  }
+  :root[data-view='advanced'] .brand-collapse {
+    flex-shrink: 0;
+  }
+
+  :root[data-view='advanced'] .side-nav .side-kbd {
+    display: none;
+  }
+}
+@media (max-width: 850px) {
+  :root[data-view='advanced'] .brand span:nth-child(3) {
+    display: none;
+  }
+  :root[data-view='advanced'] :is(.top-actions .save-state, .doc-label, .doc-subtitle, .breadcrumb) {
+    font-size: 11px;
+  }
+  :root[data-view='advanced'] .sidebar-search kbd {
+    display: none;
+  }
+  :root[data-view='advanced'] .doc-subtitle > span {
+    font-size: 12px;
+  }
+}
+@media (max-width: 650px) {
+  :root[data-view='advanced'] .app-shell.sidebar-closed {
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+  :root[data-view='advanced'] .sidebar-closed > .main {
+    grid-column: 2;
+  }
+  :root[data-view='advanced'] .sidebar-closed .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(224px, 90vw);
+    z-index: 21;
+    box-shadow:
+      inset -1px 0 var(--nav-line),
+      6px 0 19px #141c2110;
+  }
+  :root[data-view='advanced'] .sidebar-closed .brand span:nth-child(3) {
+    display: inline;
+  }
+}
+@media (forced-colors: active) {
+  :root[data-view='advanced'] .side-doc.selected {
+    outline: 1px solid Highlight;
+  }
+}
+
+/* Keep keyboard hints and placeholders readable on the elevated editor surface. */
+:root[data-view='advanced'][data-theme='dark'] .wp-drawer {
+  .wp-tag-add::placeholder, .wp-title::placeholder,
+  .wp-placeholder, .wp-kbd-bar, .wp-auto-hint {
+    color: #9c9c9c;
+    opacity: 1;
+  }
+  .relation-group-title span,
+  .relation-item-label {
+    color: #b6b6b6;
+  }
+  .rel-parallel .rel-dot {
+    background: var(--accent);
+  }
+  .wp-tag-add:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+}

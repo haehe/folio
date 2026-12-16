@@ -327,7 +327,7 @@
   height: 13px;
 }
 .zoom-tools span {
-  font-size: 10px;
+  font-size: 11px;
   font-family: Consolas, 'SFMono-Regular', monospace;
   min-width: 33px;
   text-align: center;
@@ -461,6 +461,16 @@
     right: 8px;
     transform: none;
     bottom: 10px;
+  }
+}
+/* Leave both zoom buttons accessible when the two toolbars no longer fit side by side. */
+@container (max-width:455px) {
+  .zoom-tools {
+    bottom: 62px;
+  }
+  .canvas-tools {
+    max-width: calc(100% - 16px);
+    overflow-x: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -172,8 +172,8 @@ export function SettingsModal(props: SettingsModalProps) {
       <label>
         主题
         <select value={props.theme} onChange={(e) => props.setTheme(e.target.value)}>
-          <option value="light">浅色 · 水墨宣纸</option>
-          <option value="dark">深色 · 宿墨夜砚</option>
+          <option value="light">浅色 · 纸白</option>
+          <option value="dark">深色 · 黑蓝</option>
           {plugins.themes().map((t) => (
             <option key={t.id} value={t.id}>
               {t.title}

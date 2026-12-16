@@ -134,15 +134,6 @@ p {
   padding: 29px 23px 28px;
   white-space: nowrap;
 }
-.brand-icon {
-  display: inline-flex;
-  flex-shrink: 0;
-}
-.brand-icon img {
-  width: 35px;
-  height: 35px;
-  display: block;
-}
 .brand b {
   font-family: var(--serif);
   font-size: 25px;
@@ -476,6 +467,36 @@ p {
   align-items: center;
   gap: 14px;
   border-bottom: 1px solid var(--line);
+}
+.back-to-reading {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.back-to-reading:enabled:hover,
+.back-to-reading:focus-visible {
+  background: var(--accent-light);
+}
+.main.header-collapsed .workspace-tools:has(.back-to-reading) {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.workspace-tools:has(.back-to-reading) .tools-right {
+  margin-left: auto;
+}
+@media (max-width: 850px) {
+  .topbar:has(.back-to-reading) .breadcrumb,
+  .topbar:has(.back-to-reading) > .crumb-divider {
+    display: none;
+  }
 }
 .icon-btn {
   height: 29px;
@@ -2283,4 +2304,3 @@ p {
     flex-direction: column;
   }
 }
-

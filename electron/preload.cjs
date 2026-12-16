@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('desktop', {
   readAsset: key => call('read-asset', key),
   importAsset: (name, bytes) => call('import-asset', name, bytes),
   exportMarkdown: (title, markdown) => call('export', title, markdown),
+  replaceCopiedText: (expected, replacement) => call('replace-copied-text', expected, replacement),
   copyText: text => call('copy-text', String(text ?? '')),
   ocr: {
     status: () => call('ocr-status'),

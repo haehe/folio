@@ -6,7 +6,7 @@ const { pathToFileURL } = require('node:url');
 const { Vault, replaceFile } = require('./vault.cjs');
 const { writeExport } = require('./export.cjs');
 const { captureDisplay } = require('./screen-capture.cjs');
-const { createBinder } = require('./ipc-guard.cjs');
+const { createBinder, isWorkspaceReload } = require('./ipc-guard.cjs');
 const {
   createElectronUpdaterController,
   GITHUB_RELEASES_URL,
@@ -49,7 +49,11 @@ const channelMeta = channelMetadata(resolveDesktopChannel({ packageJson: readDes
 const bindAllowed = createBinder(ipcMain, () => ({ app: window, pdf: pdfWindow, capture: captureWindow }));
 const profile = () => path.join(app.getPath('userData'), 'workspace.json');
 app.setName(channelMeta.appName);
-if (channelMeta.channel === 'local-test') app.setPath('userData', path.join(app.getPath('appData'), channelMeta.appName));
+const macPreview = process.platform === 'darwin' && channelMeta.channel === 'local-test';
+if (channelMeta.channel === 'local-test') {
+  const profileDir = macPreview && app.commandLine.getSwitchValue('user-data-dir');
+  app.setPath('userData', profileDir && path.isAbsolute(profileDir) ? profileDir : path.join(app.getPath('appData'), channelMeta.appName));
+}
 protocol.registerSchemesAsPrivileged([{ scheme: 'chenxi', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true,
 } }]);
@@ -64,6 +68,7 @@ async function savedVault() {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
+  if (macPreview) return path.join(app.getPath('userData'), '拾序笔记库');
   return path.join(app.getPath('documents'), '拾序笔记库');
 }
 function observe(active) {
@@ -233,8 +238,16 @@ function registerActions() {
     await writeExport(vault, result.filePath, markdown);
     return true;
   });
+  let lastCopy = '';
   bindAllowed('copy-text', ['app', 'pdf'], (text) => {
-    clipboard.writeText(String(text ?? ''));
+    lastCopy = String(text ?? '');
+    clipboard.writeText(lastCopy);
+    return true;
+  });
+  bindAllowed('replace-copied-text', ['app'], (expected, replacement) => {
+    if (!lastCopy || expected !== lastCopy || clipboard.readText() !== lastCopy) return false;
+    lastCopy = '';
+    clipboard.writeText(String(replacement));
     return true;
   });
   bindAllowed('finish-close', ['app'], async (ok, message) => {
@@ -406,6 +419,7 @@ async function start() {
   registerActions();
   companion = new CompanionBridge({
     userDataDir: app.getPath('userData'),
+    ...(process.platform === 'darwin' ? { companionDir: path.join(app.getPath('userData'), 'companion') } : {}),
     appVersion: app.getVersion(),
     executablePath: process.execPath,
     emitToRenderer: (channel, payload) => sendToMain(channel, payload),
@@ -414,7 +428,12 @@ async function start() {
   companion.registerVault(vault.path);
   companion.activeVaultId = vaultIdForPath(vault.path);
   if (companion.enabled) await companion.start(vault.path);
-  Menu.setApplicationMenu(null);
+  // macOS dispatches native text editing shortcuts through the Edit menu.
+  Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'windowMenu' },
+  ]) : null);
   window = new BrowserWindow({ width: 1480, height: 950, minWidth: 960, minHeight: 640,
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     backgroundColor: '#f5f6f7', show: false, title: channelMeta.windowTitle,
@@ -422,7 +441,9 @@ async function start() {
       nodeIntegration: false, webSecurity: true, spellcheck: false },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.on('will-navigate', (event, url) => {
+    if (!isWorkspaceReload(window.webContents.getURL(), url)) event.preventDefault();
+  });
   window.webContents.on('did-finish-load', () => {
     pageReady = true;
     flushQueuedWakeups();

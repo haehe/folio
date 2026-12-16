@@ -1,0 +1,73 @@
+.dialog-layer.folio-popup{overflow-wrap:anywhere;--en-accent:#42695f;--en-muted:var(--muted)}
+.folio-popup h2{line-height:1.5;text-wrap:balance}
+.folio-popup[data-panel=tools]{transform-origin:top right}
+.folio-popup .actions button .save-hint{margin-left:9px;color:inherit;font-size:12px}
+.folio-popup .fields ::placeholder{color:var(--muted);opacity:1}
+.folio-popup .actions{align-items:center;flex-wrap:wrap}
+.folio-popup .actions .popup-link,.folio-popup .actions .popup-link:hover{
+  background:none;color:var(--muted);padding-inline:5px;margin-right:auto
+}
+.folio-popup .actions [data-action=delete]{color:#983f32;margin-left:-5px}
+.folio-popup .actions button.popup-danger{background:#ad4133}
+.folio-popup .actions button.popup-danger:hover{background:#973727}
+.folio-popup button.popup-subtle,.folio-popup .popup-source{
+  color:var(--muted);font-size:12.5px;line-height:1.4;gap:4px;padding:4px 5px
+}
+.folio-popup .popup-subtle{font-weight:400;margin:-4px -5px -4px auto}
+.folio-popup .popup-source{color:var(--accent);margin-left:1px}
+.folio-popup .menu button svg{color:var(--graphite)}
+.folio-popup .menu button:disabled:hover{background:transparent}
+.folio-popup :is(.menu button,.popup-match button,.popup-subtle):enabled:hover{background:var(--hover)}
+.folio-popup .actions .popup-link:hover{text-decoration:underline;text-underline-offset:3px}
+.folio-popup .fields input[name=title]{
+  display:block;width:100%;min-width:0;border:1px solid #d8dad3;border-radius:8px;padding:9px 10px;font-size:15px
+}
+.folio-popup[data-panel=compose] .fields input[name=title]{
+  background:none;border:0;border-radius:5px;padding:6px 1px;font-size:16px;font-weight:550
+}
+.folio-popup[data-panel=compose] .fields input[name=title]::placeholder{font-weight:400}
+.folio-popup[data-panel=compose] .fields input[name=title]:focus-visible{outline-offset:2px}
+.folio-popup[data-panel=compose] .fields .preview{
+  padding:10px 0 2px;border-top:1px solid #ebebe7;overscroll-behavior:contain
+}
+.folio-popup .preview + .caption{margin-top:8px}
+.folio-popup .preview .katex-display{margin:.35em 0}
+.folio-popup :is(.en-shorten,.en-fold){min-height:0;min-width:0}
+.folio-popup .en-display-math .katex-display{overflow-x:auto;overflow-y:hidden}
+.folio-popup .preview .en-inline-image{max-height:110px}
+.folio-popup :is(.fields textarea,.fields input){min-width:0}
+.folio-popup .popup-matches{
+  max-height:min(46dvh,418px);overflow:auto;overscroll-behavior:contain;
+  margin:10px -6px 0;scroll-padding:6px;padding:3px
+}
+.folio-popup .popup-match+.popup-match{border-top:1px solid #ebebe7;margin-top:5px;padding-top:5px}
+.folio-popup .popup-match [data-reference]{width:100%;justify-content:space-between;gap:10px;text-align:left;padding:6px}
+.folio-popup .popup-match [data-reference]>span{min-width:0;flex:1}
+.folio-popup .popup-match strong,.folio-popup .popup-match .caption{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.folio-popup .popup-match strong{font-weight:500;color:var(--ink);margin-top:2px}
+.folio-popup .popup-match .en-markdown{padding:0 6px 4px}
+.folio-popup .popup-matches>p{color:var(--muted);margin:9px 6px}
+.folio-popup .popup-match .symbol{color:var(--graphite)}
+.folio-popup[data-panel=reference] .fields,.folio-popup[data-panel=concept] .fields{margin-block:12px}
+@media(max-width:800px){
+  .folio-popup :is(.menu button,.popup-source,.popup-subtle,label){min-height:44px}
+  .folio-popup .fields :is(input[name=title],input[type=search]){font-size:16px}
+}
+@media(max-width:365px){
+  .folio-popup.dialog-layer{padding-inline:15px}
+  .folio-popup .actions button{padding-inline:10px}
+}
+@media(forced-colors:active){
+  .folio-popup.dialog-layer{border:1px solid CanvasText}
+}
+
+.folio-popup .clip-actions{display:flex;align-items:center;flex-wrap:wrap;column-gap:4px}
+.folio-popup .clip-actions:empty{display:none}
+.folio-popup .clip-actions button{min-height:32px}
+.folio-popup .clip-actions button:enabled:hover{background:var(--hover)}
+@media(pointer:coarse){.folio-popup .clip-actions button{min-height:44px}}
+
+.folio-popup .clip-links{font-size:13px;color:var(--muted)}
+.folio-popup .clip-links summary{cursor:pointer;padding:6px}
+.folio-popup .clip-links select{min-height:32px;min-width:0;background:var(--hover);color:inherit;border:1px solid var(--line);border-radius:5px}
+.folio-popup .clip-links select[name=target]{flex:1;max-width:100%;text-overflow:ellipsis}

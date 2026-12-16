@@ -48,6 +48,11 @@ export async function archiveScreenCapture(result: {
     new Blob([result.png as unknown as BlobPart], { type: 'image/png' }),
     result.mode === 'chart' ? '屏幕截取图表.png' : '屏幕截取公式.png',
   )
+  return screenClip({ ...result, assetPath })
+}
+
+export function screenClip(result: { assetPath: string; mode: 'chart' | 'formula'; estimatedHeight?: number }) {
+  const { assetPath } = result
   const source = { type: 'image' as const, path: assetPath, label: '屏幕截取' }
   const draft: SegmentDraft = {
     title: result.mode === 'chart' ? '图表 · 屏幕截取' : '公式 · 屏幕截取',

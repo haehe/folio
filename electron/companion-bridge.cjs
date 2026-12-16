@@ -40,8 +40,11 @@ const REQUEST_CAPABILITY = {
 
 /** 计算规范化的笔记库路径（Windows 折叠大小写与分隔符，保证跨重启稳定）。 */
 function normalizeVaultPath(folderPath) {
-  const resolved = nodePath.resolve(String(folderPath)).replace(/\\/g, '/').replace(/\/+$/, '');
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  const input = String(folderPath);
+  // A Windows drive or UNC path may also be read on a non-Windows host.
+  const windows = process.platform === 'win32' || /^(?:[a-z]:[\\/]|\\\\)/i.test(input);
+  const resolved = (windows ? nodePath.win32 : nodePath).resolve(input).replace(/\\/g, '/').replace(/\/+$/, '');
+  return windows ? resolved.toLowerCase() : resolved;
 }
 
 /** 由笔记库路径得到稳定 `vaultId`：`vlt_` + 规范化路径 SHA-256 前 12 位 hex。 */

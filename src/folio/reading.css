@@ -1,0 +1,74 @@
+#root{display:contents}
+body{--en-accent:#42695f;--en-muted:var(--muted);--en-border:var(--line);--en-ink:var(--ink);--en-bg:#fff}
+.folio-boot{grid-column:1/-1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px}
+.file-drop{display:grid;position:fixed;inset:6px;border:1.5px dashed var(--accent);place-items:center;border-radius:14px;background:#e6edf695;pointer-events:none;z-index:80}
+.file-drop span,.folio-alert{display:flex;align-items:center;gap:9px;border-radius:12px;color:var(--ink);font-size:14px;padding:13px 18px;background:white;box-shadow:var(--lift)}
+.folio-alert{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);width:max-content;max-width:min(90vw,490px);z-index:99;overflow-wrap:anywhere}
+.folio-alert[role=alert]{color:#913f31}
+.scroll .space{max-width:none}
+.empty-desk{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;font-size:14px;color:#636961;pointer-events:none}
+.empty-desk button{gap:5px;font-size:13px;color:#3f6091;pointer-events:auto;padding:3px 10px}
+.empty-desk>.symbol{color:#747a73}
+.part .en-display-math{font-size:1.14em;text-align:center;margin:14px 0 4px;overflow-x:auto}
+.part .en-display-math .katex-display{margin:0;text-align:center}
+.part.proof .en-display-math{margin:15px 0 13px}
+.part .en-inline-math .katex{font-size:1.06em}
+.part .en-markdown{color:#373c37}
+.part .en-concept,.ref-label{display:inline-flex;align-items:center;gap:4px;vertical-align:baseline;font-size:.93em;font-weight:500;color:#42695f;min-width:0;min-height:23px}
+.part .en-concept{padding:0;text-decoration:underline;text-decoration-color:#9eb4ad;text-underline-offset:4px}
+.part .en-inline-image-wrap{display:block;line-height:1}
+.part .en-inline-image{width:100%;max-height:340px;object-fit:contain;margin-block:8px}
+.part.inner .en-inline-image{margin:0;max-height:151px}
+.part.source .en-inline-image{margin:9px auto 0}
+.stack .part.source blockquote{white-space:pre-wrap;text-wrap:pretty}
+.part-actions{position:absolute;right:9px;top:8px;display:flex;gap:2px;align-items:center}
+.part-actions button,.part-actions .attach{position:static;min-width:29px;min-height:29px;opacity:0;pointer-events:none;color:var(--muted);background:#fffffff7}
+.part-actions .attach{color:var(--accent)}
+.part:hover .part-actions button,.part:focus-within .part-actions button,.stack:focus-visible .part-actions button{opacity:1;pointer-events:auto}
+.stack:not(:hover,:focus-within,.selected) .part .part-actions .attach{opacity:0;pointer-events:none}
+.stack.selected:not(:hover,:focus-within) .part:not(.inner) .part-actions .attach{opacity:0;pointer-events:none}
+.part .part-actions button:hover{background:#f1f2ee}
+.part.inner .part-actions{top:14px;right:14px}
+.stack[data-grab] .part-actions,.stack[data-grab] .attach{visibility:hidden}
+.stack .part>.part-actions button:focus-visible{opacity:1;pointer-events:auto}
+.stack .part,.stack>.seam{transition:translate 140ms var(--settle)}
+@media(hover:none){.stack.selected .part .part-actions button{opacity:1;pointer-events:auto}}
+@container(max-width:645px){
+  .part .en-display-math,.part.proof .en-display-math{font-size:clamp(14px,2.9cqw,17.2px);margin:12px 0 2px}
+  .part.proof .en-display-math{margin-bottom:9px}
+}
+@container(max-width:515px){
+  .part .en-display-math,.part.proof .en-display-math{font-size:min(3.66cqw,16px)}
+}
+@media(min-width:801px) and (max-height:870px){
+  .part .en-display-math,.part.proof .en-display-math{margin:9px 0 2px}
+  .part.proof .en-display-math{margin-bottom:7px}
+  .part.inner .en-inline-image{max-height:107px}
+}
+@media(max-width:800px){
+  .part .en-inline-image{max-height:250px}
+  .part.inner .en-inline-image{max-height:126px}
+  .part.inner .part-actions{right:8px;top:9px}
+  .stage[data-mode=spatial]{min-height:280px}
+  .scroll{min-height:190px;height:var(--board-height,auto)}
+  .file-drop,.folio-alert{font-size:13px}
+}
+@media(prefers-reduced-motion:no-preference){
+  .folio-alert,.file-drop span{animation:folio-enter 140ms var(--settle)}
+  .stage .scroll:not([hidden]){animation:folio-enter 160ms var(--chrome-ease)}
+  @keyframes folio-enter{from{opacity:0;translate:0 4px}to{opacity:1;translate:0 0}}
+}
+
+.stack .part.quote blockquote{text-wrap:balance}
+.stack .part.quote blockquote .paper-mark{background:linear-gradient(transparent 57%,#f9e8aa 57% 92%,transparent 92%)}
+.part .en-concept:before{content:'';width:16px;height:16px;flex:none;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-linecap='round' stroke-width='1.72' d='M6.4 10.3 4.19 12.51a5.15 5.15 0 0 0 7.28 7.28l2.29-2.29M10.24 6.5l2.29-2.29a5.15 5.15 0 0 1 7.28 7.28l-2.21 2.21m-2.19-5.11-6.82 6.82'/%3E%3C/svg%3E") center/contain no-repeat}
+.stack .part:not(.source,.inner) .part-actions{top:-13px;right:12px;z-index:3}
+.part:not(.source,.inner) .part-actions button:is(:focus-visible,:hover),.part:not(.source,.inner):is(:hover,:focus-within) .part-actions button{box-shadow:0 0 0 1px var(--line)}
+.stack .part-actions button:focus-visible{opacity:1!important;pointer-events:auto!important}
+@media(min-width:801px){.stack .part:not(.source,.inner):not(:hover) .part-actions button:not(:focus-visible){opacity:0;pointer-events:none}}
+@media(hover:none){.stack.selected .part .part-actions button{opacity:1!important;pointer-events:auto!important}}
+
+/* PDF.js measures fonts on a zero-height canvas attached directly to body.
+   Exclude it from the grid even during a document or zoom change. */
+body>canvas.hiddenCanvasElement{position:fixed;top:0;left:0;visibility:hidden;pointer-events:none}
+@media(min-width:801px){body{grid-template-rows:minmax(0,1fr)}}

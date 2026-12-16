@@ -474,7 +474,10 @@ async function createElectronUpdaterController({ app, onState, fetchImpl, channe
     updater,
     fetchImpl,
     onState,
-    readConfig: () => readJsonFile(configFile),
+    readConfig: async () => ({
+      ...(process.platform === 'darwin' && channel === 'local-test' ? { checkOnStartup: false } : {}),
+      ...await readJsonFile(configFile),
+    }),
     writeConfig: async (config) => {
       await fs.mkdir(path.dirname(configFile), { recursive: true })
       await replaceFile(configFile, JSON.stringify(config, null, 2))

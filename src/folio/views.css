@@ -1,0 +1,302 @@
+/* Reading and history share the same generous measure and alignment. */
+.stage .alt {
+  container-type: inline-size;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  scrollbar-width: thin;
+  scrollbar-color: #c8cac4 transparent;
+}
+.stage:not([data-mode="spatial"]) {scroll-margin-top: var(--bar)}
+.fv-page, .fv-history {
+  --inset: clamp(30px, 8.1cqw, 70px);
+  max-width: 738px;
+  margin-inline: auto;
+  padding-inline: var(--inset);
+}
+.fv-page {
+  padding-block: clamp(28px, 6.7cqw, 60px) 48px;
+  font-size: clamp(14.5px,2.35cqw,17px);
+  line-height: 1.78;
+  text-wrap: pretty;
+}
+.alt .fv-title {
+  font-size: 1.61em;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  line-height: 1.32;
+  margin-bottom: 1.04em;
+}
+.fv-fragment {
+  position: relative;
+  scroll-margin: 20px;
+}
+.fv-fragment + .fv-fragment {margin-top: 1.2em}
+.fv-body {display: flow-root}
+.fv-body :is(.inner, .thought, .proof) {padding: 0}
+.fv-body .inner p {font: inherit; max-width: none; padding: 0}
+.fv-body .proof p {font-size: inherit}
+.fv-body p + p {margin-top: .65em}
+.fv-body h2, .fv-question p:first-child {
+  color: var(--ink);
+  font-size: 1.23em;
+  line-height: 1.46;
+  font-weight: 570;
+  letter-spacing: -.02em;
+  margin: 0 0 .5em;
+  text-wrap: balance;
+}
+.fv-question p:first-child {font-size: 1.12em}
+.fv-note {white-space: pre-wrap}
+.fv-fragment:has(h2), .fv-fragment + .fv-question {margin-top: 1.8em}
+.fv-fragment:first-child {margin-top: 0}
+.fv-fragment[tabindex]:focus {outline:none}
+.fv-body .added {padding:0;width:auto;margin:0}
+.fv-body.fv-formula {font-size:min(3.7cqw,1.05em)}
+/* Linked paragraphs share a continuous hairline. Keep it in the margin. */
+.fv-preview .fv-fragment {--connector: #b3bfb7; --joint-offset: clamp(-30px,-4.8cqw,-14px)}
+.fv-preview .fv-from {margin-top: 1.42em}
+.fv-preview :is(.fv-to,.fv-from)::before {
+  content: '';
+  position: absolute;
+  left: var(--joint-offset);
+  top: -.7em;
+  bottom: -.7em;
+  width: 1px;
+  background: var(--connector);
+}
+.fv-preview .fv-to:not(.fv-from)::before {top: .65em}
+.fv-preview .fv-from:not(.fv-to)::before {bottom: .65em}
+.fv-preview .fv-excerpt::before {margin-left: -2px}
+.fv-joint {
+  position:absolute;
+  pointer-events:none;
+  left:calc(var(--joint-offset) - 7.5px);
+  top:calc(-.71em - 11px);
+  height:22px;
+  display:grid;
+  align-items:center;
+  background:white;
+  color:#64786a;
+}
+.fv-excerpt .fv-joint {margin-left:-2px}
+.fv-body .katex {font-size: 1.08em}
+.fv-body .math {
+  font-size: min(3.48cqw, 1.08em);
+  margin: .97em 0;
+  max-width: 100%;
+}
+.fv-body .math:last-child {margin-bottom: 0}
+.fv-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  margin: 0;
+  padding: .16em 0;
+}
+.fv-body .munder > .vlist-t > .vlist-r > .vlist > span:not(:last-child) {color:#436958}
+.fv-body figure, .fv-body .inner figure {
+  margin: 1.27em auto 0;
+  width: min(98%,450px);
+}
+.fv-body figure svg {width:100%;max-height:156px}
+.fv-excerpt {border-left: 2px solid #d7c898; padding-left: 1.16em}
+.fv-body blockquote {
+  font: 400 clamp(16.5px,2.75cqw,20px)/1.5 var(--serif);
+  letter-spacing: .001em;
+  text-wrap: pretty;
+  margin-top: .23em;
+  white-space: pre-wrap;
+}
+.fv-body blockquote > span:not(.katex) {white-space: normal}
+.fv-excerpt:not([data-paragraph="source"]) blockquote > span {background:none}
+.fv-body .fv-citation, .fv-body .fv-reference {
+  font-size: 12.5px;
+  min-height: 26px;
+  padding-inline: 5px;
+  margin-inline: -5px;
+  color: #5f655e;
+  gap: 9px;
+  border-radius: 5px;
+  vertical-align: top;
+}
+.fv-citation .symbol:last-child {margin-left:-4px}
+.fv-body .fv-reference {
+  font-size: .94em;
+  font-weight: 500;
+  gap: 4px;
+  color: #42695f;
+  text-decoration: underline;
+  text-decoration-color: #9eb4ad;
+  text-underline-offset: 4px;
+  vertical-align: baseline;
+}
+.fv-reveal {
+  color: var(--muted);
+  position: absolute;
+  left: clamp(-42px, -5.55cqw, -31px);
+  top: -2px;
+  min-height: 30px;
+  min-width: 28px;
+  opacity: 0;
+  pointer-events: none;
+}
+.fv-reveal .symbol {width: 16px; height: 16px}
+.fv-fragment:is(:hover,:focus-within) .fv-reveal {opacity:1;pointer-events:auto}
+.fv-reveal:focus-visible {outline-offset:-2px}
+.fv-fragment:has(.fv-reveal)::before {content:'';position:absolute;inset:0 100% 0 -16px}
+.fv-fragment:has(.fv-reveal:is(:hover,:focus-visible)) .fv-body {color: #315d56}
+.fv-empty {text-align:center;color:var(--muted);font-size:14px}
+
+/* The small history strip stays reachable while reading a long snapshot. */
+.stage[data-mode="history"] .alt {
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr);
+  overflow: hidden;
+}
+.fv-history {
+  width:100%;
+  padding-block: clamp(16px,3.6cqw,30px) 12px;
+  position: relative;
+}
+.fv-history::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  height: 1px;
+  left: var(--inset);
+  right: var(--inset);
+  background: var(--line);
+}
+.fv-history-tools {
+  display: flex;
+  align-items: center;
+  color: var(--graphite);
+  margin: 0 -6px 12px 0;
+}
+.alt .fv-subtitle {
+  color: var(--ink);
+  font-size: clamp(17px,3cqw,20px);
+  font-weight: 600;
+  letter-spacing: -.02em;
+  margin: 0 auto 0 0;
+  line-height: 1.4;
+}
+.fv-prev svg {transform: rotate(180deg)}
+.fv-counter {
+  font-size: 13px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  text-align: center;
+  min-width: 44px;
+}
+.fv-steps {
+  --rail-ink: #3f7167;
+  display: flex;
+  position: relative;
+  margin: 0 -3px;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+.alt .fv-step {
+  flex: 1 0 25%;
+  padding: 0;
+  min-width: 0;
+  position: relative;
+  scroll-snap-align: start;
+}
+.fv-step:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  height: 1px;
+  width: 100%;
+  top: 10px;
+  left: 10px;
+  background: #ced2cb;
+}
+.fv-step.fv-past::before {background: #72988e}
+.fv-event {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: flex-start;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px 6px 3px;
+  text-align: left;
+  color: #5b605b;
+  font-size: clamp(12px,1.98cqw,13.5px);
+  line-height: 1.48;
+  border-radius: 4px;
+  isolation: isolate;
+}
+.fv-event::before {
+  content: '';
+  flex-shrink: 0;
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6.5px 0 10px 3px;
+  background: white;
+  border: 1.35px solid #8a938f;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 3px white;
+}
+.fv-event[aria-current] {
+  color: #315e54;
+  font-weight: 550;
+}
+.fv-past .fv-event::before {background:#70988f;border-color:#70988f}
+.fv-event[aria-current]::before {
+  background: var(--rail-ink);
+  border-color: var(--rail-ink);
+  box-shadow: 0 0 0 2px white,0 0 0 3.5px var(--rail-ink),0 0 0 6px white;
+}
+.fv-event:focus-visible {outline-offset: -2px}
+.fv-label {text-wrap: balance; overflow-wrap: anywhere; max-width: 95%}
+.fv-preview {
+  overflow: auto;
+  scrollbar-width: thin;
+  min-height: 0;
+  scroll-padding-block: 28px;
+}
+.fv-preview:focus-visible {outline-offset: -2px}
+.fv-preview .fv-page {padding-top: clamp(23px,4.6cqw,38px)}
+@media(hover:hover) {
+  .fv-event:hover {background: none;color:#214940}
+  .fv-event:hover .fv-label {text-decoration:underline;text-underline-offset:4px;text-decoration-color:#91afa6}
+}
+@media(prefers-reduced-motion:no-preference) {
+  .fv-event, .fv-event::before {transition: color 110ms ease,box-shadow 130ms ease,background-color 110ms ease}
+}
+@media(hover:none) {
+  .fv-reveal {width: 30px}
+  .fv-history-tools button,.fv-reveal,.fv-body .fv-citation,.fv-body .fv-reference {min-height: 40px}
+}
+@container(max-width: 438px) {
+  .fv-page, .fv-history {--inset: 26px}
+  .fv-page:has(.fv-reveal) {--inset: 30px}
+  .fv-body .math {font-size:min(3.75cqw,15px)}
+  .fv-history {padding-block: 12px 8px}
+  .fv-history-tools {margin-bottom:5px}
+  .alt .fv-step {flex-basis: 33.333333%}
+  .fv-reveal {left:-29px}
+  .fv-preview .fv-fragment {--joint-offset:-14px}
+}
+@media(max-width:800px) {
+  .stage[data-mode="history"] {overflow: visible}
+  .stage[data-mode="history"] .alt {display: block;overflow: visible}
+  .fv-history {position:sticky;top:var(--bar);z-index:1;background:white}
+  .fv-preview {overflow: visible}
+}
+@media(forced-colors:active) {
+  .fv-event[aria-current] {outline: 1px solid SelectedItem;outline-offset: -1px}
+  .fv-event[aria-current]::before {background:SelectedItem}
+}

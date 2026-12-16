@@ -80,3 +80,37 @@ test('merge：导入闪卡指向已缺失卡组时被丢弃', () => {
   const merged = mergeWorkspaces(current, parsed.workspace)
   assert.equal(Object.keys(merged.workspace.flashcards ?? {}).length, 1)
 })
+
+test('重复合并原库不会增加日程、卡组和闪卡', () => {
+  const original = baseWithSchedule()
+  const { workspace } = mergeWorkspaces(original, parseWorkspaceBundle(exportWorkspaceBundle(original, '0.5.4')).workspace)
+  assert.deepEqual(workspace.schedules, original.schedules)
+  assert.deepEqual(workspace.flashcardDecks, original.flashcardDecks)
+  assert.deepEqual(workspace.flashcards, original.flashcards)
+})
+
+test('同 ID 文档分叉后，日程与历史顺序仍定位导入的卡片', () => {
+  const original = baseWithSchedule()
+  const doc = original.documents[0]
+  Object.values(original.schedules!)[0].link = { documentId: doc.id, segmentId: doc.items[0].segmentId }
+  const incoming = structuredClone(original)
+  incoming.documents[0].description = '补充'
+  const { workspace } = mergeWorkspaces(original, incoming)
+  const imported = workspace.documents[1]
+  assert.ok(imported)
+  assert.deepEqual(Object.values(workspace.schedules!)[1].link, { documentId: imported.id, segmentId: imported.items[0].segmentId })
+  assert.deepEqual(workspace.history.find(h => h.documentId === imported.id)?.order, [imported.items[0].id])
+})
+
+test('闪卡中的图片与链接随资源导出，并保留题面及页码', async () => {
+  const { collectWorkspaceAssetPaths, remapWorkspaceAssetPaths } = await import('../src/core')
+  const ws = baseWithSchedule()
+  const card = Object.values(ws.flashcards!)[0]
+  card.front = '看图 ![](<assets/figure 1.png>)'
+  card.hint = '[提示](assets/paper.pdf#page=5)'
+  assert.deepEqual(collectWorkspaceAssetPaths(ws), ['assets/figure 1.png', 'assets/paper.pdf'])
+  const next = remapWorkspaceAssetPaths(ws, { 'assets/figure 1.png': 'assets/new.png', 'assets/paper.pdf': 'assets/new.pdf' })
+  assert.equal(next.flashcards![card.id].front, '看图 ![](<assets/new.png>)')
+  assert.equal(next.flashcards![card.id].hint, '[提示](assets/new.pdf#page=5)')
+  assert.equal(ws.flashcards![card.id].front, '看图 ![](<assets/figure 1.png>)')
+})

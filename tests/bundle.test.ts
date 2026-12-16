@@ -244,3 +244,14 @@ test('merge 前先重映射当前与导入工作区，可让同 doc.id 的旧资
   assert.equal(merged.workspace.documents.length, 1)
   assert.equal(merged.workspace.segments['s-cur']?.body, '![](assets/sha256-image.png)')
 })
+
+test('导入仅一次替换完整本地路径，保留前缀、链接参数、外部地址与同前缀资源', () => {
+  const ws = workspaceWithAssets()
+  const s = Object.values(ws.segments)[0]
+  s.body = '![](<../assets/a.png>) ![](assets/b.png) ![](assets/a.png.bak) [跳转](assets/book.pdf#page=9) https://host/assets/a.png'
+  const result = remapWorkspaceAssetPaths(ws, {
+    'assets/a.png':'assets/b.png', 'assets/b.png':'assets/c.png', 'assets/book.pdf':'assets/x.pdf',
+  })
+  assert.equal(result.segments[s.id].body, '![](<../assets/b.png>) ![](assets/c.png) ![](assets/a.png.bak) [跳转](assets/x.pdf#page=9) https://host/assets/a.png')
+  assert.ok(collectWorkspaceAssetPaths(ws).includes('assets/book.pdf'))
+})

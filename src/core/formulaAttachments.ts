@@ -110,15 +110,18 @@ export function createFormulaAttachment(
 }
 
 /** 1 行 ↔ 1 行原子转正：把图片行原地替换为单行 `$$ latex $$`（保留行首缩进与列表前缀）。 */
-export function imageLineToLatex(line: string, latex: string): string | undefined {
+export function imageLineToLatex(line: string, latex: string, cropAsset?: string): string | undefined {
   const { prefix, content } = splitLinePrefix(line)
-  if (!/^!\[[^\]]*\]\(/.test(content)) return undefined
+  const match = /^!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^()]+))\s*\)\s*$/.exec(content)
+  if (!match) return undefined
+  const local = (path: string) => path.trim().replace(/^\.\.?\//, '')
+  if (cropAsset && local(match[1] ?? match[2]) !== local(cropAsset)) return undefined
   return prefix + '$$' + latex.trim() + '$$'
 }
 
 /** 1 行 ↔ 1 行原子切回原图：把 `$$ … $$` 行原地替换回 `![](assets/<hash>.png)`。 */
 export function latexLineToImage(line: string, cropAsset: string): string | undefined {
   const { prefix, content } = splitLinePrefix(line)
-  if (!/^\$\$/.test(content)) return undefined
+  if (!/^\$\$(?:(?!\$\$).)+\$\$\s*$/.test(content)) return undefined
   return prefix + '![](' + cropAsset + ')'
 }

@@ -49,6 +49,7 @@ export interface LogseqOutlinerProps {
   rowRefContextLines?: number
   formula?: FormulaRenderProps
   /** 自由推导块（行号已解析到源正文，零起始行号）。 */
+  openDerivation?: boolean
   derivationLines?: { line: number; mode: 'one-sided' | 'two-sided' }[]
   /** 开启 / 关闭某行的自由推导块。 */
   onToggleDerivationBlock?: (lineIndex: number, mode: 'one-sided' | 'two-sided') => void
@@ -112,7 +113,7 @@ function CustomExtensionBlock({ render, text }: { render: (text: string) => HTML
 }
 
 export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerProps>(function LogseqOutliner(
-  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
+  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, openDerivation, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
   ref,
 ) {
   const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -135,7 +136,15 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const derivCheckCache = useRef(new Map<string, DerivationEquivalenceStatus>())
   const derivByRowRef = useRef(new Map<string, { line: number; mode: 'one-sided' | 'two-sided' }>())
   // —— 推导块双态：交互编辑态（含于 activeDerivIds）vs 阅读态（.wp-deriv-shell 边框外壳） ——
-  const [activeDerivIds, setActiveDerivIds] = useState<Set<string>>(() => new Set())
+  const [activeDerivIds, setActiveDerivIds] = useState<Set<string>>(() => {
+    const line = derivationLines[0]?.line
+    if (openDerivation && line !== undefined) {
+      for (const [id, range] of assignBodyLines(rows)) {
+        if (line >= range.start && line <= range.end) return new Set([id])
+      }
+    }
+    return new Set()
+  })
 
   const setDerivActive = useCallback((rowId: string, active: boolean) => {
     setActiveDerivIds((prev) => {

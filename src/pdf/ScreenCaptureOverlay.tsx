@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Check, Image as ImageIcon, Sigma, X } from 'lucide-react'
+import { readOption } from '../services/preferences'
 import { estimateFormulaCardHeight } from '../core'
 import { autoFitScreenFormulaRgba } from '../utils/pdfFormulaAutoFit'
 
@@ -68,6 +69,21 @@ export function ScreenCaptureOverlay({
   const modeRef = useRef(mode)
   modeRef.current = mode
 
+  const overlay = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const previous = document.activeElement
+    const node = overlay.current!
+    node.focus()
+    const siblings = [...node.parentElement!.children].filter(
+      (el): el is HTMLElement => el instanceof HTMLElement && el !== node && !el.inert,
+    )
+    siblings.forEach((el) => { el.inert = true })
+    return () => {
+      siblings.forEach((el) => { el.inert = false })
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true })
+    }
+  }, [])
+
   const effectiveMode = useCallback((): 'formula' | 'chart' => {
     return shiftRef.current ? 'chart' : modeRef.current
   }, [])
@@ -83,7 +99,9 @@ export function ScreenCaptureOverlay({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Shift') shiftRef.current = e.type === 'keydown'
+      if (e.type !== 'keydown' || e.repeat) return
       if (e.key === 'Escape' && !busy) onCancel()
+      if (e.target instanceof HTMLButtonElement) return
       if (e.key === 'Enter' && anchor && current && !busy) void commit(anchor, current)
     }
     window.addEventListener('keydown', onKey)
@@ -184,7 +202,7 @@ export function ScreenCaptureOverlay({
       : undefined
 
   return (
-    <div className="en-capture-overlay" role="dialog" aria-label="屏幕截取">
+    <div className="en-capture-overlay" ref={overlay} tabIndex={-1} aria-modal="true" role="dialog" aria-label="屏幕截取">
       <div
         ref={stageRef}
         className="en-capture-stage"
@@ -218,6 +236,7 @@ export function ScreenCaptureOverlay({
       <div className="en-capture-bar">
         <button
           type="button"
+          aria-pressed={mode === 'formula'}
           className={'en-capture-mode' + (mode === 'formula' ? ' active' : '')}
           onClick={() => setMode('formula')}
         >
@@ -226,6 +245,7 @@ export function ScreenCaptureOverlay({
         </button>
         <button
           type="button"
+          aria-pressed={mode === 'chart'}
           className={'en-capture-mode' + (mode === 'chart' ? ' active' : '')}
           onClick={() => setMode('chart')}
         >
@@ -235,7 +255,7 @@ export function ScreenCaptureOverlay({
         <span className="en-capture-hint">
           {busy ? '正在处理…' : '拖拽框选 · 按住 Shift 临时切图表 · Enter 确认 · Esc 取消'}
         </span>
-        <button type="button" className="en-capture-done" onClick={() => anchor && current && void commit(anchor, current)}>
+        <button type="button" className="en-capture-done" disabled={!anchor || !current || busy} onClick={() => anchor && current && void commit(anchor, current)}>
           <Check size={14} />
           确认
         </button>
@@ -302,7 +322,7 @@ export function ScreenCaptureView() {
   return (
     <ScreenCaptureOverlay
       canvas={canvas}
-      cropInsetEnabled
+      cropInsetEnabled={readOption('cropInsetEnabled', true)}
       onCommit={(result) => void window.desktop?.screenCapture.commit(result)}
       onCancel={() => void window.desktop?.screenCapture.cancel()}
     />

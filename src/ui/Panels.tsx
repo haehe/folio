@@ -1,3 +1,5 @@
+import { Marginalia } from './Manuscript'
+import { Icon } from '../folio/Icon'
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -332,6 +334,12 @@ export function Inspector({
 }
 
 export function Reading({
+  showSource,
+  starred,
+  toggleStar,
+  rename,
+  linkCount,
+  onClearFilters,
   ws,
   doc,
   items,
@@ -343,6 +351,12 @@ export function Reading({
   rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
   formula,
 }: {
+  showSource: (src?: Source) => void
+  starred: boolean
+  toggleStar: () => void
+  rename: () => void
+  linkCount: number
+  onClearFilters?: () => void
   ws: Workspace
   doc: NoteDocument
   items: Placement[]
@@ -365,38 +379,49 @@ export function Reading({
       return n
     })
 
-  const renderPlacement = (p: Placement, parallel = false) => {
+  const renderPlacement = (p: Placement) => {
     const s = ws.segments[p.segmentId]
     if (!s) return null
     const folded = p.reference && !expanded.has(p.id)
     const rowRefs = rowRefsFor(ws, s.id, doc.id)
     return (
-      <div className="reading-block">
-        <div className="reading-title">
-          {p.reference && (
-            <IconButton label={folded ? '展开引用' : '折叠引用'} onClick={() => toggleExpand(p.id)}>
-              {folded ? <ChevronRight /> : <ChevronDown />}
+      <div className="reading-block" data-segment={s.id}>
+        <div className="passage">
+          <div className="reading-title">
+            {p.reference && (
+              <IconButton label={folded ? '展开引用' : '折叠引用'} onClick={() => toggleExpand(p.id)}>
+                {folded ? <ChevronRight /> : <ChevronDown />}
+              </IconButton>
+            )}
+            <h2 className={/^[「『“《]/.test(placementTitle(s, p)) ? 'hang' : undefined}>
+              {placementTitle(s, p)}
+            </h2>
+            <IconButton label={'查看' + s.title} onClick={() => inspect(p)}>
+              <Icon name="glass" />
             </IconButton>
+          </div>
+          {!folded && (
+            <>
+              <MarkdownContent
+                text={s.body}
+                onConcept={onConcept}
+                rowRefs={rowRefs}
+                onOpenRowRef={onOpenRowRef}
+                rowRefContextLines={rowRefContextLines}
+                formula={formula}
+                segmentId={s.id}
+              />
+              {p.context && <blockquote>{p.context}</blockquote>}
+            </>
           )}
-          <h2>{placementTitle(s, p)}</h2>
-          {parallel && <span className="reading-parallel-mark">并列</span>}
-          <IconButton label={'查看' + s.title} onClick={() => inspect(p)}>
-            <ArrowUpRight />
-          </IconButton>
+          {p.reference && (
+            <small className="origin-note">
+              <Link2 />
+              引用自 {ws.documents.find((d) => d.id === s.documentId)?.title}
+            </small>
+          )}
         </div>
-        {!folded && (
-          <>
-            <MarkdownContent text={s.body} onConcept={onConcept} rowRefs={rowRefs} onOpenRowRef={onOpenRowRef} rowRefContextLines={rowRefContextLines} formula={formula} segmentId={s.id} />
-            {p.context && <blockquote>{p.context}</blockquote>}
-            <RelationLinks ws={ws} segmentId={s.id} links={links} onOpen={openSegment} />
-          </>
-        )}
-        {p.reference && (
-          <small className="origin-note">
-            <Link2 />
-            引用自 {ws.documents.find((d) => d.id === s.documentId)?.title}
-          </small>
-        )}
+        {!folded && <Marginalia ws={ws} segmentId={s.id} links={links} onOpen={openSegment} />}
       </div>
     )
   }
@@ -407,13 +432,13 @@ export function Reading({
         <section key={'g-' + index} className="reading-splice">
           {block.placements.map((p) => (
             <div key={p.id} className="reading-splice-item">
-              {renderPlacement(p, block.parallel)}
+              {renderPlacement(p)}
             </div>
           ))}
         </section>
       )
     }
-    return <section key={'b-' + index}>{renderPlacement(block.placements[0], block.parallel)}</section>
+    return <section key={'b-' + index}>{renderPlacement(block.placements[0])}</section>
   }
 
   const renderWithFrames = (blocks: ReadingBlock[]) => {
@@ -437,13 +462,46 @@ export function Reading({
   return (
     <div className="reader-surface">
       <article className="paper">
-        <div className="paper-heading">
-          <BookOpen />
-          <span>{doc.kind === 'concept' ? '概念文档' : '连贯文档'}</span>
-          <span>{items.length} 个碎片</span>
-        </div>
-        <h1>{doc.title}</h1>
-        {doc.description && <p className="paper-desc">{doc.description}</p>}
+        <header className="page-title">
+          <div className="page-titling">
+            <div className="page-name">
+              <h1>{doc.title}</h1>
+              <div className="page-meta-actions">
+                <IconButton
+                  label={starred ? '取消星标' : '添加星标'}
+                  aria-pressed={starred}
+                  onClick={toggleStar}
+                >
+                  <Icon name="star" size={18} />
+                </IconButton>
+                <IconButton label="编辑文档信息" onClick={rename}>
+                  <Icon name="pencil" size={17} />
+                </IconButton>
+              </div>
+            </div>
+            {doc.pdfSource ? (
+              <button
+                className="page-source"
+                onClick={() => showSource(doc.pdfSource)}
+                title="查看 PDF 原文"
+              >
+                <Icon name="pdf" size={16} />
+                <span>{doc.description || doc.pdfSource.label || '查看 PDF 原文'}</span>
+                <Icon name="glass" size={14} />
+              </button>
+            ) : (
+              doc.description && <p className="page-reference">{doc.description}</p>
+            )}
+            {onClearFilters && (
+              <button className="page-clear" onClick={onClearFilters}>
+                清除筛选 <X size={12} />
+              </button>
+            )}
+          </div>
+          <div className="page-stats">
+            {items.length} 个碎片 <span aria-hidden="true">·</span> {linkCount} 条关联
+          </div>
+        </header>
         {renderWithFrames(plan.main)}
         {plan.supplemental.length > 0 && (
           <section className="supplement-section">

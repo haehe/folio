@@ -1,3 +1,5 @@
+import { readOption, remember } from '../services/preferences'
+import { bindCanvasZoom } from '../utils/canvasZoom'
 import {
   BookOpen,
   ChevronDown,
@@ -138,15 +140,18 @@ const edgeGlow: Record<DragSide, { dragged: DragSide; target: DragSide }> = {
   top: { dragged: 'bottom', target: 'top' },
   bottom: { dragged: 'top', target: 'bottom' },
 }
+const clampZoom = (scale: number) => Math.max(0.25, Math.min(2.4, scale))
+type CanvasView = { scale: number; autoFit: boolean; pan: Position; pinchHeight?: number }
+
 export function Canvas(props: Props) {
   const { ws, doc, items, exploded } = props
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 1000, h: 650 })
-  const [scale, setScale] = useState(1),
-    [autoFit, setAutoFit] = useState(true)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [{ scale, autoFit, pan, pinchHeight }, setView] = useState<CanvasView>({
+    scale: 1, autoFit: true, pan: { x: 0, y: 0 },
+  })
   const [tool, setTool] = useState<'pointer' | 'hand' | 'frame'>('pointer')
-  const [magnet, setMagnet] = useState(true),
+  const [magnet, setMagnet] = useState(() => readOption('magnet', true)),
     [drag, setDrag] = useState<Drag>()
   const [portDrag, setPortDrag] = useState<{ from: DragSide; segmentId: string; x: number; y: number }>()
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number }>()
@@ -215,8 +220,7 @@ export function Canvas(props: Props) {
     return () => ro.disconnect()
   }, [items, resizeCards])
   useEffect(() => {
-    setAutoFit(true)
-    setPan({ x: 0, y: 0 })
+    setView({ scale: 1, autoFit: true, pan: { x: 0, y: 0 } })
     setPendingParallel(undefined)
   }, [doc.id, exploded])
   useEffect(() => {
@@ -278,7 +282,10 @@ export function Canvas(props: Props) {
     minY = Math.min(0, ...points.map((p) => p.y - 16))
   const fitW = Math.max(1000, ...points.map((p) => p.x + WIDTH + 28)) - minX
   const fitH = Math.max(505, ...items.map((p) => basePos(p).y + (heights[p.id] || 174) + 18)) - minY
-  const fitted = Math.min(1.3, Math.max(0.3, Math.min((size.w - 24) / fitW, (size.h - 70) / fitH)))
+  // Semantic zoom reflows card titles. Keep the initial centering height until
+  // Fit is requested, while the minimap continues to use the live card bounds.
+  const viewHeight = pinchHeight ?? fitH
+  const fitted = Math.min(1.3, Math.max(0.3, Math.min((size.w - 24) / fitW, (size.h - 70) / viewHeight)))
   const zoom = autoFit ? fitted : scale
   useEffect(() => {
     if (autoFit) {
@@ -291,10 +298,40 @@ export function Canvas(props: Props) {
       return prev
     })
   }, [autoFit, zoom])
-  const offset = {
-    x: (size.w - fitW * zoom) / 2 - minX * zoom + pan.x,
-    y: Math.max(8, (size.h - 72 - fitH * zoom) / 2) - minY * zoom + pan.y,
-  }
+  const offsetAt = useCallback(
+    (z: number, p: Position) => ({
+      x: (size.w - fitW * z) / 2 - minX * z + p.x,
+      y: Math.max(8, (size.h - 72 - viewHeight * z) / 2) - minY * z + p.y,
+    }),
+    [size.w, size.h, fitW, viewHeight, minX, minY],
+  )
+  const offset = offsetAt(zoom, pan)
+  useLayoutEffect(() => {
+    const element = box.current!
+    return bindCanvasZoom(element, (factor, clientX, clientY) => {
+      const bounds = element.getBoundingClientRect()
+      const x = clientX - bounds.left
+      const y = clientY - bounds.top
+      // Commit scale and translation together so a burst of wheel events cannot
+      // lose steps or move the point beneath the user's fingers.
+      setView((view) => {
+        const from = view.autoFit ? fitted : view.scale
+        const next = clampZoom(from * factor)
+        if (next === from) return view
+        const a = offsetAt(from, view.pan)
+        const b = offsetAt(next, view.pan)
+        return {
+          scale: next,
+          autoFit: false,
+          pinchHeight: viewHeight,
+          pan: {
+            x: view.pan.x + x - (x - a.x) * (next / from) - b.x,
+            y: view.pan.y + y - (y - a.y) * (next / from) - b.y,
+          },
+        }
+      })
+    })
+  }, [fitted, offsetAt, viewHeight])
   const world = (x: number, y: number): Position => {
     const r = box.current!.getBoundingClientRect()
     return { x: (x - r.left - offset.x) / zoom, y: (y - r.top - offset.y) / zoom }
@@ -317,13 +354,10 @@ export function Canvas(props: Props) {
     }
   }
   function changeZoom(next: number) {
-    const n = Math.max(0.25, Math.min(2.4, next))
-    setScale(n)
-    setAutoFit(false)
+    setView((view) => ({ ...view, scale: clampZoom(next), autoFit: false }))
   }
   function fit() {
-    setAutoFit(true)
-    setPan({ x: 0, y: 0 })
+    setView({ scale: 1, autoFit: true, pan: { x: 0, y: 0 } })
   }
 
   const hidden = new Set<string>()
@@ -503,7 +537,8 @@ export function Canvas(props: Props) {
   function pointerMove(e: ReactPointerEvent) {
     if (panning.current) {
       const p = panning.current
-      setPan({ x: p.pan.x + e.clientX - p.start.x, y: p.pan.y + e.clientY - p.start.y })
+      const next = { x: p.pan.x + e.clientX - p.start.x, y: p.pan.y + e.clientY - p.start.y }
+      setView((view) => ({ ...view, pan: next }))
       return
     }
     if (porting.current) {
@@ -754,8 +789,9 @@ export function Canvas(props: Props) {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
       onWheel={(e) => {
-        if (e.ctrlKey || e.metaKey) changeZoom(zoom * (e.deltaY > 0 ? 0.92 : 1.08))
-        else setPan((v) => ({ x: v.x - e.deltaX, y: v.y - e.deltaY }))
+        if (e.ctrlKey || e.metaKey || e.defaultPrevented) return
+        const { deltaX, deltaY } = e
+        setView((view) => ({ ...view, pan: { x: view.pan.x - deltaX, y: view.pan.y - deltaY } }))
       }}
       onDoubleClick={(e) => {
         if (!(e.target as HTMLElement).closest('.card,.float-control,button') && !exploded)
@@ -1265,7 +1301,10 @@ export function Canvas(props: Props) {
           label={magnet ? '关闭磁吸' : '启用磁吸'}
           aria-pressed={magnet}
           className={magnet ? 'magnetic' : ''}
-          onClick={() => setMagnet(!magnet)}
+          onClick={() => {
+            remember('magnet', !magnet)
+            setMagnet(!magnet)
+          }}
         >
           <Magnet />
         </IconButton>

@@ -955,7 +955,7 @@ export function promoteFormulaAttachment(ws: Workspace, attachmentId: string): W
   const line = locateFormulaLine(segment, attachment)
   if (line === undefined) return ws
   const lines = segment.body.replace(/\r\n/g, '\n').split('\n')
-  const converted = imageLineToLatex(lines[line], attachment.candidateLatex)
+  const converted = imageLineToLatex(lines[line], attachment.candidateLatex, attachment.cropAsset)
   if (converted === undefined) return ws
   const body = [...lines.slice(0, line), converted, ...lines.slice(line + 1)].join('\n')
   const updatedSegment: Segment = { ...segment, body, updatedAt: now() }

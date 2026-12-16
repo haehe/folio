@@ -91,32 +91,41 @@ function PomodoroTab({ doc }: { doc: DocRef }) {
   const [goal, setGoal] = useState('')
   const [breakMinutes, setBreakMinutes] = useState(5)
   const active = pomodoro.phase !== 'idle'
-  const linked = companionOnline() && companionSupported()
+  const linked = companionOnline() && companionSupported() && (!active || pomodoro.origin === 'kaguya')
+  const [requestError, setRequestError] = useState('')
+  async function send(command: Promise<unknown>) {
+    setRequestError('')
+    try {
+      const response = await command as { payload?: { ok?: boolean; error?: { message?: string } } } | null
+      if (response?.payload?.ok === false) setRequestError(response.payload.error?.message || '辉夜未能执行操作，请重试。')
+    } catch {
+      setRequestError('未能连接辉夜，请稍后重试。')
+    }
+  }
   const sourceBadge =
     pomodoro.origin === 'kaguya' ? '辉夜牵头' : pomodoro.origin === 'local-fallback' ? '断线回退本地' : '本地计时'
   // 联动在线时经由 Kaguya 单一计时权威；否则纯本地计时。
   const startStudy = (replace = false) => {
     if (linked) {
-      void requestPomodoroStart(minutes, truncateChars(goal, 100), { kind: 'document', documentId: doc.id, title: doc.title }, replace ? 'replace' : 'start_or_attach')
-    }
-    startLocalPomodoro(minutes, goal)
+      void send(requestPomodoroStart(minutes, truncateChars(goal, 100), { kind: 'document', documentId: doc.id, title: doc.title }, replace ? 'replace' : 'start_or_attach'))
+    } else startLocalPomodoro(minutes, goal)
   }
   const startBreak = () => {
-    if (linked) void requestPomodoroStartBreak(breakMinutes)
-    startLocalBreak(breakMinutes)
+    if (linked) void send(requestPomodoroStartBreak(breakMinutes))
+    else startLocalBreak(breakMinutes)
   }
   const togglePause = () => {
-    if (linked) void (pomodoro.paused ? requestPomodoroResume() : requestPomodoroPause())
-    if (pomodoro.paused) resumePomodoro()
+    if (linked) void send(pomodoro.paused ? requestPomodoroResume() : requestPomodoroPause())
+    else if (pomodoro.paused) resumePomodoro()
     else pausePomodoro()
   }
   const finish = () => {
-    if (linked) void requestPomodoroEnd()
-    endPomodoro()
+    if (linked) void send(requestPomodoroEnd())
+    else endPomodoro()
   }
   const reflect = (outcome: 'complete' | 'almost') => {
-    if (linked) void requestPomodoroReflect(outcome)
-    reflectPomodoro(outcome)
+    if (linked) void send(requestPomodoroReflect(outcome))
+    else reflectPomodoro(outcome)
   }
   return (
     <div className="companion-tab">
@@ -135,6 +144,7 @@ function PomodoroTab({ doc }: { doc: DocRef }) {
         <span className="pomodoro-time">{formatRemaining(pomodoro.remainingSec)}</span>
         <span className={'pomodoro-badge ' + pomodoro.origin}>{sourceBadge}</span>
       </div>
+      {requestError && <p role="alert">{requestError}</p>}
       {pomodoro.fallbackNotice && <p className="companion-hint">已转为本地计时（与桌宠的连接中断）</p>}
       {pomodoro.goal && <p className="companion-goal">目标：{pomodoro.goal}</p>}
       {pomodoro.origin === 'kaguya' && active && (
@@ -151,7 +161,9 @@ function PomodoroTab({ doc }: { doc: DocRef }) {
         </div>
       ) : active ? (
         <div className="companion-actions">
-          {pomodoro.paused ? (
+          {pomodoro.phase === 'choice' || pomodoro.phase === 'select' ? (
+            <button className="btn primary" onClick={() => startStudy(false)}>开始专注</button>
+          ) : pomodoro.paused ? (
             <button className="btn primary" onClick={togglePause}>
               继续
             </button>

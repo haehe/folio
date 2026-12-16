@@ -73,6 +73,7 @@ export interface WritingDrawerProps {
   placement?: Placement
   segment?: Segment
   isNew?: boolean
+  openDerivation?: boolean
   autoFocusBody?: boolean
   initialDraft?: Partial<SegmentDraft>
   suggestions?: string[]
@@ -131,6 +132,7 @@ export function WritingDrawer({
   placement,
   segment,
   isNew = false,
+  openDerivation = false,
   autoFocusBody = false,
   initialDraft,
   suggestions = [],
@@ -874,6 +876,7 @@ export function WritingDrawer({
               flashLineIndex={flashLineIndex}
               rowRefContextLines={rowRefContextLines}
               formula={formula}
+              openDerivation={openDerivation}
               derivationLines={derivationLines}
               onToggleDerivationBlock={toggleDerivationBlock}
               onEnableDerivationBlock={enableDerivationBlock}

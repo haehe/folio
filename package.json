@@ -11,6 +11,7 @@
     "desktop": "electron .",
     "start": "npm run build && electron .",
     "test": "tsx --test tests/*.test.*",
+    "package:mac": "npm run build && node scripts/package-mac.cjs",
     "package:win": "npm run build && node scripts/package-win.cjs",
     "dist:win": "npm run build && electron-builder --win --x64 --publish never",
     "dist:win:dir": "npm run build && electron-builder --win --dir --x64 --publish never"

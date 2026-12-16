@@ -7,7 +7,7 @@ import { Link2, X } from 'lucide-react'
 import { DEFAULT_ROW_REF_CONTEXT_LINES, extractRowContextWindow, plugins, type FormulaAttachment, type RowRefResolution } from '../core'
 import { subscribeAssetsChanged } from '../services/assets'
 import { assetBlob, readLocalAsset } from './assets'
-import { buildCollapsedDerivationLatex } from './derivation'
+import { buildCollapsedDerivationLatex } from './derivation/rows'
 import { FormulaCornerBadge, FormulaLatexHover } from './FormulaAttachmentPopover'
 import './editor.css'
 

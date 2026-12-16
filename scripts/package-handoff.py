@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "release"
 PROJECT_FILES = (
     ".gitignore", "README.md", "先读我.txt", "package.json", "package-lock.json",
-    "index.html", "tsconfig.json", "vite.config.ts",
+    "index.html", "tsconfig.json", "vite.config.ts", "electron-builder.yml", "LICENSE", "CHANGELOG.md",
 )
 PROJECT_DIRS = ("docs", "electron", "public", "scripts", "src", "tests")
 
@@ -23,6 +23,10 @@ def project_files():
         if not folder.is_dir():
             raise FileNotFoundError(folder)
         for file in sorted(folder.rglob("*")):
+            if name == "docs" and file.parent == folder and file.name not in {
+                "UI开发规范.md", "需求与交付.md", "构建与验收.md", "开发与架构.md",
+            }:
+                continue
             if file.is_file() and not file.is_symlink() and file.name != ".DS_Store":
                 if "__pycache__" not in file.parts and file.suffix != ".pyc":
                     yield file

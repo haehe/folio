@@ -163,14 +163,12 @@ function publish(patch: Partial<CompanionRuntime>) {
   state = { ...state, ...patch }
   subscribers.forEach((fn) => fn())
 }
-export const useCompanion = () =>
-  useSyncExternalStore(
-    (cb) => {
-      subscribers.add(cb)
-      return () => subscribers.delete(cb)
-    },
-    () => state,
-  )
+function subscribe(callback: () => void) {
+  subscribers.add(callback)
+  return () => { subscribers.delete(callback) }
+}
+export const useCompanion = () => useSyncExternalStore(subscribe, () => state)
+export const useCompanionStatus = () => useSyncExternalStore(subscribe, () => state.status)
 /** 当前是否开放学习片段共享（默认 true；未知视为开启）。 */
 export const shareStudySnippetsEnabled = () => state.status?.shareStudySnippets !== false
 /** 辉夜是否处于安静模式（`effectiveMode === 'quiet'`）。 */
@@ -195,42 +193,63 @@ export function companionVaultId(folderPath?: string): string {
 // —— 本地番茄钟引擎（无联动或断线回退时使用） ——
 let localTimer: ReturnType<typeof setInterval> | undefined
 let localDeadline = 0
+let onElapsed: ((message: string) => void) | undefined
 function clearLocalTimer() {
   if (localTimer) clearInterval(localTimer)
   localTimer = undefined
 }
+// A session belongs to the main window, never to the PDF/capture windows.
+// Persist transitions only. The deadline keeps ticking across reloads and sleep.
+const timerKey = 'folio.pomodoro.v1'
+function setTimer(view: PomodoroView) {
+  try {
+    if (view.phase === 'idle' || view.origin === 'kaguya') sessionStorage.removeItem(timerKey)
+    else sessionStorage.setItem(timerKey, JSON.stringify({ view, deadline: localDeadline }))
+  } catch { /* Storage may be disabled. Keep the in-memory clock. */ }
+  publish({ pomodoro: view })
+}
+function tick() {
+  const view = state.pomodoro
+  if (view.paused || (view.phase !== 'study' && view.phase !== 'rest')) return
+  const remainingSec = Math.max(0, Math.ceil((localDeadline - Date.now()) / 1000))
+  if (!remainingSec) {
+    clearLocalTimer()
+    // A mirrored clock must wait for the peer's phase/outcome event.
+    if (view.origin !== 'kaguya') {
+      setTimer({ ...view, phase: view.phase === 'study' ? 'choice' : 'select',
+        remainingSec: 0, awaitingOutcome: view.phase === 'study' })
+      if (!kaguyaQuietMode()) onElapsed?.(view.phase === 'study' ? '本轮专注结束，请在陪伴工具中记录进度。' : '休息结束，可以开始下一轮专注。')
+      return
+    }
+  }
+  if (remainingSec !== view.remainingSec) publish({ pomodoro: { ...view, remainingSec } })
+}
 function startLocalTick() {
   clearLocalTimer()
-  localTimer = setInterval(() => {
-    const view = state.pomodoro
-    if (view.phase === 'idle' || view.paused) return
-    const remaining = Math.max(0, Math.round((localDeadline - Date.now()) / 1000))
-    if (remaining !== view.remainingSec || remaining <= 0) {
-      publish({ pomodoro: { ...view, remainingSec: remaining } })
-    }
-    if (remaining <= 0) {
-      clearLocalTimer()
-      publish({ pomodoro: { ...state.pomodoro, phase: 'choice', remainingSec: 0, awaitingOutcome: true } })
-    }
-  }, 1000)
+  localTimer = setInterval(tick, 1000)
+  tick()
+}
+function restoreTimer() {
+  if (state.pomodoro.phase === 'idle' && state.pomodoro.origin !== 'kaguya') {
+    try {
+      const { view, deadline } = JSON.parse(sessionStorage.getItem(timerKey) || '{}')
+      if (!view || !['local', 'local-fallback'].includes(view.origin) ||
+          !['study', 'rest', 'choice', 'select'].includes(view.phase) ||
+          !Number.isSafeInteger(deadline) || typeof view.paused !== 'boolean' ||
+          typeof view.goal !== 'string' || !Number.isInteger(view.remainingSec) ||
+          view.remainingSec < 0 || view.remainingSec > 10800) return
+      localDeadline = deadline
+      publish({ pomodoro: view })
+    } catch { return }
+  }
+  const { phase, paused } = state.pomodoro
+  if (!paused && (phase === 'study' || phase === 'rest')) startLocalTick()
 }
 function beginLocalStudy(minutes: number, goal: string) {
   const seconds = Math.max(1, Math.min(180, Math.round(minutes))) * 60
   localDeadline = Date.now() + seconds * 1000
-  publish({
-    pomodoro: {
-      phase: 'study',
-      minutes: Math.round(minutes),
-      remainingSec: seconds,
-      paused: false,
-      round: state.pomodoro.round || 1,
-      goal,
-      origin: 'local',
-      awaitingOutcome: false,
-      outcome: null,
-      fallbackNotice: false,
-    },
-  })
+  setTimer({ ...IDLE_POMODORO, phase: 'study', minutes: seconds / 60,
+    remainingSec: seconds, round: state.pomodoro.round + 1, goal })
   startLocalTick()
 }
 
@@ -271,46 +290,33 @@ export function requestPomodoroChoose(choice: 'rest' | 'continue', sessionId?: s
 /** 是否由 Kaguya 牵头计时（已配对在线且当前来源为 kaguya）。 */
 export const pomodoroLedByKaguya = () => state.pomodoro.origin === 'kaguya' && companionOnline()
 
-/** 由渲染进程推送一条业务事件给所有已认证在线连接。 */
 export function pausePomodoro() {
+  tick()
   const view = state.pomodoro
-  if (view.phase === 'idle') return
-  if (view.origin === 'kaguya' || view.origin === 'local-fallback') {
-    const fallback: PomodoroView = { ...view, paused: true }
-    publish({ pomodoro: fallback })
-    return
-  }
+  if (view.phase !== 'study' && view.phase !== 'rest') return
   clearLocalTimer()
-  publish({ pomodoro: { ...view, paused: true } })
+  setTimer({ ...view, paused: true })
 }
 export function resumePomodoro() {
   const view = state.pomodoro
-  if (view.phase === 'idle' || !view.paused) return
+  if (!view.paused || (view.phase !== 'study' && view.phase !== 'rest')) return
   localDeadline = Date.now() + view.remainingSec * 1000
-  publish({
-    pomodoro: {
-      ...view,
-      paused: false,
-      origin: view.origin === 'kaguya' ? 'local-fallback' : view.origin,
-    },
-  })
+  setTimer({ ...view, paused: false, origin: view.origin === 'kaguya' ? 'local-fallback' : view.origin })
   startLocalTick()
 }
 export function startLocalBreak(minutes: number) {
   const seconds = Math.max(1, Math.min(180, Math.round(minutes))) * 60
   localDeadline = Date.now() + seconds * 1000
-  publish({
-    pomodoro: { ...state.pomodoro, phase: 'rest', minutes: Math.round(minutes), remainingSec: seconds, paused: false, origin: 'local', awaitingOutcome: false, fallbackNotice: false },
-  })
+  setTimer({ ...state.pomodoro, phase: 'rest', minutes: seconds / 60, remainingSec: seconds,
+    paused: false, origin: 'local', awaitingOutcome: false, fallbackNotice: false })
   startLocalTick()
 }
 export function endPomodoro() {
   clearLocalTimer()
-  publish({ pomodoro: { ...IDLE_POMODORO, minutes: state.pomodoro.minutes } })
+  setTimer({ ...IDLE_POMODORO, minutes: state.pomodoro.minutes })
 }
 export function reflectPomodoro(outcome: 'complete' | 'almost') {
-  const view = state.pomodoro
-  publish({ pomodoro: { ...view, awaitingOutcome: false, outcome } })
+  setTimer({ ...state.pomodoro, awaitingOutcome: false, outcome })
 }
 
 /** 处理 Kaguya 权威 `pomodoro.state`：镜像剩余时间并标记牵头来源。 */
@@ -330,6 +336,7 @@ export function applyKaguyaPomodoro(payload: Record<string, unknown>) {
     outcome: payload.outcome === 'complete' || payload.outcome === 'almost' ? payload.outcome : null,
     fallbackNotice: false,
   }
+  setTimer(view)
   if (view.phase === 'idle') {
     clearLocalTimer()
   } else if (!view.paused && (view.phase === 'study' || view.phase === 'rest')) {
@@ -339,7 +346,6 @@ export function applyKaguyaPomodoro(payload: Record<string, unknown>) {
   } else {
     clearLocalTimer()
   }
-  publish({ pomodoro: view })
 }
 
 /**
@@ -349,10 +355,10 @@ export function applyKaguyaPomodoro(payload: Record<string, unknown>) {
 export function fallbackPomodoroOnDisconnect() {
   const view = state.pomodoro
   const active = (view.phase === 'study' || view.phase === 'rest') && !view.paused
-  if (!active) return
+  if (!active || view.origin !== 'kaguya') return
   const fallback: PomodoroView = { ...view, origin: 'local-fallback', fallbackNotice: true }
   localDeadline = Date.now() + view.remainingSec * 1000
-  publish({ pomodoro: fallback })
+  setTimer(fallback)
   startLocalTick()
 }
 
@@ -365,6 +371,7 @@ export async function refreshCompanionStatus(): Promise<CompanionStatus | null> 
   }
   try {
     const status = await api.status()
+    if (companionOnline() && !status.clients.some((client) => client.online)) fallbackPomodoroOnDisconnect()
     publish({ status, lastError: '' })
     return status
   } catch (error) {
@@ -563,10 +570,20 @@ export interface CompanionWakeupAction {
 }
 
 /** 在桌面端挂载桥接订阅（App 启动时调用一次）。 */
-export function startCompanion(): () => void {
+export function startCompanion(notify?: (message: string) => void): () => void {
+  onElapsed = notify
+  const stop = () => {
+    onElapsed = undefined
+    clearLocalTimer()
+  }
+  restoreTimer()
   const api = bridge()
-  if (!api) return () => {}
+  if (!api) return stop
   void refreshCompanionStatus()
+  // The bridge announces authentication, but socket closure has no push event.
+  const checkConnection = setInterval(() => {
+    if (companionOnline()) void refreshCompanionStatus()
+  }, 5000)
   const offMessage = api.onMessage((incoming) => {
     const payload = incoming.message?.payload ?? {}
     if (incoming.message?.kind === 'event') {
@@ -598,17 +615,19 @@ export function startCompanion(): () => void {
   })
   void api.markWakeupReady?.().catch(() => {})
   return () => {
+    clearInterval(checkConnection)
     offMessage()
     offPairing()
     offOnline()
     offPermissions()
     offWakeup()
-    clearLocalTimer()
+    stop()
   }
 }
 
 /** 供测试使用：重置本地番茄钟引擎与运行态。 */
 export function __resetCompanion() {
+  onElapsed = undefined
   clearLocalTimer()
   state = { status: null, pairing: null, feed: null, kaguyaState: null, pomodoro: { ...IDLE_POMODORO }, lastError: '' }
 }

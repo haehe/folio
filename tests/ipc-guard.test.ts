@@ -139,3 +139,16 @@ test('createBinder rejects copy-text from capture view', () => {
     /无效的桌面请求来源/,
   )
 })
+
+test('only the current main entry can reload after a workbench change', () => {
+  const { isWorkspaceReload } = require('../electron/ipc-guard.cjs')
+  const main = 'chenxi://app/index.html'
+  const advanced = main + '#view=advanced&panel=float'
+  assert.equal(isWorkspaceReload(main, main), true)
+  assert.equal(isWorkspaceReload(advanced, advanced), true)
+  assert.equal(isWorkspaceReload(main, advanced), false)
+  for (const url of ['https://example.org', main + '?view=pdf', main + '?view=capture', main + '.other', 'chenxi://other/index.html']) {
+    assert.equal(isWorkspaceReload(main, url), false)
+    assert.equal(isWorkspaceReload(url, url), false)
+  }
+})
