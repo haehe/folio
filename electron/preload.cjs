@@ -29,6 +29,15 @@ contextBridge.exposeInMainWorld('desktop', {
     cancelDownload: () => call('ocr-cancel-download'),
     onDownloadProgress: subscribe('folio:ocr-download-progress'),
   },
+  updater: {
+    status: () => call('updater-status'),
+    configure: patch => call('updater-configure', patch),
+    check: () => call('updater-check'),
+    download: () => call('updater-download'),
+    install: () => call('updater-install'),
+    openReleases: url => call('updater-open-releases', url),
+    onState: subscribe('folio:updater-state'),
+  },
   pdfWindow: {
     open: state => call('pdf-window-open', state),
     ready: () => call('pdf-window-ready'),

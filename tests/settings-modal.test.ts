@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { isPdfViewMode, SCREEN_CAPTURE_SHORTCUT, SETTINGS_CATEGORIES } from '../src/ui/SettingsModal'
 
-test('SettingsModal 大类导航包含全部七类（含桌宠联动）', () => {
-  assert.deepEqual(SETTINGS_CATEGORIES, ['appearance', 'canvas', 'pdf', 'derivation', 'ocr', 'companion', 'library'])
+test('SettingsModal 大类导航包含全部八类（含版本与更新、桌宠联动）', () => {
+  assert.deepEqual(SETTINGS_CATEGORIES, ['appearance', 'canvas', 'pdf', 'derivation', 'ocr', 'updates', 'companion', 'library'])
 })
 
 test('屏幕截取快捷键为 Alt+Shift+S', () => {

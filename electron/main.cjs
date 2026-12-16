@@ -6,6 +6,7 @@ const { Vault, replaceFile } = require('./vault.cjs');
 const { writeExport } = require('./export.cjs');
 const { captureDisplay } = require('./screen-capture.cjs');
 const { createBinder } = require('./ipc-guard.cjs');
+const { createElectronUpdaterController, GITHUB_RELEASES_URL } = require('./updater.cjs');
 const ocr = require('./ocr-service.cjs');
 const { CompanionBridge, parseWakeupArgs, vaultIdForPath } = require('./companion-bridge.cjs');
 
@@ -24,6 +25,9 @@ let closeRequested = false;
 let pageReady = false;
 let rendererWakeupReady = false;
 let companion;
+let updater;
+let installUpdateOnClose = false;
+let closeWaiter = null;
 const pendingWakeups = [];
 
 const bindAllowed = createBinder(ipcMain, () => ({ app: window, pdf: pdfWindow, capture: captureWindow }));
@@ -122,6 +126,48 @@ async function openPdfWindow(state) {
 function sendToMain(channel, payload) {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
 }
+function resolveCloseWaiter(ok) {
+  if (!closeWaiter) return;
+  const waiter = closeWaiter;
+  closeWaiter = null;
+  waiter(ok);
+}
+async function flushRendererBeforeClose() {
+  if (!window || window.isDestroyed() || !pageReady || window.webContents.isCrashed()) return false;
+  if (!closeRequested) {
+    closeRequested = true;
+    window.webContents.send('folio:before-close');
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      closeWaiter = null;
+      resolve(false);
+    }, 6000);
+    closeWaiter = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+  });
+}
+async function shutdownForInstall() {
+  if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close();
+  if (captureWindow && !captureWindow.isDestroyed()) captureWindow.close();
+  vault?.stopWatching();
+  ocr.shutdown();
+  await companion?.shutdown();
+}
+async function installDownloadedUpdate() {
+  installUpdateOnClose = true;
+  const flushed = await flushRendererBeforeClose();
+  if (flushed === true) readyToClose = true;
+  await shutdownForInstall();
+  return Boolean(updater?.quitAndInstall());
+}
 function makeCaptureWindow(bounds) {
   if (captureWindow && !captureWindow.isDestroyed()) return captureWindow;
   captureWindow = new BrowserWindow({
@@ -177,9 +223,16 @@ function registerActions() {
   bindAllowed('finish-close', ['app'], async (ok, message) => {
     if (!closeRequested) return;
     closeRequested = false;
-    if (!ok) { dialog.showErrorBox('笔记尚未保存', String(message)); return; }
+    if (!ok) {
+      installUpdateOnClose = false;
+      resolveCloseWaiter(false);
+      dialog.showErrorBox('笔记尚未保存', String(message));
+      return;
+    }
     await vault.tail;
     readyToClose = true;
+    resolveCloseWaiter(true);
+    if (installUpdateOnClose) return;
     window.close();
   });
   bindAllowed('ocr-status', ['app'], () => ocr.status(app.getPath('userData')));
@@ -190,6 +243,17 @@ function registerActions() {
     if (window && !window.isDestroyed()) window.webContents.send('folio:ocr-download-progress', progress);
   }));
   bindAllowed('ocr-cancel-download', ['app'], () => ocr.cancelDownload());
+  bindAllowed('updater-status', ['app'], () => updater.getState());
+  bindAllowed('updater-configure', ['app'], (patch) => updater.configure(patch ?? {}));
+  bindAllowed('updater-check', ['app'], () => updater.checkForUpdates());
+  bindAllowed('updater-download', ['app'], () => updater.downloadUpdate());
+  bindAllowed('updater-install', ['app'], () => installDownloadedUpdate());
+  bindAllowed('updater-open-releases', ['app'], async (url) => {
+    const target = typeof url === 'string' && url.startsWith(GITHUB_RELEASES_URL) ? url : updater.getState().releaseUrl;
+    if (!target.startsWith(GITHUB_RELEASES_URL)) throw new Error('无效的版本下载地址');
+    await shell.openExternal(target);
+    return true;
+  });
 
   // —— 桌宠联动（学习伴侣网关）——
   bindAllowed('companion-status', ['app'], () => companion.status());
@@ -317,6 +381,10 @@ async function start() {
   await registerContent();
   vault = await Vault.open(await savedVault(), demoAssets);
   observe(vault);
+  updater = await createElectronUpdaterController({
+    app,
+    onState: (state) => sendToMain('folio:updater-state', state),
+  });
   registerActions();
   companion = new CompanionBridge({
     userDataDir: app.getPath('userData'),
@@ -340,12 +408,19 @@ async function start() {
   window.webContents.on('did-finish-load', () => {
     pageReady = true;
     flushQueuedWakeups();
+    sendToMain('folio:updater-state', updater.getState());
+    if (updater.getState().checkOnStartup) setTimeout(() => { void updater.checkForUpdates(); }, 8000);
   });
   window.once('ready-to-show', () => window.show());
   window.on('close', event => {
     if (readyToClose || !pageReady || window.webContents.isCrashed()) {
       if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close();
       if (captureWindow && !captureWindow.isDestroyed()) captureWindow.close();
+      if (installUpdateOnClose) {
+        event.preventDefault();
+        installUpdateOnClose = false;
+        void shutdownForInstall().finally(() => { updater?.quitAndInstall(); });
+      }
       return;
     }
     event.preventDefault();
@@ -364,6 +439,6 @@ else {
     void handleWakeup(argv).catch(() => {});
   });
   app.whenReady().then(start).catch(error => { dialog.showErrorBox('打开拾序失败', error.message); app.quit(); });
-  app.on('window-all-closed', () => { vault?.stopWatching(); ocr.shutdown(); void companion?.shutdown(); app.quit(); });
+  app.on('window-all-closed', () => { if (!installUpdateOnClose) { vault?.stopWatching(); ocr.shutdown(); void companion?.shutdown(); app.quit(); } });
   app.on('before-quit', () => { ocr.shutdown(); void companion?.flushOffline(); });
 }

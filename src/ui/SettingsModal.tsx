@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   BookOpen,
   ChevronRight,
+  Download,
   Keyboard,
   LayoutDashboard,
   Library,
@@ -17,6 +18,7 @@ import { clampRowRefContextLines, DEFAULT_ROW_REF_CONTEXT_LINES, MAX_ROW_REF_CON
 import { plugins } from '../core'
 import type { FormulaOcrDownloadProgress, FormulaOcrStatus } from '../services/formulaOcr'
 import type { PdfViewMode } from '../pdf/PdfReader'
+import type { UpdaterState } from '../services/updater'
 import { IconButton } from './common'
 
 interface SettingsModalProps {
@@ -47,13 +49,20 @@ interface SettingsModalProps {
   onOpenShortcuts: () => void
   onOpenDerivation: () => void
   onOpenChangelog: () => void
+  updater: UpdaterState
+  onUpdaterConfigure: (patch: { mode?: 'unset' | 'auto' | 'manual'; checkOnStartup?: boolean; allowPrerelease?: boolean; mirrorBaseUrl?: string }) => void
+  onUpdaterCheck: () => void
+  onUpdaterDownload: () => void
+  onUpdaterInstall: () => void
+  onUpdaterOpenReleases: (url?: string) => void
   onPlugins: (id: string) => void
   companionPanel: ReactNode
   close: () => void
   version: string
+  initialCategory?: CategoryId
 }
 
-type CategoryId = 'appearance' | 'canvas' | 'pdf' | 'derivation' | 'ocr' | 'companion' | 'library'
+export type CategoryId = 'appearance' | 'canvas' | 'pdf' | 'derivation' | 'ocr' | 'updates' | 'companion' | 'library'
 
 const CATEGORIES: Array<{ id: CategoryId; label: string; icon: typeof Palette }> = [
   { id: 'appearance', label: '外观与通用', icon: Palette },
@@ -61,9 +70,31 @@ const CATEGORIES: Array<{ id: CategoryId; label: string; icon: typeof Palette }>
   { id: 'pdf', label: 'PDF 阅读与截取', icon: BookOpen },
   { id: 'derivation', label: '公式与推导', icon: Settings },
   { id: 'ocr', label: '离线公式识别', icon: Sigma },
+  { id: 'updates', label: '版本与更新', icon: Download },
   { id: 'companion', label: '桌宠联动', icon: Sparkles },
   { id: 'library', label: '笔记库与快捷键', icon: Library },
 ]
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let size = value
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${size >= 100 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`
+}
+
+function isHttpsUrl(value: string): boolean {
+  if (!value.trim()) return true
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 function SliderBlock({
   label,
@@ -115,8 +146,24 @@ function SliderBlock({
 }
 
 export function SettingsModal(props: SettingsModalProps) {
-  const [active, setActive] = useState<CategoryId>('appearance')
+  const [active, setActive] = useState<CategoryId>(props.initialCategory ?? 'appearance')
+  const [mirrorInput, setMirrorInput] = useState(props.updater.mirrorBaseUrl)
+  useEffect(() => {
+    if (props.initialCategory) setActive(props.initialCategory)
+  }, [props.initialCategory])
+  useEffect(() => {
+    setMirrorInput(props.updater.mirrorBaseUrl)
+  }, [props.updater.mirrorBaseUrl])
   const current = CATEGORIES.find((c) => c.id === active) ?? CATEGORIES[0]
+  const mirrorValid = isHttpsUrl(mirrorInput)
+  const showUpdatePrompt = props.updater.isDesktop && props.updater.mode === 'unset'
+  const progress = props.updater.downloadProgress
+  const releaseLabel =
+    props.updater.runtime === 'installed'
+      ? '安装版'
+      : props.updater.runtime === 'portable'
+        ? '便携版'
+        : '网页预览版'
 
   const appearance = (
     <>
@@ -287,6 +334,125 @@ export function SettingsModal(props: SettingsModalProps) {
     </>
   )
 
+  const updatesPanel = (
+    <>
+      <div className="update-summary-card">
+        <div>
+          <div className="font-size-head">
+            <span className="font-size-label">当前版本</span>
+            <span className="font-size-value">v{props.version}</span>
+          </div>
+          <p className="muted">桌面端支持安装包自动更新，便携版与 Web 预览版保留 GitHub 下载入口。</p>
+        </div>
+        <span className="update-runtime-badge">{releaseLabel}</span>
+      </div>
+      <button className="list-row" onClick={props.onOpenChangelog}>
+        <BookOpen />
+        查看版本日志
+        <ChevronRight />
+      </button>
+      {props.updater.isDesktop ? (
+        <>
+          <div className="update-mode-grid">
+            <button
+              className={'update-mode-card' + (props.updater.mode === 'auto' ? ' on' : '')}
+              onClick={() => props.onUpdaterConfigure({ mode: 'auto' })}
+            >
+              <b>自动更新</b>
+              <span>后台下载，完成后提示重启安装</span>
+            </button>
+            <button
+              className={'update-mode-card' + (props.updater.mode === 'manual' ? ' on' : '')}
+              onClick={() => props.onUpdaterConfigure({ mode: 'manual' })}
+            >
+              <b>手动更新</b>
+              <span>发现新版本仅提醒，点击后再下载</span>
+            </button>
+          </div>
+          {showUpdatePrompt && <p className="update-inline-note">尚未选择更新策略。首次发现新版本时只提醒，不会自动下载。</p>}
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={props.updater.checkOnStartup}
+              onChange={(e) => props.onUpdaterConfigure({ checkOnStartup: e.target.checked })}
+            />
+            启动时自动检查更新
+          </label>
+          <label className="check-label">
+            <input
+              type="checkbox"
+              checked={props.updater.allowPrerelease}
+              onChange={(e) => props.onUpdaterConfigure({ allowPrerelease: e.target.checked })}
+            />
+            接收内测版本（Prerelease）
+          </label>
+          <div className="update-card">
+            <label>
+              加速镜像前缀（HTTPS）
+              <input
+                value={mirrorInput}
+                onChange={(e) => setMirrorInput(e.target.value)}
+                onBlur={() => {
+                  if (isHttpsUrl(mirrorInput)) props.onUpdaterConfigure({ mirrorBaseUrl: mirrorInput.trim() })
+                }}
+                placeholder="留空则使用 GitHub 官方"
+              />
+            </label>
+            <div className="ocr-download-line">
+              <button className="btn" onClick={() => { setMirrorInput(''); props.onUpdaterConfigure({ mirrorBaseUrl: '' }) }}>
+                重置为官方
+              </button>
+              <span className={'muted' + (mirrorValid ? '' : ' update-error')}>{mirrorValid ? '示例：https://mirror.example.com/https://github.com' : '仅支持 HTTPS 前缀'}</span>
+            </div>
+          </div>
+          <div className="update-card">
+            <div className="font-size-head">
+              <span className="font-size-label">更新状态</span>
+              <span className="font-size-value">{props.updater.status}</span>
+            </div>
+            <div className="ocr-download-line">
+              <button className="btn" onClick={props.onUpdaterCheck}>检查更新</button>
+              {props.updater.canAutoInstall && (
+                <button className="btn" disabled={props.updater.mode === 'unset' || props.updater.status !== 'available'} onClick={props.onUpdaterDownload}>
+                  立即下载
+                </button>
+              )}
+              {props.updater.canAutoInstall && (
+                <button className="btn primary" disabled={props.updater.status !== 'downloaded'} onClick={props.onUpdaterInstall}>
+                  立即重启并安装
+                </button>
+              )}
+              <button className="btn" onClick={() => props.onUpdaterOpenReleases(props.updater.releaseUrl)}>
+                前往 GitHub 下载
+              </button>
+            </div>
+            {progress && (
+              <div className="ocr-download">
+                <div className="ocr-progress">
+                  <div className="ocr-progress-bar" style={{ width: progress.percent + '%' }} />
+                </div>
+                <p className="muted">
+                  {Math.round(progress.percent)}% · {formatBytes(progress.transferred)} / {formatBytes(progress.total)} · {formatBytes(progress.bytesPerSecond)}/s
+                </p>
+              </div>
+            )}
+            {props.updater.availableVersion && <p className="muted">最新版本：v{props.updater.availableVersion}</p>}
+            {props.updater.lastCheckedAt && <p className="muted">上次检查：{new Date(props.updater.lastCheckedAt).toLocaleString()}</p>}
+            {props.updater.error && <p className="muted update-error">{props.updater.error}</p>}
+            {props.updater.releaseNotes && <pre className="update-release-notes">{props.updater.releaseNotes}</pre>}
+          </div>
+        </>
+      ) : (
+        <div className="update-card">
+          <p className="muted">当前为网页预览版。桌面安装包支持后台下载、进度提示与重启安装。</p>
+          <button className="btn" onClick={() => props.onUpdaterOpenReleases(props.updater.releaseUrl)}>
+            前往 GitHub Releases 下载桌面安装包
+          </button>
+        </div>
+      )}
+    </>
+  )
+
   const libraryPanel = (
     <>
       <button className="list-row" onClick={props.onOpenLibrary}>
@@ -320,6 +486,7 @@ export function SettingsModal(props: SettingsModalProps) {
     pdf: pdfPanel,
     derivation: derivationPanel,
     ocr: ocrPanel,
+    updates: updatesPanel,
     companion: props.companionPanel,
     library: libraryPanel,
   }

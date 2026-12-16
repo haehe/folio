@@ -126,7 +126,7 @@ import { Canvas } from './ui/Canvas'
 import { Concepts, ConceptSources, PluginPanel, Reading, SearchPanel, Timeline } from './ui/Panels'
 import { Companion, CompanionSettingsPanel, PairingBanner } from './ui/Companion'
 import { Dialog, IconButton, types } from './ui/common'
-import { SettingsModal } from './ui/SettingsModal'
+import { SettingsModal, type CategoryId } from './ui/SettingsModal'
 import { APP_VERSION, CHANGELOG, unseenChangelog, type ChangelogEntry } from './core/changelog'
 import { clampFontSize, DEFAULT_FONT_SIZE, fontScaleOf, MAX_FONT_SIZE, MIN_FONT_SIZE } from './core/fontSize'
 import { writeClipboardText } from './utils/clipboard'
@@ -163,6 +163,16 @@ import {
   MAX_CANVAS_SPACING,
   MIN_CANVAS_SPACING,
 } from './core/canvasSpacing'
+import {
+  checkForUpdates,
+  configureUpdater,
+  downloadUpdate,
+  installUpdate,
+  onUpdaterState,
+  openReleasePage,
+  updaterStatus,
+  type UpdaterState,
+} from './services/updater'
 
 type Mode = 'canvas' | 'read' | 'history'
 type NavEntry = { segmentId: string; placementId?: string }
@@ -462,6 +472,7 @@ function Workbench({
     | 'whats-new'
   >()
   const [notice, setNotice] = useState('')
+  const [settingsCategory, setSettingsCategory] = useState<CategoryId | undefined>()
   const [theme, setTheme] = useState(() => stored('theme', 'light')),
     [fav, setFav] = useState<string[]>(() => stored('stars.' + path, [])),
     [fontSize, setFontSize] = useState(() => clampFontSize(stored('fontSize', DEFAULT_FONT_SIZE)))
@@ -480,6 +491,23 @@ function Workbench({
   autoPromoteFormulaRef.current = autoPromoteFormula
   const [ocrStatus, setOcrStatus] = useState<FormulaOcrStatus | undefined>()
   const [ocrDownload, setOcrDownload] = useState<FormulaOcrDownloadProgress | null>(null)
+  const [updaterState, setUpdaterState] = useState<UpdaterState>({
+    status: 'idle',
+    currentVersion: APP_VERSION,
+    availableVersion: '',
+    releaseNotes: '',
+    releaseUrl: 'https://github.com/haehe/folio/releases',
+    downloadProgress: null,
+    mode: 'unset',
+    checkOnStartup: true,
+    allowPrerelease: true,
+    mirrorBaseUrl: '',
+    canAutoInstall: false,
+    lastCheckedAt: null,
+    error: '',
+    isDesktop: Boolean(window.desktop?.updater),
+    runtime: window.desktop?.updater ? 'portable' : 'web',
+  })
   const [layoutRequest, setLayoutRequest] = useState(0)
   const workspaceRef = useRef(ws)
   workspaceRef.current = ws
@@ -555,6 +583,19 @@ function Workbench({
     }
   }, [modal])
   useEffect(() => onFormulaDownloadProgress((p) => setOcrDownload(p)), [])
+  useEffect(() => {
+    let disposed = false
+    void updaterStatus().then((state) => {
+      if (!disposed) setUpdaterState(state)
+    })
+    const off = onUpdaterState((state) => {
+      if (!disposed) setUpdaterState(state)
+    })
+    return () => {
+      disposed = true
+      off()
+    }
+  }, [])
   useEffect(() => startCompanion(), [])
   const companion = useCompanion()
   const companionVaultRef = useRef('')
@@ -1479,7 +1520,40 @@ function Workbench({
     setKind('')
     setTitlesOnly(false)
   }
-  const openSettings = () => setModal('settings')
+  const openSettings = (initialCategory?: CategoryId) => {
+    setSettingsCategory(initialCategory)
+    setModal('settings')
+  }
+  const updateBadgeText =
+    updaterState.status === 'downloaded'
+      ? '更新就绪 · 重启安装'
+      : updaterState.status === 'available' && updaterState.availableVersion
+        ? `新版本 v${updaterState.availableVersion}`
+        : ''
+  const handleUpdaterConfigure = async (patch: {
+    mode?: 'unset' | 'auto' | 'manual'
+    checkOnStartup?: boolean
+    allowPrerelease?: boolean
+    mirrorBaseUrl?: string
+  }) => {
+    setUpdaterState(await configureUpdater(patch))
+  }
+  const handleUpdaterCheck = async () => {
+    setUpdaterState(await checkForUpdates())
+  }
+  const handleUpdaterDownload = async () => {
+    const next = await downloadUpdate()
+    setUpdaterState(next)
+    if (next.mode === 'unset') notify('请先选择自动更新或手动更新策略')
+  }
+  const handleUpdaterInstall = async () => {
+    const ok = await installUpdate()
+    if (!ok) notify('暂未能启动更新安装')
+  }
+  const handleUpdaterOpenReleases = async (url?: string) => {
+    const ok = await openReleasePage(url)
+    if (!ok) notify('未能打开 GitHub Releases 页面')
+  }
   const toggleStar = () => {
     const n = fav.includes(doc.id) ? fav.filter((i) => i !== doc.id) : [...fav, doc.id]
     setFav(n)
@@ -1641,8 +1715,14 @@ function Workbench({
             </span>
             <ChevronDown />
           </button>
+          {updateBadgeText && (
+            <button className="sidebar-update-badge" onClick={() => openSettings('updates')}>
+              <span>{updateBadgeText}</span>
+              <small>{updaterState.canAutoInstall ? '偏好设置 → 版本与更新' : '查看桌面版下载入口'}</small>
+            </button>
+          )}
           <div className="side-bottom-row">
-            <button onClick={openSettings}>
+            <button onClick={() => openSettings()}>
               <Settings2 />
               偏好设置
             </button>
@@ -2231,6 +2311,12 @@ function Workbench({
           onOpenShortcuts={() => setModal('shortcuts')}
           onOpenDerivation={() => setModal('derivation')}
           onOpenChangelog={() => setModal('changelog')}
+          updater={updaterState}
+          onUpdaterConfigure={(patch) => void handleUpdaterConfigure(patch)}
+          onUpdaterCheck={() => void handleUpdaterCheck()}
+          onUpdaterDownload={() => void handleUpdaterDownload()}
+          onUpdaterInstall={() => void handleUpdaterInstall()}
+          onUpdaterOpenReleases={(url) => void handleUpdaterOpenReleases(url)}
           onPlugins={(id) => {
             setModal(undefined)
             setHub(false)
@@ -2245,8 +2331,12 @@ function Workbench({
               }}
             />
           }
-          close={() => setModal(undefined)}
+          close={() => {
+            setModal(undefined)
+            setSettingsCategory(undefined)
+          }}
           version={APP_VERSION}
+          initialCategory={settingsCategory}
         />
       )}
       {modal === 'whats-new' && (

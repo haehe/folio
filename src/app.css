@@ -1588,6 +1588,9 @@ p {
     font-size: 11px;
     gap: 4px;
   }
+  .update-mode-grid {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 650px) {
   .app-shell {

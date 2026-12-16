@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.5.0'
+export const APP_VERSION = '0.5.1'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,16 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.1',
+    title: 'Windows 安装包、桌面自动更新与自动发版流水线',
+    items: [
+      '新增 Windows 标准安装包（NSIS），支持桌面快捷方式、自定义路径与一键无损升级。',
+      '新增桌面端自动更新与差分增量下载，支持在「偏好设置 → 版本与更新」自选自动/手动更新策略、查看更新日志、实时下载进度与重启安装。',
+      '保留免安装便携版并支持新版本检测提醒；Web 预览版平滑降级为安装包下载入口。',
+      '新增 GitHub Actions Windows 自动发版流水线，推送版本 tag 后自动构建并发布安装产物。',
+    ],
+  },
   {
     version: '0.5.0',
     title: '学习伴侣（番茄钟/日程/闪卡）与桌宠联动',

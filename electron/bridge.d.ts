@@ -74,6 +74,38 @@ export interface ScreenCaptureBridge {
   onImage(callback: (png: Uint8Array) => void): () => void
   onClip(callback: (clip: { assetPath: string; mode: 'formula' | 'chart'; estimatedHeight?: number }) => void): () => void
 }
+export interface UpdaterConfig {
+  mode: 'unset' | 'auto' | 'manual'
+  checkOnStartup: boolean
+  allowPrerelease: boolean
+  mirrorBaseUrl: string
+}
+export interface UpdaterDownloadProgress {
+  percent: number
+  bytesPerSecond: number
+  transferred: number
+  total: number
+}
+export interface UpdaterState extends UpdaterConfig {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
+  currentVersion: string
+  availableVersion: string
+  releaseNotes: string
+  releaseUrl: string
+  downloadProgress: UpdaterDownloadProgress | null
+  canAutoInstall: boolean
+  lastCheckedAt: string | null
+  error: string
+}
+export interface UpdaterBridge {
+  status(): Promise<UpdaterState>
+  configure(patch: Partial<UpdaterConfig>): Promise<UpdaterState>
+  check(): Promise<UpdaterState>
+  download(): Promise<UpdaterState>
+  install(): Promise<boolean>
+  openReleases(url?: string): Promise<boolean>
+  onState(callback: (state: UpdaterState) => void): () => void
+}
 export interface CompanionClientInfo {
   clientId: string
   displayName: string
@@ -159,6 +191,7 @@ export interface DesktopBridge {
   onVaultChange(callback: () => void): () => void
   onBeforeClose(callback: () => Promise<void>): () => void
   ocr: DesktopOcrBridge
+  updater: UpdaterBridge
   pdfWindow: PdfWindowBridge
   screenCapture: ScreenCaptureBridge
   companion: CompanionBridge
