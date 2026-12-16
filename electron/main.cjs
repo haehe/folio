@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, protocol, net, shell, session } = require('electron');
+const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -6,7 +7,12 @@ const { Vault, replaceFile } = require('./vault.cjs');
 const { writeExport } = require('./export.cjs');
 const { captureDisplay } = require('./screen-capture.cjs');
 const { createBinder } = require('./ipc-guard.cjs');
-const { createElectronUpdaterController, GITHUB_RELEASES_URL } = require('./updater.cjs');
+const {
+  createElectronUpdaterController,
+  GITHUB_RELEASES_URL,
+  resolveDesktopChannel,
+  channelMetadata,
+} = require('./updater.cjs');
 const ocr = require('./ocr-service.cjs');
 const { CompanionBridge, parseWakeupArgs, vaultIdForPath } = require('./companion-bridge.cjs');
 
@@ -30,9 +36,20 @@ let installUpdateOnClose = false;
 let closeWaiter = null;
 const pendingWakeups = [];
 
+function readDesktopPackageJson() {
+  try {
+    return JSON.parse(fsSync.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+const channelMeta = channelMetadata(resolveDesktopChannel({ packageJson: readDesktopPackageJson(), env: process.env }));
+
 const bindAllowed = createBinder(ipcMain, () => ({ app: window, pdf: pdfWindow, capture: captureWindow }));
 const profile = () => path.join(app.getPath('userData'), 'workspace.json');
-app.setName('拾序');
+app.setName(channelMeta.appName);
+if (channelMeta.channel === 'local-test') app.setPath('userData', path.join(app.getPath('appData'), channelMeta.appName));
 protocol.registerSchemesAsPrivileged([{ scheme: 'chenxi', privileges: {
   standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, codeCache: true,
 } }]);
@@ -98,7 +115,7 @@ function makePdfWindow() {
   pdfWindow = new BrowserWindow({
     width: 760, height: 940, minWidth: 420, minHeight: 480,
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    backgroundColor: '#f5f6f7', show: false, title: '拾序 · PDF 阅读器',
+    backgroundColor: '#f5f6f7', show: false, title: channelMeta.pdfWindowTitle,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true,
       nodeIntegration: false, webSecurity: true, spellcheck: false },
   });
@@ -377,12 +394,13 @@ async function registerContent() {
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 }
 async function start() {
-  if (process.platform === 'win32') app.setAppUserModelId('cn.folio.notes');
+  if (process.platform === 'win32') app.setAppUserModelId(channelMeta.appUserModelId);
   await registerContent();
   vault = await Vault.open(await savedVault(), demoAssets);
   observe(vault);
   updater = await createElectronUpdaterController({
     app,
+    channel: channelMeta.channel,
     onState: (state) => sendToMain('folio:updater-state', state),
   });
   registerActions();
@@ -399,7 +417,7 @@ async function start() {
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({ width: 1480, height: 950, minWidth: 960, minHeight: 640,
     icon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
-    backgroundColor: '#f5f6f7', show: false, title: '拾序 · Folio',
+    backgroundColor: '#f5f6f7', show: false, title: channelMeta.windowTitle,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true,
       nodeIntegration: false, webSecurity: true, spellcheck: false },
   });

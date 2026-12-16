@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.5.1'
+export const APP_VERSION = '0.5.2'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.2',
+    title: '本地测试版与安装更新版双环境隔离',
+    items: [
+      '本地测试版与正式安装版双环境隔离：测试版使用独立配置目录与进程锁，支持与安装版同时双开对比、互不串配置。',
+      '本地测试版窗口标题、左侧栏底部与「版本与更新」设置页新增 [本地测试] 通道标识，并禁止静默覆写本地测试目录。',
+    ],
+  },
   {
     version: '0.5.1',
     title: 'Windows 安装包、桌面自动更新与自动发版流水线',

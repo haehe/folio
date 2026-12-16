@@ -159,7 +159,9 @@ export function SettingsModal(props: SettingsModalProps) {
   const showUpdatePrompt = props.updater.isDesktop && props.updater.mode === 'unset'
   const progress = props.updater.downloadProgress
   const releaseLabel =
-    props.updater.runtime === 'installed'
+    props.updater.runtime === 'local-test'
+      ? '本地测试版'
+      : props.updater.runtime === 'installed'
       ? '安装版'
       : props.updater.runtime === 'portable'
         ? '便携版'
@@ -342,10 +344,17 @@ export function SettingsModal(props: SettingsModalProps) {
             <span className="font-size-label">当前版本</span>
             <span className="font-size-value">v{props.version}</span>
           </div>
-          <p className="muted">桌面端支持安装包自动更新，便携版与 Web 预览版保留 GitHub 下载入口。</p>
+          <p className="muted">
+            {props.updater.runtime === 'local-test'
+              ? '本地测试版只检查 GitHub Releases 新版本提示，不会自动下载或静默覆写本地测试目录。'
+              : '桌面端支持安装包自动更新，便携版与 Web 预览版保留 GitHub 下载入口。'}
+          </p>
         </div>
         <span className="update-runtime-badge">{releaseLabel}</span>
       </div>
+      {props.updater.runtime === 'local-test' && (
+        <p className="update-inline-note">本地测试版使用独立的「拾序-本地测试」配置/进程锁目录，可与安装版同时运行，互不覆盖设置，也不会自动安装更新。</p>
+      )}
       <button className="list-row" onClick={props.onOpenChangelog}>
         <BookOpen />
         查看版本日志
@@ -353,23 +362,27 @@ export function SettingsModal(props: SettingsModalProps) {
       </button>
       {props.updater.isDesktop ? (
         <>
-          <div className="update-mode-grid">
-            <button
-              className={'update-mode-card' + (props.updater.mode === 'auto' ? ' on' : '')}
-              onClick={() => props.onUpdaterConfigure({ mode: 'auto' })}
-            >
-              <b>自动更新</b>
-              <span>后台下载，完成后提示重启安装</span>
-            </button>
-            <button
-              className={'update-mode-card' + (props.updater.mode === 'manual' ? ' on' : '')}
-              onClick={() => props.onUpdaterConfigure({ mode: 'manual' })}
-            >
-              <b>手动更新</b>
-              <span>发现新版本仅提醒，点击后再下载</span>
-            </button>
-          </div>
-          {showUpdatePrompt && <p className="update-inline-note">尚未选择更新策略。首次发现新版本时只提醒，不会自动下载。</p>}
+          {props.updater.runtime !== 'local-test' && (
+            <>
+              <div className="update-mode-grid">
+                <button
+                  className={'update-mode-card' + (props.updater.mode === 'auto' ? ' on' : '')}
+                  onClick={() => props.onUpdaterConfigure({ mode: 'auto' })}
+                >
+                  <b>自动更新</b>
+                  <span>后台下载，完成后提示重启安装</span>
+                </button>
+                <button
+                  className={'update-mode-card' + (props.updater.mode === 'manual' ? ' on' : '')}
+                  onClick={() => props.onUpdaterConfigure({ mode: 'manual' })}
+                >
+                  <b>手动更新</b>
+                  <span>发现新版本仅提醒，点击后再下载</span>
+                </button>
+              </div>
+              {showUpdatePrompt && <p className="update-inline-note">尚未选择更新策略。首次发现新版本时只提醒，不会自动下载。</p>}
+            </>
+          )}
           <label className="check-label">
             <input
               type="checkbox"

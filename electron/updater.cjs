@@ -11,6 +11,30 @@ const DEFAULT_UPDATER_CONFIG = Object.freeze({
   mirrorBaseUrl: '',
 })
 
+function resolveDesktopChannel({ packageJson, env }) {
+  if (packageJson?.folioChannel === 'local-test' || env?.FOLIO_CHANNEL === 'local-test') return 'local-test'
+  return 'release'
+}
+
+function channelMetadata(channel) {
+  if (channel === 'local-test') {
+    return {
+      channel: 'local-test',
+      appName: '拾序-本地测试',
+      appUserModelId: 'cn.folio.notes.local-test',
+      windowTitle: '拾序 · Folio [本地测试]',
+      pdfWindowTitle: '拾序 · PDF 阅读器 [本地测试]',
+    }
+  }
+  return {
+    channel: 'release',
+    appName: '拾序',
+    appUserModelId: 'cn.folio.notes',
+    windowTitle: '拾序 · Folio',
+    pdfWindowTitle: '拾序 · PDF 阅读器',
+  }
+}
+
 function sanitizeMirrorBaseUrl(value) {
   if (typeof value !== 'string') return ''
   const trimmed = value.trim()
@@ -194,11 +218,13 @@ function createUpdaterController(options) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const now = options.now ?? (() => new Date().toISOString())
   const currentVersion = String(options.currentVersion || '0.0.0')
-  const canAutoInstall = Boolean(options.canAutoInstall)
+  const channel = options.channel === 'local-test' ? 'local-test' : 'release'
+  const canAutoInstall = channel === 'local-test' ? false : Boolean(options.canAutoInstall)
   const updater = canAutoInstall ? options.updater ?? null : null
   let config = sanitizeUpdaterConfig(options.initialConfig)
   let bound = false
   let state = {
+    channel,
     status: 'idle',
     currentVersion,
     availableVersion: '',
@@ -223,6 +249,7 @@ function createUpdaterController(options) {
       mirrorBaseUrl: config.mirrorBaseUrl,
       canAutoInstall,
       currentVersion,
+      channel,
     }
     const snapshot = getState()
     options.onState?.(snapshot)
@@ -380,10 +407,10 @@ function createUpdaterController(options) {
   }
 }
 
-async function createElectronUpdaterController({ app, onState, fetchImpl }) {
+async function createElectronUpdaterController({ app, onState, fetchImpl, channel = 'release' }) {
   const configFile = path.join(app.getPath('userData'), 'updater-config.json')
   const canAutoInstall =
-    Boolean(app.isPackaged) && (await fileExists(path.join(process.resourcesPath, 'app-update.yml')))
+    channel !== 'local-test' && Boolean(app.isPackaged) && (await fileExists(path.join(process.resourcesPath, 'app-update.yml')))
   let updater = null
   if (canAutoInstall) {
     try {
@@ -393,6 +420,7 @@ async function createElectronUpdaterController({ app, onState, fetchImpl }) {
     }
   }
   const controller = createUpdaterController({
+    channel,
     currentVersion: app.getVersion(),
     canAutoInstall,
     updater,
@@ -412,6 +440,8 @@ module.exports = {
   DEFAULT_UPDATER_CONFIG,
   GITHUB_RELEASES_API_URL,
   GITHUB_RELEASES_URL,
+  resolveDesktopChannel,
+  channelMetadata,
   sanitizeUpdaterConfig,
   compareSemver,
   pickLatestRelease,

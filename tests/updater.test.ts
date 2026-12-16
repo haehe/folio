@@ -5,24 +5,36 @@ import { readFileSync } from 'node:fs'
 
 const require = createRequire(import.meta.url)
 const {
+  resolveDesktopChannel,
+  channelMetadata,
   sanitizeUpdaterConfig,
   compareSemver,
   pickLatestRelease,
   createUpdaterController,
 } = require('../electron/updater.cjs') as {
+  resolveDesktopChannel: (input: { packageJson?: { folioChannel?: string } | null; env?: { FOLIO_CHANNEL?: string } | null }) => 'release' | 'local-test'
+  channelMetadata: (channel: 'release' | 'local-test') => {
+    channel: 'release' | 'local-test'
+    appName: string
+    appUserModelId: string
+    windowTitle: string
+    pdfWindowTitle: string
+  }
   sanitizeUpdaterConfig: (value: unknown) => { mode: string; checkOnStartup: boolean; allowPrerelease: boolean; mirrorBaseUrl: string }
   compareSemver: (a: string, b: string) => number
   pickLatestRelease: (releases: unknown[], options?: { allowPrerelease?: boolean }) => { version: string } | null
   createUpdaterController: (options: Record<string, unknown>) => {
     loadConfig(): Promise<unknown>
-    getState(): { status: string; availableVersion: string; mode: string; canAutoInstall: boolean }
+    getState(): { status: string; availableVersion: string; mode: string; canAutoInstall: boolean; channel: 'release' | 'local-test' }
     checkForUpdates(): Promise<unknown>
+    quitAndInstall(): boolean
   }
 }
 
 class FakeUpdater {
   availableVersion: string | null
   downloadCalls = 0
+  quitCalls = 0
   private listeners = new Map<string, Array<(payload?: unknown) => void>>()
 
   constructor(availableVersion: string | null) {
@@ -49,8 +61,33 @@ class FakeUpdater {
     this.emit('update-downloaded', { version: this.availableVersion, releaseNotes: 'notes' })
   }
 
-  quitAndInstall() {}
+  quitAndInstall() {
+    this.quitCalls += 1
+  }
 }
+
+test('resolveDesktopChannel defaults to release and accepts package/env local-test overrides', () => {
+  assert.equal(resolveDesktopChannel({ packageJson: {}, env: {} }), 'release')
+  assert.equal(resolveDesktopChannel({ packageJson: { folioChannel: 'local-test' }, env: {} }), 'local-test')
+  assert.equal(resolveDesktopChannel({ packageJson: {}, env: { FOLIO_CHANNEL: 'local-test' } }), 'local-test')
+})
+
+test('channelMetadata returns exact desktop identity for release and local-test', () => {
+  assert.deepEqual(channelMetadata('release'), {
+    channel: 'release',
+    appName: '拾序',
+    appUserModelId: 'cn.folio.notes',
+    windowTitle: '拾序 · Folio',
+    pdfWindowTitle: '拾序 · PDF 阅读器',
+  })
+  assert.deepEqual(channelMetadata('local-test'), {
+    channel: 'local-test',
+    appName: '拾序-本地测试',
+    appUserModelId: 'cn.folio.notes.local-test',
+    windowTitle: '拾序 · Folio [本地测试]',
+    pdfWindowTitle: '拾序 · PDF 阅读器 [本地测试]',
+  })
+})
 
 test('sanitizeUpdaterConfig clamps mode, booleans and HTTPS mirror prefix', () => {
   assert.deepEqual(sanitizeUpdaterConfig({}), {
@@ -133,6 +170,33 @@ test('portable builds never attempt silent install even in auto mode', async () 
   assert.equal(fetched, 1)
   assert.equal(controller.getState().canAutoInstall, false)
   assert.equal(controller.getState().status, 'available')
+})
+
+test('local-test channel always disables auto install, silent download, and quitAndInstall', async () => {
+  let fetched = 0
+  const updater = new FakeUpdater('0.5.2')
+  const controller = createUpdaterController({
+    channel: 'local-test',
+    currentVersion: '0.5.1',
+    canAutoInstall: true,
+    updater,
+    initialConfig: { mode: 'auto' },
+    fetchReleases: async () => {
+      fetched += 1
+      return [{ tag_name: 'v0.5.2', draft: false, prerelease: false, body: 'notes' }]
+    },
+  })
+  await controller.loadConfig()
+  await controller.checkForUpdates()
+  assert.equal(fetched, 1)
+  assert.equal(updater.downloadCalls, 0)
+  assert.equal(updater.quitCalls, 0)
+  assert.equal(controller.quitAndInstall(), false)
+  assert.equal(updater.quitCalls, 0)
+  assert.deepEqual(
+    { channel: controller.getState().channel, canAutoInstall: controller.getState().canAutoInstall, status: controller.getState().status },
+    { channel: 'local-test', canAutoInstall: false, status: 'available' },
+  )
 })
 
 test('electron-builder config keeps Windows updater and packaging invariants', () => {

@@ -2,7 +2,8 @@ import { APP_VERSION } from '../core/changelog'
 
 export type UpdaterMode = 'unset' | 'auto' | 'manual'
 export type UpdaterStatus = 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
-export type UpdaterRuntime = 'installed' | 'portable' | 'web'
+export type UpdaterChannel = 'release' | 'local-test'
+export type UpdaterRuntime = 'installed' | 'portable' | 'local-test' | 'web'
 
 export interface UpdaterDownloadProgress {
   percent: number
@@ -12,6 +13,7 @@ export interface UpdaterDownloadProgress {
 }
 
 export interface UpdaterState {
+  channel: UpdaterChannel
   status: UpdaterStatus
   currentVersion: string
   availableVersion: string
@@ -32,6 +34,7 @@ export interface UpdaterState {
 const FALLBACK_RELEASE_URL = 'https://github.com/haehe/folio/releases'
 
 const FALLBACK_STATE: UpdaterState = {
+  channel: 'release',
   status: 'idle',
   currentVersion: APP_VERSION,
   availableVersion: '',
@@ -49,14 +52,16 @@ const FALLBACK_STATE: UpdaterState = {
   runtime: 'web',
 }
 
-function runtimeOf(canAutoInstall: boolean, isDesktop: boolean): UpdaterRuntime {
+function runtimeOf(canAutoInstall: boolean, isDesktop: boolean, channel: UpdaterChannel): UpdaterRuntime {
   if (!isDesktop) return 'web'
+  if (channel === 'local-test') return 'local-test'
   return canAutoInstall ? 'installed' : 'portable'
 }
 
 function normalizeState(state?: Partial<UpdaterState>): UpdaterState {
   const isDesktop = Boolean(window.desktop?.updater)
   const canAutoInstall = Boolean(state?.canAutoInstall)
+  const channel: UpdaterChannel = state?.channel === 'local-test' ? 'local-test' : 'release'
   return {
     ...FALLBACK_STATE,
     ...state,
@@ -64,7 +69,8 @@ function normalizeState(state?: Partial<UpdaterState>): UpdaterState {
     releaseUrl: state?.releaseUrl || FALLBACK_RELEASE_URL,
     isDesktop,
     canAutoInstall,
-    runtime: runtimeOf(canAutoInstall, isDesktop),
+    channel,
+    runtime: runtimeOf(canAutoInstall, isDesktop, channel),
   }
 }
 

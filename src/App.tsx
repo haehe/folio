@@ -492,6 +492,7 @@ function Workbench({
   const [ocrStatus, setOcrStatus] = useState<FormulaOcrStatus | undefined>()
   const [ocrDownload, setOcrDownload] = useState<FormulaOcrDownloadProgress | null>(null)
   const [updaterState, setUpdaterState] = useState<UpdaterState>({
+    channel: 'release',
     status: 'idle',
     currentVersion: APP_VERSION,
     availableVersion: '',
@@ -1719,6 +1720,16 @@ function Workbench({
             <button className="sidebar-update-badge" onClick={() => openSettings('updates')}>
               <span>{updateBadgeText}</span>
               <small>{updaterState.canAutoInstall ? '偏好设置 → 版本与更新' : '查看桌面版下载入口'}</small>
+            </button>
+          )}
+          {updaterState.runtime === 'local-test' && (
+            <button
+              className="sidebar-channel-pill"
+              type="button"
+              title="本地测试版使用独立的 拾序-本地测试 配置目录与进程锁，可与安装版同时运行"
+              onClick={() => openSettings('updates')}
+            >
+              本地测试版
             </button>
           )}
           <div className="side-bottom-row">

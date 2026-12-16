@@ -87,6 +87,7 @@ export interface UpdaterDownloadProgress {
   total: number
 }
 export interface UpdaterState extends UpdaterConfig {
+  channel: 'release' | 'local-test'
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   currentVersion: string
   availableVersion: string
