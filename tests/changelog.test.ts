@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { APP_VERSION, CHANGELOG, compareSemver, unseenChangelog } from '../src/core/changelog'
 
-test('current app version and latest changelog entry stay on 0.5.2', () => {
-  assert.equal(APP_VERSION, '0.5.2')
-  assert.equal(CHANGELOG[0]?.version, '0.5.2')
+test('current app version and latest changelog entry stay on 0.5.3', () => {
+  assert.equal(APP_VERSION, '0.5.3')
+  assert.equal(CHANGELOG[0]?.version, '0.5.3')
 })
 
 test('compareSemver orders semantic versions and tolerates a v prefix', () => {

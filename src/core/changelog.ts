@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.5.2'
+export const APP_VERSION = '0.5.3'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,14 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.3',
+    title: '修复安装版内测更新检查失败与镜像源生效',
+    items: [
+      '修复安装版未将「接收内测版本（Prerelease）」同步至 electron-updater，导致检查更新报 `No published versions on GitHub` 的问题。',
+      '修复加速镜像前缀（HTTPS）在安装版在线更新中未生效的问题。',
+    ],
+  },
   {
     version: '0.5.2',
     title: '本地测试版与安装更新版双环境隔离',

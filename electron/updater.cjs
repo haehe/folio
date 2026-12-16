@@ -167,6 +167,14 @@ function applyMirrorBaseUrl(mirrorBaseUrl, url) {
   return `${mirrorBaseUrl.replace(/\/+$/, '')}/${String(url).replace(/^https?:\/\//i, 'https://')}`
 }
 
+function formatUpdaterError(error) {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  if (message.includes('No published versions on GitHub')) {
+    return '未在 GitHub 找到可用发布版本（若为内测版请确认已开启「接收内测版本」）'
+  }
+  return message
+}
+
 async function readJsonFile(target) {
   try {
     return JSON.parse(await fs.readFile(target, 'utf8'))
@@ -223,6 +231,7 @@ function createUpdaterController(options) {
   const updater = canAutoInstall ? options.updater ?? null : null
   let config = sanitizeUpdaterConfig(options.initialConfig)
   let bound = false
+  let usingCustomMirrorFeed = false
   let state = {
     channel,
     status: 'idle',
@@ -261,11 +270,18 @@ function createUpdaterController(options) {
     return emit()
   }
 
+  const syncUpdaterOptions = () => {
+    if (!updater) return
+    updater.autoDownload = false
+    updater.autoInstallOnAppQuit = false
+    updater.allowPrerelease = Boolean(config.allowPrerelease)
+    updater.allowDowngrade = false
+  }
+
   const bindUpdater = () => {
     if (!updater || bound) return
     bound = true
-    updater.autoDownload = false
-    updater.autoInstallOnAppQuit = false
+    syncUpdaterOptions()
     updater.on('checking-for-update', () => {
       setState({ status: 'checking', error: '', downloadProgress: null })
     })
@@ -306,7 +322,7 @@ function createUpdaterController(options) {
       })
     })
     updater.on('error', (error) => {
-      setState({ status: 'error', error: error instanceof Error ? error.message : String(error), downloadProgress: null })
+      setState({ status: 'error', error: formatUpdaterError(error), downloadProgress: null })
     })
   }
 
@@ -323,6 +339,7 @@ function createUpdaterController(options) {
   async function configure(patch) {
     const next = patch && typeof patch === 'object' ? patch : {}
     config = sanitizeUpdaterConfig({ ...config, ...next })
+    syncUpdaterOptions()
     await saveConfig()
     const snapshot = emit()
     if (snapshot.status === 'available' && snapshot.mode === 'auto' && snapshot.canAutoInstall) void downloadUpdate()
@@ -332,11 +349,42 @@ function createUpdaterController(options) {
   async function checkForUpdates() {
     const lastCheckedAt = now()
     setState({ status: 'checking', error: '', downloadProgress: null, lastCheckedAt })
+    syncUpdaterOptions()
     if (updater && typeof updater.checkForUpdates === 'function') {
       try {
-        await updater.checkForUpdates()
+        if (config.mirrorBaseUrl && typeof updater.setFeedURL === 'function') {
+          const releases =
+            typeof options.fetchReleases === 'function'
+              ? await options.fetchReleases(config)
+              : await fetchGitHubReleases(config, fetchImpl)
+          const latest = pickLatestRelease(releases, { allowPrerelease: config.allowPrerelease })
+          if (!latest || !(compareSemver(latest.version, currentVersion) > 0)) {
+            setState({
+              status: 'not-available',
+              availableVersion: '',
+              releaseNotes: '',
+              releaseUrl: GITHUB_RELEASES_URL,
+              downloadProgress: null,
+              error: '',
+              lastCheckedAt,
+            })
+            return getState()
+          }
+          updater.setFeedURL({
+            provider: 'generic',
+            url: applyMirrorBaseUrl(config.mirrorBaseUrl, `https://github.com/haehe/folio/releases/download/v${latest.version}`),
+          })
+          usingCustomMirrorFeed = true
+          await updater.checkForUpdates()
+        } else if (!config.mirrorBaseUrl && usingCustomMirrorFeed && typeof updater.setFeedURL === 'function') {
+          updater.setFeedURL({ provider: 'github', owner: 'haehe', repo: 'folio' })
+          usingCustomMirrorFeed = false
+          await updater.checkForUpdates()
+        } else {
+          await updater.checkForUpdates()
+        }
       } catch (error) {
-        setState({ status: 'error', error: error instanceof Error ? error.message : String(error), lastCheckedAt })
+        setState({ status: 'error', error: formatUpdaterError(error), lastCheckedAt })
       }
       return getState()
     }
@@ -368,7 +416,7 @@ function createUpdaterController(options) {
         })
       }
     } catch (error) {
-      setState({ status: 'error', error: error instanceof Error ? error.message : String(error), lastCheckedAt })
+      setState({ status: 'error', error: formatUpdaterError(error), lastCheckedAt })
     }
     return getState()
   }
@@ -379,7 +427,7 @@ function createUpdaterController(options) {
     try {
       await updater.downloadUpdate()
     } catch (error) {
-      setState({ status: 'error', error: error instanceof Error ? error.message : String(error), downloadProgress: null })
+      setState({ status: 'error', error: formatUpdaterError(error), downloadProgress: null })
     }
     return getState()
   }
@@ -449,4 +497,5 @@ module.exports = {
   createUpdaterStateMachine: createUpdaterController,
   createElectronUpdaterController,
   applyMirrorBaseUrl,
+  formatUpdaterError,
 }
