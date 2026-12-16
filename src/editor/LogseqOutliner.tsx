@@ -17,12 +17,13 @@ import {
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
 import { applyEmbeddedBody, embeddedSubtreeBody } from './derivationEmbed'
-import { InlineContent, MarkdownContent, RowRefSubitem } from './MarkdownContent'
+import { InlineContent, MarkdownContent, RowRefSubitem, type FormulaRenderProps } from './MarkdownContent'
 import { buildCollapsedDerivationLatex, buildContinuationLatex, checkDerivationEquivalence } from './derivation'
 import type { DerivationEquivalenceStatus } from './derivation'
 import { completionFor, detectLatexCommand, filterLatexCandidates, nextLatexSlot } from './latexIme'
 import type { LatexSlot } from './latexIme'
 import { caretViewportRect, LatexImePopup } from './LatexImePopup'
+import { writeClipboardText } from '../utils/clipboard'
 
 export interface LogseqOutlinerHandle {
   focusFirst: () => void
@@ -46,6 +47,7 @@ export interface LogseqOutlinerProps {
   flashLineIndex?: number
   /** 行引用悬停上下文小窗的上下文行数。 */
   rowRefContextLines?: number
+  formula?: FormulaRenderProps
   /** 自由推导块（行号已解析到源正文，零起始行号）。 */
   derivationLines?: { line: number; mode: 'one-sided' | 'two-sided' }[]
   /** 开启 / 关闭某行的自由推导块。 */
@@ -110,7 +112,7 @@ function CustomExtensionBlock({ render, text }: { render: (text: string) => HTML
 }
 
 export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerProps>(function LogseqOutliner(
-  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
+  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
   ref,
 ) {
   const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -150,6 +152,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const stopsRef = useRef<{ row: string; stops: TabStop[] }>({ row: '', stops: [] })
   const rowsRef = useRef(rows)
   rowsRef.current = rows
+  const lastEmittedBodyRef = useRef(initial)
   useEffect(() => {
     if (flashLineIndex === undefined) return
     let target: string | undefined
@@ -173,12 +176,31 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
 
   const applyRows = useCallback(
     (nextRows: OutlineRow[]) => {
+      const body = serializeLogseqBlocks(nextRows)
       rowsRef.current = nextRows
       setRows(nextRows)
-      onChange(serializeLogseqBlocks(nextRows))
+      lastEmittedBodyRef.current = body
+      onChange(body)
     },
     [onChange],
   )
+
+  useEffect(() => {
+    const currentBody = serializeLogseqBlocks(rowsRef.current)
+    if (initial === currentBody || initial === lastEmittedBodyRef.current) return
+    const nextRows = parseLogseqBlocks(initial)
+    typingRef.current = null
+    rowsRef.current = nextRows
+    lastEmittedBodyRef.current = initial
+    setRows(nextRows)
+    setFolded(new Set())
+    setActiveId('')
+    setSelectedId('')
+    setSelectedRowIds([])
+    setImeQuery(null)
+    setDerivConfirm(null)
+    focusRowIdRef.current = ''
+  }, [initial])
 
   const pushHistory = useCallback(() => {
     pastRef.current.push(rowsRef.current)
@@ -394,7 +416,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
     const list = rowsRef.current
     const ids = new Set(selectedRowIdsRef.current)
     if (!ids.size) return
-    void navigator.clipboard?.writeText(serializeLogseqBlocks(list.filter((r) => ids.has(r.id)))).catch(() => {})
+    void writeClipboardText(serializeLogseqBlocks(list.filter((r) => ids.has(r.id)))).catch(() => {})
   }
 
   const foldRow = (rowId: string) => {
@@ -1254,7 +1276,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                   )}
                   {hasMath && (
                     <div className="wp-math-live">
-                      <MarkdownContent text={row.text} onConcept={onConcept} />
+                      <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
                     </div>
                   )}
                   {derivCheckNode}
@@ -1330,7 +1352,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                 >
                   {derivCollapsed ? (
                     <div className="wp-md-deriv-collapsed">
-                      <InlineContent text={'$$' + derivCollapsed + '$$'} onConcept={onConcept} />
+                      <InlineContent text={'$$' + derivCollapsed + '$$'} onConcept={onConcept} formula={formula} segmentId={segmentId} />
                     </div>
                   ) : !row.text.trim() ? (
                     <span className="wp-placeholder">{rowIndex === 0 ? placeholder : '点击书写…'}</span>
@@ -1338,12 +1360,12 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                     <CustomExtensionBlock text={row.text} render={customRenderer.render} />
                   ) : headingMatch ? (
                     <div className={'wp-md-heading h' + headingMatch[1].length}>
-                      <InlineContent text={headingMatch[2]} onConcept={onConcept} />
+                      <InlineContent text={headingMatch[2]} onConcept={onConcept} formula={formula} segmentId={segmentId} />
                     </div>
                   ) : row.text.includes('\n') ? (
-                    <MarkdownContent text={row.text} onConcept={onConcept} />
+                    <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
                   ) : (
-                    <InlineContent text={row.text} onConcept={onConcept} />
+                    <InlineContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
                   )}
                   {derivCheckNode}
                   {!deriv && derivRootIdx < 0 && onToggleDerivationBlock && containsFormula(row.text) && (

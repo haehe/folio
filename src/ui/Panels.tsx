@@ -37,7 +37,7 @@ import {
   type Source,
   type Workspace,
 } from '../core'
-import { MarkdownContent } from '../editor'
+import { MarkdownContent, type FormulaRenderProps } from '../editor'
 import { IconButton, RelationLinks, types } from './common'
 
 export function SearchPanel({
@@ -341,6 +341,7 @@ export function Reading({
   openSegment,
   onOpenRowRef,
   rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
+  formula,
 }: {
   ws: Workspace
   doc: NoteDocument
@@ -351,6 +352,7 @@ export function Reading({
   openSegment?: (s: Segment) => void
   onOpenRowRef?: (segmentId: string, line?: number) => void
   rowRefContextLines?: number
+  formula?: FormulaRenderProps
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const plan = useMemo(() => buildReadingPlan(doc, links ?? ws.links, items), [doc, links, items])
@@ -384,7 +386,7 @@ export function Reading({
         </div>
         {!folded && (
           <>
-            <MarkdownContent text={s.body} onConcept={onConcept} rowRefs={rowRefs} onOpenRowRef={onOpenRowRef} rowRefContextLines={rowRefContextLines} />
+            <MarkdownContent text={s.body} onConcept={onConcept} rowRefs={rowRefs} onOpenRowRef={onOpenRowRef} rowRefContextLines={rowRefContextLines} formula={formula} segmentId={s.id} />
             {p.context && <blockquote>{p.context}</blockquote>}
             <RelationLinks ws={ws} segmentId={s.id} links={links} onOpen={openSegment} />
           </>

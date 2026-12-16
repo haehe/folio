@@ -18,6 +18,7 @@ import {
 import type { OutlineRow, TabStop } from './outline'
 import { InlineContent, RowRefSubitem } from './MarkdownContent'
 import type { LogseqOutlinerHandle } from './LogseqOutliner'
+import { writeClipboardText } from '../utils/clipboard'
 import {
   applyBinaryOpAfterTerm,
   applyMathOperatorToTerm,
@@ -1306,7 +1307,7 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
       const list = rowsRef.current
       const ids = new Set(selectedRowIdsRef.current)
       if (!ids.size) return
-      void navigator.clipboard?.writeText(serializeLogseqBlocks(list.filter((r) => ids.has(r.id)))).catch(() => {})
+      void writeClipboardText(serializeLogseqBlocks(list.filter((r) => ids.has(r.id)))).catch(() => {})
     }
 
     const marqueeSelect = (rowId: string, startX: number, clientX: number) => {
@@ -1366,7 +1367,7 @@ export const DerivationOutliner = forwardRef<LogseqOutlinerHandle, DerivationOut
     }
 
     const copyText = (raw: string) => {
-      void navigator.clipboard?.writeText(raw).catch(() => {})
+      void writeClipboardText(raw).catch(() => {})
     }
 
     const continueStep = (rowId: string) => {

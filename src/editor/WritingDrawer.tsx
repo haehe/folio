@@ -36,6 +36,7 @@ import {
 import { IconButton, RelationLinks, types } from '../ui/common'
 import { archiveAsset, imageMarkdown } from './assets'
 import { LogseqOutliner, type LogseqOutlinerHandle } from './LogseqOutliner'
+import type { FormulaRenderProps } from './MarkdownContent'
 import { DerivationOutliner } from './DerivationOutliner'
 import { anchorForLine, liveBodySegment, resolveDerivationLines, type DerivationLine } from './derivationEmbed'
 import { DerivationSettingsModal } from './DerivationSettingsModal'
@@ -96,6 +97,32 @@ export interface WritingDrawerProps {
   flashLineIndex?: number
   /** 行引用悬停上下文小窗的上下文行数（以目标行为中心的展开半径）。 */
   rowRefContextLines?: number
+  formula?: FormulaRenderProps
+}
+
+function draftFromSegment(segment: Segment): SegmentDraft {
+  return {
+    title: segment.title,
+    body: segment.body,
+    kind: segment.kind,
+    tags: segment.tags,
+    color: segment.color,
+    source: segment.source,
+  }
+}
+
+function sameDraft(a: SegmentDraft, b: SegmentDraft): boolean {
+  const aTags = a.tags ?? []
+  const bTags = b.tags ?? []
+  return (
+    a.title === b.title &&
+    a.body === b.body &&
+    a.kind === b.kind &&
+    a.color === b.color &&
+    (a.source?.path ?? '') === (b.source?.path ?? '') &&
+    (a.source?.page ?? 0) === (b.source?.page ?? 0) &&
+    aTags.join('\u0000') === bTags.join('\u0000')
+  )
 }
 
 export function WritingDrawer({
@@ -122,17 +149,11 @@ export function WritingDrawer({
   onRemoveLink,
   flashLineIndex,
   rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
+  formula,
 }: WritingDrawerProps) {
   const [draft, setDraft] = useState<SegmentDraft>(() =>
     segment
-      ? {
-          title: segment.title,
-          body: segment.body,
-          kind: segment.kind,
-          tags: segment.tags,
-          color: segment.color,
-          source: segment.source,
-        }
+      ? draftFromSegment(segment)
       : {
           title: '',
           body: '',
@@ -144,6 +165,7 @@ export function WritingDrawer({
   )
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const lastEmittedRef = useRef<SegmentDraft | null>(segment ? draftFromSegment(segment) : null)
 
   const userPickedKindRef = useRef(Boolean(segment?.kind || initialDraft?.kind))
   const isComposingTitleRef = useRef(false)
@@ -184,6 +206,29 @@ export function WritingDrawer({
       mountedRef.current = false
     }
   }, [isNew, autoFocusBody])
+
+  useEffect(() => {
+    lastEmittedRef.current = segment ? draftFromSegment(segment) : null
+  }, [segment?.id])
+
+  useEffect(() => {
+    if (isNew || !segment) return
+    const next = draftFromSegment(segment)
+    if (sameDraft(draftRef.current, next) || sameDraft(lastEmittedRef.current ?? next, next)) return
+    draftRef.current = next
+    lastEmittedRef.current = next
+    setDraft(next)
+  }, [
+    isNew,
+    segment?.id,
+    segment?.title,
+    segment?.body,
+    segment?.kind,
+    segment?.color,
+    segment?.source?.path,
+    segment?.source?.page,
+    segment?.tags.join('\u0000'),
+  ])
 
   useEffect(() => {
     if (!showColorMenu && !showMoreMenu) return
@@ -241,6 +286,14 @@ export function WritingDrawer({
     setDraft(next)
     setErrorMsg('')
     if (!isNew && segment && next.title.trim()) {
+      lastEmittedRef.current = {
+        title: next.title.trim(),
+        body: next.body,
+        kind: next.kind,
+        color: next.color,
+        tags: next.tags,
+        ...(next.source ? { source: next.source } : {}),
+      }
       onLiveUpdate?.({
         title: next.title.trim(),
         body: next.body,
@@ -820,6 +873,7 @@ export function WritingDrawer({
               onRemoveRowRef={(sourceSegmentId, refId) => onRemoveRowRef?.(sourceSegmentId, refId)}
               flashLineIndex={flashLineIndex}
               rowRefContextLines={rowRefContextLines}
+              formula={formula}
               derivationLines={derivationLines}
               onToggleDerivationBlock={toggleDerivationBlock}
               onEnableDerivationBlock={enableDerivationBlock}

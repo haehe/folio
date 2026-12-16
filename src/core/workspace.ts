@@ -4,6 +4,11 @@ import {
   type CanvasFrame,
   type DerivationBlock,
   type DocumentKind,
+  type Flashcard,
+  type FlashcardDeck,
+  type FlashcardRating,
+  type FormulaAttachment,
+  type FormulaAttachmentSource,
   type HistoryAction,
   type Link,
   type LinkKind,
@@ -11,14 +16,26 @@ import {
   type Placement,
   type Position,
   type RowLinkRef,
+  type ScheduleItem,
+  type ScheduleReminderMode,
   type Segment,
   type SegmentDraft,
   type SliceAnchor,
   type Workspace,
 } from './model'
 import { plugins, type LayoutEdge } from './plugins'
-import { anchorLine, reanchor, reanchorAnchor, slicePatch } from './slices'
+import { anchorLine, fingerprint, reanchor, reanchorAnchor, slicePatch } from './slices'
 import { cardHeight, grouped, settle, stackGap, type CardHeights } from './layout'
+import { applySrs, clampFlashcardText, dueFlashcards, toLocalIso } from './studyTools'
+import {
+  createFormulaAttachment,
+  formulaTagTitle,
+  imageLineToLatex,
+  isDefaultFormulaTitle,
+  latexLineToImage,
+  locateFormulaLine,
+  reconcileFormulaAttachment,
+} from './formulaAttachments'
 
 const now = () => new Date().toISOString()
 const key = (name: string) => name.trim().normalize('NFC').toLocaleLowerCase()
@@ -41,6 +58,20 @@ function pruneFrames(doc: NoteDocument): NoteDocument {
     .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => ids.has(id)) }))
     .filter((frame) => frame.memberIds.length > 0)
   return frames.length ? { ...doc, frames } : { ...doc, frames: undefined }
+}
+/** 手动移动 / 拆离 / 删除某卡片时，若它正是连续摘录挂载点，则优雅重置挂载点。 */
+function clearSnappedIfMatch(doc: NoteDocument, placementId: string): NoteDocument {
+  if (doc.pdfStreamSession?.lastSnappedPlacementId !== placementId) return doc
+  return { ...doc, pdfStreamSession: { ...doc.pdfStreamSession, lastSnappedPlacementId: null } }
+}
+/** 级联清理属于已删除碎片的公式附件记录。 */
+function dropAttachmentsForCards(
+  attachments: Record<string, FormulaAttachment> | undefined,
+  removed: Set<string>,
+): Record<string, FormulaAttachment> | undefined {
+  if (!attachments) return attachments
+  const next = Object.fromEntries(Object.entries(attachments).filter(([, a]) => !removed.has(a.cardId)))
+  return Object.keys(next).length === Object.keys(attachments).length ? attachments : next
 }
 /** 编辑源正文后，把依赖该碎片的行级溯源锚点重新定位；目标行失效则平滑降级。 */
 function reanchorLinkRowRefs(links: Link[], segmentId: string, previous: Segment, updated: Segment): Link[] {
@@ -115,7 +146,7 @@ export function addDocument(
 export function editDocument(
   ws: Workspace,
   documentId: string,
-  patch: Partial<Pick<NoteDocument, 'title' | 'description' | 'pdfSource'>>,
+  patch: Partial<Pick<NoteDocument, 'title' | 'description' | 'pdfSource' | 'pdfStreamSession'>>,
 ): Workspace {
   if (patch.title !== undefined && !patch.title.trim()) throw new Error('请输入文档名称')
   return replaceDocument(ws, { ...getDocument(ws, documentId), ...patch })
@@ -234,6 +265,17 @@ export function editSegment(ws: Workspace, segmentId: string, patch: Partial<Seg
       }
     })
     result.links = reanchorLinkRowRefs(result.links, segmentId, source, updated)
+    // 图码一体公式附件：源正文变化后自动行对账与重锚定。
+    if (result.formulaAttachments) {
+      let reconciled: Record<string, FormulaAttachment> | undefined
+      for (const [id, attachment] of Object.entries(result.formulaAttachments)) {
+        if (attachment.cardId !== segmentId) continue
+        const next = reconcileFormulaAttachment(attachment, source, updated)
+        reconciled ??= { ...result.formulaAttachments }
+        reconciled[id] = next
+      }
+      if (reconciled) result.formulaAttachments = reconciled
+    }
   }
   return touchConcepts(result, updated)
 }
@@ -306,12 +348,13 @@ export function moveGroup(
   const moving = members(doc, selected),
     dx = x - selected.x,
     dy = y - selected.y
-  return replaceDocument(ws, {
+  const updated = {
     ...doc,
     items: doc.items.map((item) =>
       moving.includes(item) ? { ...item, x: item.x + dx, y: item.y + dy } : item,
     ),
-  })
+  }
+  return replaceDocument(ws, clearSnappedIfMatch(updated, selected.id))
 }
 function members(doc: NoteDocument, selected: Placement): Placement[] {
   return selected.groupId ? doc.items.filter((p) => p.groupId === selected.groupId) : [selected]
@@ -385,7 +428,7 @@ export function detach(
   const items = doc.items.map((p) =>
     p.groupId === selected.groupId && (count <= 2 || p.id === placementId) ? ungroup(p) : p,
   )
-  const updated = { ...doc, items: settle(items, heights, placementId) }
+  const updated = clearSnappedIfMatch({ ...doc, items: settle(items, heights, placementId) }, placementId)
   plugins.emit('bubble:detached', { documentId, segmentId: selected.segmentId })
   return record(replaceDocument(ws, updated), updated, 'detach', selected.segmentId)
 }
@@ -399,12 +442,18 @@ export function removePlacement(ws: Workspace, documentId: string, placementId: 
     throw new Error('此碎片仍有引用。请先移除相应文档中的引用。')
   const result = detach(ws, documentId, placementId),
     doc = getDocument(result, documentId)
-  const updated = pruneFrames({ ...doc, items: doc.items.filter((p) => p.id !== placementId) }),
+  const updated = clearSnappedIfMatch(
+      pruneFrames({ ...doc, items: doc.items.filter((p) => p.id !== placementId) }),
+      placementId,
+    ),
     next = replaceDocument(result, updated)
   if (isOriginal) {
     next.segments = { ...next.segments }
     delete next.segments[selected.segmentId]
     next.links = next.links.filter((link) => link.a !== selected.segmentId && link.b !== selected.segmentId)
+    const dropped = dropAttachmentsForCards(next.formulaAttachments, new Set([selected.segmentId]))
+    if (dropped !== undefined) next.formulaAttachments = dropped
+    else delete next.formulaAttachments
   }
   plugins.emit('bubble:removed', { documentId, segmentId: selected.segmentId })
   plugins.emit('markdown:changed', { documentId })
@@ -437,7 +486,10 @@ export function removeDocument(ws: Workspace, documentId: string): Workspace {
       (!entry.targetId || !ownedIds.has(entry.targetId)),
   )
   plugins.emit('markdown:changed', { documentId })
-  return { ...ws, documents, segments, links, history }
+  const dropped = dropAttachmentsForCards(ws.formulaAttachments, ownedIds)
+  return dropped === undefined
+    ? { ...ws, documents, segments, links, history }
+    : { ...ws, documents, segments, links, history, formulaAttachments: dropped }
 }
 /** Impact preview for the delete confirmation dialog. */
 export function documentDeleteImpact(
@@ -779,4 +831,364 @@ export function applyCanvasPositions(
       return next ? { ...item, x: next.x, y: next.y } : item
     }),
   })
+}
+
+// —— v0.4.0 连续磁吸摘录 + 图码一体公式附件 ——
+
+/** 连续摘录：一次原子操作内新建卡片，并磁吸到上一挂载点正下方。 */
+export interface StreamClipOptions {
+  /** 新卡片尚未完成 DOM 测量时的防重叠高度估算。 */
+  estimatedHeight?: number
+  /** 当前画布卡片高度缓存（含新卡片估算值一起传给 magnetize）。 */
+  heights?: CardHeights
+  /** 公式摘录的附件元数据（无则为图表或划词摘录）。 */
+  formulaAttachment?: { source: FormulaAttachmentSource; cropAsset: string; attachmentId?: string }
+}
+
+export interface AddSegmentWithFormulaOptions {
+  formulaAttachment: { source: FormulaAttachmentSource; cropAsset: string; attachmentId?: string }
+  position?: Position
+}
+export function addSegmentWithFormula(
+  ws: Workspace,
+  documentId: string,
+  draft: SegmentDraft,
+  opts: AddSegmentWithFormulaOptions,
+): Workspace {
+  let next = addSegment(ws, documentId, draft, opts.position)
+  const placement = getDocument(next, documentId).items.at(-1)
+  if (!placement) return next
+  const segment = next.segments[placement.segmentId]
+  if (!segment) return next
+  const attachment = createFormulaAttachment(
+    segment,
+    opts.formulaAttachment.cropAsset,
+    opts.formulaAttachment.source,
+    undefined,
+    opts.formulaAttachment.attachmentId,
+  )
+  return { ...next, formulaAttachments: { ...(next.formulaAttachments ?? {}), [attachment.id]: attachment } }
+}
+export function appendStreamClip(
+  ws: Workspace,
+  documentId: string,
+  draft: SegmentDraft,
+  opts: StreamClipOptions = {},
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  let next = opts.formulaAttachment
+    ? addSegmentWithFormula(ws, documentId, draft, { formulaAttachment: opts.formulaAttachment })
+    : addSegment(ws, documentId, draft)
+  const placement = getDocument(next, documentId).items.at(-1)
+  if (!placement) return next
+
+  const heightsWithEstimate: Record<string, number> = { ...(opts.heights ?? {}) }
+  if (opts.estimatedHeight !== undefined) heightsWithEstimate[placement.id] = opts.estimatedHeight
+
+  const lastId = doc.pdfStreamSession?.lastSnappedPlacementId ?? null
+  const target = lastId ? getDocument(next, documentId).items.find((p) => p.id === lastId) : undefined
+  if (target && target.id !== placement.id) {
+    next = magnetize(next, documentId, placement.id, target.id, 'after', heightsWithEstimate)
+  }
+
+  const finalDoc = getDocument(next, documentId)
+  return replaceDocument(next, { ...finalDoc, pdfStreamSession: { enabled: true, lastSnappedPlacementId: placement.id } })
+}
+
+/** OCR 结果：`ok` 时携带已清洗校验的单行 LaTeX；否则保持原图。 */
+export interface FormulaOcrOutcome {
+  ok: boolean
+  latex?: string
+  equationTag?: string
+}
+/** 把 OCR 识别结果落到附件记录上（`ready` / `failed`），绝不改动正文。 */
+export function markFormulaOcrResult(ws: Workspace, attachmentId: string, outcome: FormulaOcrOutcome): Workspace {
+  const attachment = ws.formulaAttachments?.[attachmentId]
+  if (!attachment || attachment.displayMode !== 'image') return ws
+  const updated: FormulaAttachment = outcome.ok
+    ? {
+        ...attachment,
+        ocrStatus: 'ready',
+        candidateLatex: outcome.latex ?? attachment.candidateLatex,
+        ...(outcome.equationTag !== undefined ? { equationTag: outcome.equationTag } : {}),
+        updatedAt: now(),
+      }
+    : { ...attachment, ocrStatus: 'failed', updatedAt: now() }
+  return { ...ws, formulaAttachments: { ...ws.formulaAttachments, [attachmentId]: updated } }
+}
+
+/** 改写正文后，把该碎片行级溯源锚点与位置锚点重新对账（供转正/切回原图共用）。 */
+function applyFormulaBodyChange(
+  ws: Workspace,
+  previous: Segment,
+  updated: Segment,
+  attachment?: FormulaAttachment,
+): Workspace {
+  let result: Workspace = { ...ws, segments: { ...ws.segments, [updated.id]: updated } }
+  result.documents = result.documents.map((doc) => {
+    if (!doc.items.some((item) => item.segmentId === updated.id && (item.sliceAnchor || item.slice))) return doc
+    return {
+      ...doc,
+      items: doc.items.map((item) =>
+        item.segmentId === updated.id && (item.sliceAnchor || item.slice)
+          ? reanchor(item, updated, previous)
+          : item,
+      ),
+    }
+  })
+  result.links = reanchorLinkRowRefs(result.links, updated.id, previous, updated)
+  if (attachment) {
+    result.formulaAttachments = { ...(result.formulaAttachments ?? {}), [attachment.id]: attachment }
+  }
+  result = replaceDocument(result, getDocument(result, previous.documentId))
+  plugins.emit('bubble:edited', { segmentId: updated.id })
+  plugins.emit('markdown:changed', { documentId: previous.documentId, segmentId: updated.id })
+  return result
+}
+
+/** 一键转正：把唯一图片行原子替换为单行 `$$ latex $$`（保留缩进与列表前缀）。 */
+export function promoteFormulaAttachment(ws: Workspace, attachmentId: string): Workspace {
+  const attachment = ws.formulaAttachments?.[attachmentId]
+  if (!attachment || attachment.displayMode === 'latex' || !attachment.candidateLatex) return ws
+  const segment = ws.segments[attachment.cardId]
+  if (!segment) return ws
+  const line = locateFormulaLine(segment, attachment)
+  if (line === undefined) return ws
+  const lines = segment.body.replace(/\r\n/g, '\n').split('\n')
+  const converted = imageLineToLatex(lines[line], attachment.candidateLatex)
+  if (converted === undefined) return ws
+  const body = [...lines.slice(0, line), converted, ...lines.slice(line + 1)].join('\n')
+  const updatedSegment: Segment = { ...segment, body, updatedAt: now() }
+  if (isDefaultFormulaTitle(updatedSegment.title, attachment.source.page) && attachment.equationTag) {
+    updatedSegment.title = formulaTagTitle(attachment.equationTag, attachment.source.page)
+  }
+  const anchor = slicePatch(updatedSegment, line).sliceAnchor
+  const updated: FormulaAttachment = {
+    ...attachment,
+    displayMode: 'latex',
+    ocrStatus: 'confirmed',
+    ...(anchor ? { anchor, lineHash: anchor.hash } : { lineHash: fingerprint(converted) }),
+    updatedAt: now(),
+  }
+  return applyFormulaBodyChange(ws, segment, updatedSegment, updated)
+}
+
+/** 切回原图：把唯一 `$$ … $$` 行原子替换回 `![](assets/<hash>.png)`。 */
+export function revertFormulaAttachment(ws: Workspace, attachmentId: string): Workspace {
+  const attachment = ws.formulaAttachments?.[attachmentId]
+  if (!attachment || attachment.displayMode === 'image') return ws
+  const segment = ws.segments[attachment.cardId]
+  if (!segment) return ws
+  const line = locateFormulaLine(segment, attachment)
+  if (line === undefined) return ws
+  const lines = segment.body.replace(/\r\n/g, '\n').split('\n')
+  const converted = latexLineToImage(lines[line], attachment.cropAsset)
+  if (converted === undefined) return ws
+  const body = [...lines.slice(0, line), converted, ...lines.slice(line + 1)].join('\n')
+  const updatedSegment: Segment = { ...segment, body, updatedAt: now() }
+  const anchor = slicePatch(updatedSegment, line).sliceAnchor
+  const updated: FormulaAttachment = {
+    ...attachment,
+    displayMode: 'image',
+    ocrStatus: attachment.ocrStatus === 'confirmed' ? 'ready' : attachment.ocrStatus,
+    ...(anchor ? { anchor, lineHash: anchor.hash } : { lineHash: fingerprint(converted) }),
+    updatedAt: now(),
+  }
+  return applyFormulaBodyChange(ws, segment, updatedSegment, updated)
+}
+
+/** 批量转正：一次撤销步内把当前文档所有 `ready` 的公式全部转正。 */
+export function promoteAllReadyFormulas(ws: Workspace, documentId: string): Workspace {
+  const ids = Object.values(ws.formulaAttachments ?? {})
+    .filter(
+      (a) => a.ocrStatus === 'ready' && a.displayMode === 'image' && ws.segments[a.cardId]?.documentId === documentId,
+    )
+    .map((a) => a.id)
+  let next = ws
+  for (const id of ids) next = promoteFormulaAttachment(next, id)
+  return next
+}
+
+// —— v0.5.0 学习伴侣：日程表 / 番茄钟辅助 / 复习闪卡（仅存索引，绝不改写 Markdown）——
+
+export interface ScheduleDraft {
+  title: string
+  startAt: string
+  endAt?: string | null
+  allDay?: boolean
+  leadMinutes?: number
+  reminderMode?: ScheduleReminderMode
+  link?: ScheduleItem['link']
+}
+function setCollection<K extends 'schedules' | 'flashcardDecks' | 'flashcards'>(
+  ws: Workspace,
+  key: K,
+  value: Workspace[K],
+): Workspace {
+  const count = value && typeof value === 'object' ? Object.keys(value).length : 0
+  if (!count) {
+    const { [key]: _drop, ...rest } = ws
+    return rest as Workspace
+  }
+  return { ...ws, [key]: value } as Workspace
+}
+/** 新建一条日程。`startAt` 必须是带时区偏移的 ISO8601。 */
+export function addSchedule(ws: Workspace, draft: ScheduleDraft): Workspace {
+  const title = draft.title.trim()
+  if (!title) throw new Error('请输入日程标题')
+  if (!draft.startAt || Number.isNaN(new Date(draft.startAt).getTime())) throw new Error('请选择有效的开始时间')
+  const time = toLocalIso()
+  const item: ScheduleItem = {
+    id: uid('sch'),
+    title,
+    startAt: draft.startAt,
+    endAt: draft.endAt ?? null,
+    allDay: Boolean(draft.allDay),
+    leadMinutes: Math.max(0, Math.round(draft.leadMinutes ?? 0)),
+    reminderMode: draft.reminderMode === 'strong' ? 'strong' : 'normal',
+    completed: false,
+    completedAt: null,
+    snoozedUntil: null,
+    ...(draft.link ? { link: draft.link } : {}),
+    createdAt: time,
+    updatedAt: time,
+  }
+  return setCollection(ws, 'schedules', { ...(ws.schedules ?? {}), [item.id]: item })
+}
+/** 修改一条日程。 */
+export function updateSchedule(ws: Workspace, scheduleId: string, patch: Partial<ScheduleDraft>): Workspace {
+  const current = ws.schedules?.[scheduleId]
+  if (!current) throw new Error('找不到此日程')
+  const next: ScheduleItem = {
+    ...current,
+    ...patch,
+    title: patch.title !== undefined ? patch.title.trim() : current.title,
+    leadMinutes: patch.leadMinutes !== undefined ? Math.max(0, Math.round(patch.leadMinutes)) : current.leadMinutes,
+    reminderMode: patch.reminderMode === 'strong' ? 'strong' : patch.reminderMode === 'normal' ? 'normal' : current.reminderMode,
+    updatedAt: toLocalIso(),
+  }
+  if (!next.title) throw new Error('请输入日程标题')
+  return setCollection(ws, 'schedules', { ...(ws.schedules ?? {}), [scheduleId]: next })
+}
+/** 勾选 / 取消完成某条日程。 */
+export function completeSchedule(ws: Workspace, scheduleId: string, completed: boolean): Workspace {
+  const current = ws.schedules?.[scheduleId]
+  if (!current) throw new Error('找不到此日程')
+  if (current.completed === completed) return ws
+  const time = toLocalIso()
+  const next: ScheduleItem = {
+    ...current,
+    completed,
+    completedAt: completed ? time : null,
+    snoozedUntil: completed ? null : current.snoozedUntil ?? null,
+    updatedAt: time,
+  }
+  return setCollection(ws, 'schedules', { ...(ws.schedules ?? {}), [scheduleId]: next })
+}
+/** 延后 `minutes` 分钟提醒某条日程（对齐 Kaguya `schedule.snooze`）。 */
+export function snoozeSchedule(ws: Workspace, scheduleId: string, minutes: number): Workspace {
+  const current = ws.schedules?.[scheduleId]
+  if (!current) throw new Error('找不到此日程')
+  const until = new Date(Date.now() + Math.max(1, Math.round(minutes)) * 60_000)
+  const next: ScheduleItem = { ...current, snoozedUntil: toLocalIso(until), updatedAt: toLocalIso() }
+  return setCollection(ws, 'schedules', { ...(ws.schedules ?? {}), [scheduleId]: next })
+}
+/** 删除某条日程。 */
+export function removeSchedule(ws: Workspace, scheduleId: string): Workspace {
+  if (!ws.schedules?.[scheduleId]) return ws
+  const next = { ...ws.schedules }
+  delete next[scheduleId]
+  return setCollection(ws, 'schedules', next)
+}
+
+// —— 闪卡卡组 ——
+export function addDeck(ws: Workspace, title: string): Workspace {
+  const name = title.trim()
+  if (!name) throw new Error('请输入卡组名称')
+  const time = toLocalIso()
+  const deck: FlashcardDeck = { id: uid('deck'), title: name, createdAt: time, updatedAt: time }
+  return setCollection(ws, 'flashcardDecks', { ...(ws.flashcardDecks ?? {}), [deck.id]: deck })
+}
+export function updateDeck(ws: Workspace, deckId: string, title: string): Workspace {
+  const current = ws.flashcardDecks?.[deckId]
+  if (!current) throw new Error('找不到此卡组')
+  const name = title.trim()
+  if (!name) throw new Error('请输入卡组名称')
+  return setCollection(ws, 'flashcardDecks', {
+    ...(ws.flashcardDecks ?? {}),
+    [deckId]: { ...current, title: name, updatedAt: toLocalIso() },
+  })
+}
+/** 删除卡组及其全部闪卡。 */
+export function removeDeck(ws: Workspace, deckId: string): Workspace {
+  if (!ws.flashcardDecks?.[deckId]) return ws
+  const decks = { ...ws.flashcardDecks }
+  delete decks[deckId]
+  const cards: Record<string, Flashcard> = {}
+  for (const [id, card] of Object.entries(ws.flashcards ?? {})) if (card.deckId !== deckId) cards[id] = card
+  const withDecks = setCollection(ws, 'flashcardDecks', decks)
+  return setCollection(withDecks, 'flashcards', cards)
+}
+
+// —— 闪卡 ——
+export interface FlashcardDraft {
+  deckId: string
+  front: string
+  hint?: string
+  back?: string
+}
+export function addFlashcard(ws: Workspace, draft: FlashcardDraft): Workspace {
+  if (!ws.flashcardDecks?.[draft.deckId]) throw new Error('请选择卡片所属卡组')
+  const front = clampFlashcardText(draft.front.trim())
+  if (!front) throw new Error('请输入卡片正面内容')
+  const time = toLocalIso()
+  const card: Flashcard = {
+    id: uid('card'),
+    deckId: draft.deckId,
+    front,
+    hint: clampFlashcardText((draft.hint ?? '').trim()),
+    back: clampFlashcardText((draft.back ?? '').trim()),
+    reps: 0,
+    intervalDays: 0,
+    ease: 2.5,
+    lapses: 0,
+    dueAt: time,
+    lastReviewedAt: null,
+    reviewedToday: false,
+    createdAt: time,
+    updatedAt: time,
+  }
+  return setCollection(ws, 'flashcards', { ...(ws.flashcards ?? {}), [card.id]: card })
+}
+export function updateFlashcard(ws: Workspace, cardId: string, patch: Partial<FlashcardDraft>): Workspace {
+  const current = ws.flashcards?.[cardId]
+  if (!current) throw new Error('找不到此闪卡')
+  const next: Flashcard = {
+    ...current,
+    ...(patch.deckId !== undefined ? { deckId: patch.deckId } : {}),
+    front: patch.front !== undefined ? clampFlashcardText(patch.front.trim()) : current.front,
+    hint: patch.hint !== undefined ? clampFlashcardText(patch.hint.trim()) : current.hint,
+    back: patch.back !== undefined ? clampFlashcardText(patch.back.trim()) : current.back,
+    updatedAt: toLocalIso(),
+  }
+  if (!next.front) throw new Error('请输入卡片正面内容')
+  if (!ws.flashcardDecks?.[next.deckId]) throw new Error('请选择卡片所属卡组')
+  return setCollection(ws, 'flashcards', { ...(ws.flashcards ?? {}), [cardId]: next })
+}
+/** 提交一次复习评分并按 SM-2 更新排期。 */
+export function rateFlashcard(ws: Workspace, cardId: string, rating: FlashcardRating): Workspace {
+  const current = ws.flashcards?.[cardId]
+  if (!current) throw new Error('找不到此闪卡')
+  const next = applySrs(current, rating)
+  return setCollection(ws, 'flashcards', { ...(ws.flashcards ?? {}), [cardId]: next })
+}
+export function removeFlashcard(ws: Workspace, cardId: string): Workspace {
+  if (!ws.flashcards?.[cardId]) return ws
+  const next = { ...ws.flashcards }
+  delete next[cardId]
+  return setCollection(ws, 'flashcards', next)
+}
+/** 取当前到期闪卡（可选限定卡组）。 */
+export function nextDueFlashcard(ws: Workspace, deckId?: string | null, now: Date = new Date()): Flashcard | undefined {
+  return dueFlashcards(Object.values(ws.flashcards ?? {}), now, deckId)[0]
 }

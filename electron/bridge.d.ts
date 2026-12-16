@@ -3,6 +3,150 @@ export interface VaultSnapshot {
   revision: string
   files: Record<string, string>
 }
+export interface OcrStatus {
+  available: boolean
+  runtimeAvailable: boolean
+  backend: string
+  preferredBackend: 'auto' | 'directml' | 'cpu'
+  modelReady: boolean
+  modelDir: string
+  missingFiles: string[]
+  mirror: 'hf-mirror' | 'huggingface'
+  downloading: boolean
+  lastError: string
+}
+export interface OcrRecognizeResult {
+  ok: boolean
+  latex?: string
+  error?: string
+}
+export interface OcrChooseResult {
+  canceled: boolean
+  modelDir?: string
+  modelReady?: boolean
+  missingFiles?: string[]
+}
+export interface OcrDownloadProgress {
+  file: string
+  fileIndex: number
+  totalFiles: number
+  receivedBytes: number
+  totalBytes: number
+  percent: number
+}
+export interface DesktopOcrBridge {
+  status(): Promise<OcrStatus>
+  recognize(assetPath: string): Promise<OcrRecognizeResult>
+  configure(patch: Record<string, unknown>): Promise<{ ok: boolean }>
+  chooseModelDir(): Promise<OcrChooseResult>
+  downloadModel(): Promise<{ ok: boolean }>
+  cancelDownload(): Promise<{ ok: boolean }>
+  onDownloadProgress(callback: (progress: OcrDownloadProgress) => void): () => void
+}
+export interface PdfPopoutState {
+  source?: { type: 'pdf' | 'image' | 'text' | `plugin:${string}`; path: string; label?: string; page?: number; rect?: [number, number, number, number] }
+  theme?: string
+  viewMode?: 'paged' | 'continuous'
+  streamEnabled?: boolean
+  cropMode?: 'formula' | 'chart'
+  zoom?: number
+  cropInsetEnabled?: boolean
+}
+export interface PdfWindowBridge {
+  open(state: PdfPopoutState): Promise<boolean>
+  ready(): Promise<void>
+  sync(patch: PdfPopoutState): Promise<void>
+  dock(state?: PdfPopoutState): Promise<void>
+  clip(payload: unknown): Promise<void>
+  state(patch: PdfPopoutState): Promise<void>
+  onOpen(callback: (state: PdfPopoutState | null) => void): () => void
+  onSync(callback: (patch: PdfPopoutState) => void): () => void
+  onClip(callback: (payload: unknown) => void): () => void
+  onDock(callback: (state: PdfPopoutState) => void): () => void
+  onClosed(callback: () => void): () => void
+  onState(callback: (patch: PdfPopoutState) => void): () => void
+}
+export interface ScreenCaptureBridge {
+  start(): Promise<boolean>
+  image(): Promise<Uint8Array>
+  commit(payload: { png: Uint8Array; mode: 'formula' | 'chart'; estimatedHeight?: number }): Promise<boolean>
+  cancel(): Promise<boolean>
+  onImage(callback: (png: Uint8Array) => void): () => void
+  onClip(callback: (clip: { assetPath: string; mode: 'formula' | 'chart'; estimatedHeight?: number }) => void): () => void
+}
+export interface CompanionClientInfo {
+  clientId: string
+  displayName: string
+  clientVersion: string
+  pairedAt: string
+  capabilities: string[]
+  online: boolean
+}
+export interface CompanionStatus {
+  enabled: boolean
+  online: boolean
+  serverId: string
+  protocolVersion: string
+  port: number
+  activeVaultId: string | null
+  shareStudySnippets: boolean
+  capabilities: string[]
+  clients: CompanionClientInfo[]
+  companionDir: string
+}
+export interface CompanionInboundMessage {
+  socketId: string
+  clientId: string | null
+  message: { id: string; type: string; kind: string; payload: Record<string, unknown> }
+}
+export interface CompanionPairingRequest {
+  socketId: string
+  clientId: string
+  displayName: string
+  clientVersion: string
+  capabilities: string[]
+}
+export interface CompanionWakeupAction {
+  action: string
+  vaultId: string | null
+  id: string | null
+  deck: string | null
+  doc: string | null
+}
+export interface CompanionEnvelope {
+  id?: string
+  type: string
+  vaultId?: string
+  payload?: Record<string, unknown>
+  extensions?: Record<string, unknown>
+}
+export interface CompanionReply {
+  socketId: string
+  replyTo: string
+  type: string
+  payload?: Record<string, unknown>
+}
+export interface CompanionBridge {
+  status(): Promise<CompanionStatus>
+  enable(permissions?: { shareStudySnippets?: boolean }): Promise<CompanionStatus>
+  disable(): Promise<CompanionStatus>
+  setPermissions(patch: { shareStudySnippets?: boolean }): Promise<CompanionStatus>
+  listClients(): Promise<CompanionClientInfo[]>
+  revokeClient(clientId: string): Promise<CompanionClientInfo[]>
+  respondPairing(socketId: string, allow: boolean): Promise<boolean>
+  sendEvent(message: CompanionEnvelope): Promise<boolean>
+  request(message: CompanionEnvelope): Promise<unknown>
+  respond(reply: CompanionReply): Promise<boolean>
+  setActiveVault(folder: string): Promise<string | null>
+  pushOffline(payload: { activeVaultId: string | null; vaults: Record<string, unknown> }): Promise<boolean>
+  consumeWakeups(): Promise<CompanionWakeupAction[]>
+  markWakeupReady(): Promise<boolean>
+  onMessage(callback: (payload: CompanionInboundMessage) => void): () => void
+  onPairing(callback: (payload: CompanionPairingRequest) => void): () => void
+  onOnline(callback: (payload: { socketId: string; clientId: string; displayName: string; vaultId: string | null }) => void): () => void
+  onPermissions(callback: (payload: { shareStudySnippets: boolean }) => void): () => void
+  onWakeup(callback: (payload: CompanionWakeupAction) => void): () => void
+}
 export interface DesktopBridge {
   loadVault(): Promise<VaultSnapshot>
   chooseVault(): Promise<VaultSnapshot | null>
@@ -11,8 +155,13 @@ export interface DesktopBridge {
   importAsset(fileName: string, bytes: Uint8Array): Promise<string>
   readAsset(relativePath: string): Promise<Uint8Array>
   exportMarkdown(title: string, markdown: string): Promise<boolean>
+  copyText(text: string): Promise<boolean>
   onVaultChange(callback: () => void): () => void
   onBeforeClose(callback: () => Promise<void>): () => void
+  ocr: DesktopOcrBridge
+  pdfWindow: PdfWindowBridge
+  screenCapture: ScreenCaptureBridge
+  companion: CompanionBridge
 }
 declare global {
   interface Window { desktop?: DesktopBridge }

@@ -63,6 +63,12 @@ export interface Placement extends Position {
   /** 自由推导块（按行指纹定位，仅存于索引，不写入 Markdown）。 */
   derivationBlocks?: DerivationBlock[]
 }
+/** 连续摘录会话（PDF 侧栏按文档记忆，持久化于 index.json 的 documents[docId].pdfStreamSession）。 */
+export interface PdfStreamSession {
+  enabled: boolean
+  /** 上一次磁吸挂载点的 `Placement.id`（勿与 `FormulaAttachment.cardId` 的 `Segment.id` 混淆）。 */
+  lastSnappedPlacementId: string | null
+}
 export interface NoteDocument {
   id: string
   title: string
@@ -72,6 +78,8 @@ export interface NoteDocument {
   items: Placement[]
   /** 宣纸组框：把多张卡片打包成一个可折叠、可整体移动的视觉分组。 */
   frames?: CanvasFrame[]
+  /** 连续摘录会话状态（默认关闭且无挂载点时可省略）。 */
+  pdfStreamSession?: PdfStreamSession
   createdAt: string
   updatedAt: string
 }
@@ -123,10 +131,98 @@ export interface Workspace {
   segments: Record<string, Segment>
   links: Link[]
   history: HistoryEntry[]
+  /** 图码一体公式附件元数据（仅存索引，绝不写入 Markdown 正文）。 */
+  formulaAttachments?: Record<string, FormulaAttachment>
+  /** 学习伴侣 · 日程表（仅存索引，绝不写入 Markdown 正文）。 */
+  schedules?: Record<string, ScheduleItem>
+  /** 学习伴侣 · 闪卡卡组（仅存索引，绝不写入 Markdown 正文）。 */
+  flashcardDecks?: Record<string, FlashcardDeck>
+  /** 学习伴侣 · 复习闪卡（SM-2 SRS，仅存索引，绝不写入 Markdown 正文）。 */
+  flashcards?: Record<string, Flashcard>
 }
 export function emptyWorkspace(): Workspace {
   return { version: 1, documents: [], segments: {}, links: [], history: [] }
 }
+
+/** PDF 公式摘录的 PDF 来源定位（坐标/页码/哈希，仅存 `.chenxi/index.json`）。 */
+export interface FormulaAttachmentSource {
+  pdfHash: string
+  pdfPath: string
+  page: number
+  rect: [number, number, number, number]
+}
+export type FormulaOcrStatus = 'pending' | 'ready' | 'failed' | 'confirmed'
+export type FormulaDisplayMode = 'image' | 'latex'
+/** 一张「图码一体」公式卡片：以原图为主态，可一键转正为 LaTeX，也可随时切回原图。 */
+export interface FormulaAttachment {
+  id: string
+  /** 所属碎片 `Segment.id`。 */
+  cardId: string
+  /** 该唯一单行正文的指纹（复用 `slices.ts` 的 `fingerprint(line)`）。 */
+  lineHash: string
+  anchor?: SliceAnchor
+  source: FormulaAttachmentSource
+  /** 如 `assets/<hash>.png`。 */
+  cropAsset: string
+  ocrStatus: FormulaOcrStatus
+  displayMode: FormulaDisplayMode
+  candidateLatex?: string
+  equationTag?: string
+  updatedAt: string
+}
 export function uid(prefix: string): string {
   return `${prefix}-${globalThis.crypto.randomUUID()}`
+}
+
+// —— 学习伴侣：番茄钟 / 日程表 / 复习闪卡（仅存 `.chenxi/index.json`，不改写 Markdown）——
+
+/** 强 / 普通提醒模式，对齐 Kaguya `tasks.py` 的 `'normal' | 'strong'`。 */
+export type ScheduleReminderMode = 'normal' | 'strong'
+/** 日程关联的笔记定位（可选）。 */
+export interface ScheduleLink {
+  documentId?: string
+  segmentId?: string
+  label?: string
+}
+/** 一条日程 / 待办。`startAt` / `endAt` / `snoozedUntil` 均为带本地时区偏移的 ISO8601。 */
+export interface ScheduleItem {
+  id: string
+  title: string
+  startAt: string
+  endAt?: string | null
+  allDay?: boolean
+  leadMinutes?: number
+  reminderMode: ScheduleReminderMode
+  completed: boolean
+  completedAt?: string | null
+  snoozedUntil?: string | null
+  link?: ScheduleLink
+  createdAt: string
+  updatedAt: string
+}
+/** 一个闪卡卡组。 */
+export interface FlashcardDeck {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+}
+/** SM-2 复习评分。 */
+export type FlashcardRating = 'again' | 'hard' | 'good' | 'easy'
+/** 一张复习闪卡；`front` / `hint` / `back` 均严格 ≤ 300 字符（保留纯文本与 LaTeX 原文）。 */
+export interface Flashcard {
+  id: string
+  deckId: string
+  front: string
+  hint: string
+  back: string
+  reps: number
+  intervalDays: number
+  ease: number
+  lapses: number
+  dueAt: string
+  lastReviewedAt: string | null
+  reviewedToday: boolean
+  createdAt: string
+  updatedAt: string
 }

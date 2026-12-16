@@ -1,13 +1,19 @@
 import {
   emptyWorkspace,
+  type Flashcard,
+  type FlashcardDeck,
+  type FormulaAttachment,
   type HistoryEntry,
   type Link,
   type NoteDocument,
   type Placement,
+  type ScheduleItem,
   type Segment,
   type Workspace,
 } from './model'
-import { reanchor } from './slices'
+import { reanchor, slicePatch } from './slices'
+import { locateFormulaLine } from './formulaAttachments'
+import { clampFlashcardText } from './studyTools'
 import { buildReadingPlan } from './canvasGraph'
 import { getDocument, namedConcepts, rowRefsFor } from './workspace'
 
@@ -16,11 +22,19 @@ type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceA
 interface Index {
   version: 1
   order: string[]
-  documents: Partial<Record<string, Pick<NoteDocument, 'createdAt' | 'updatedAt' | 'pdfSource' | 'frames'>>>
+  documents: Partial<Record<string, Pick<NoteDocument, 'createdAt' | 'updatedAt' | 'pdfSource' | 'frames' | 'pdfStreamSession'>>>
   segments: Partial<Record<string, SegmentMeta>>
   placements: Partial<Record<string, PlacementMeta>>
   links: Link[]
   history: HistoryEntry[]
+  /** 图码一体公式附件元数据（仅存索引，绝不写入 Markdown）。 */
+  formulaAttachments?: Record<string, FormulaAttachment>
+  /** 学习伴侣 · 日程表（仅存索引，绝不写入 Markdown）。 */
+  schedules?: Record<string, ScheduleItem>
+  /** 学习伴侣 · 闪卡卡组（仅存索引，绝不写入 Markdown）。 */
+  flashcardDecks?: Record<string, FlashcardDeck>
+  /** 学习伴侣 · 复习闪卡（仅存索引，绝不写入 Markdown）。 */
+  flashcards?: Record<string, Flashcard>
 }
 const indexPath = '.chenxi/index.json'
 const tagBoundary = '<!-- chenxi:tags -->'
@@ -37,8 +51,8 @@ function readContent(text: string) {
 // The vault key is relative to the root. Standalone document exports also sit at that level.
 function assetLinks(text: string, toDisk: boolean) {
   return toDisk
-    ? text.replace(/(\]\(<?)assets\//g, '$1../assets/')
-    : text.replace(/(\]\(<?)\.\.\/assets\//g, '$1assets/')
+    ? text.replace(/(\]\(<?)(?:\.\/)?assets\//g, '$1../assets/')
+    : text.replace(/(\]\(<?)(?:\.\.\/|\.\/)?assets\//g, '$1assets/')
 }
 function sourceLine(segment: Segment, toDisk: boolean) {
   if (!segment.source) return ''
@@ -101,6 +115,14 @@ export function serializeWorkspace(ws: Workspace): Record<string, string> {
     placements: {},
     links: ws.links,
     history: ws.history,
+    ...(ws.formulaAttachments && Object.keys(ws.formulaAttachments).length
+      ? { formulaAttachments: ws.formulaAttachments }
+      : {}),
+    ...(ws.schedules && Object.keys(ws.schedules).length ? { schedules: ws.schedules } : {}),
+    ...(ws.flashcardDecks && Object.keys(ws.flashcardDecks).length
+      ? { flashcardDecks: ws.flashcardDecks }
+      : {}),
+    ...(ws.flashcards && Object.keys(ws.flashcards).length ? { flashcards: ws.flashcards } : {}),
   }
   for (const doc of ws.documents) {
     index.order.push(doc.id)
@@ -109,6 +131,9 @@ export function serializeWorkspace(ws: Workspace): Record<string, string> {
       updatedAt: doc.updatedAt,
       ...(doc.pdfSource ? { pdfSource: doc.pdfSource } : {}),
       ...(doc.frames ? { frames: doc.frames } : {}),
+      ...(doc.pdfStreamSession && (doc.pdfStreamSession.enabled || doc.pdfStreamSession.lastSnappedPlacementId)
+        ? { pdfStreamSession: doc.pdfStreamSession }
+        : {}),
     }
     const chunks = [`# ${doc.title}`]
     if (doc.description) chunks.push(writeContent(doc.description))
@@ -202,6 +227,55 @@ function readIndex(text?: string): Index {
     throw new Error('笔记库空间索引格式无效')
   return index
 }
+/** 过滤无效日程记录，保留字段完整的条目；无有效条目时返回 undefined。 */
+function sanitizeSchedules(value: unknown): Record<string, ScheduleItem> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, ScheduleItem> = {}
+  for (const [id, item] of Object.entries(value as Record<string, unknown>)) {
+    if (reservedKeys.has(id) || !item || typeof item !== 'object') continue
+    const record = item as ScheduleItem
+    if (typeof record.id !== 'string' || typeof record.title !== 'string' || typeof record.startAt !== 'string') continue
+    out[id] = {
+      ...record,
+      completed: Boolean(record.completed),
+      reminderMode: record.reminderMode === 'strong' ? 'strong' : 'normal',
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+/** 过滤无效卡组记录。 */
+function sanitizeDecks(value: unknown): Record<string, FlashcardDeck> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, FlashcardDeck> = {}
+  for (const [id, deck] of Object.entries(value as Record<string, unknown>)) {
+    if (reservedKeys.has(id) || !deck || typeof deck !== 'object') continue
+    const record = deck as FlashcardDeck
+    if (typeof record.id !== 'string' || typeof record.title !== 'string') continue
+    out[id] = { ...record }
+  }
+  return Object.keys(out).length ? out : undefined
+}
+/** 过滤无效闪卡，并把文本字段规整到 ≤ 300 字符；闪卡必须归属现存卡组。 */
+function sanitizeFlashcards(
+  value: unknown,
+  decks: Record<string, FlashcardDeck> | undefined,
+): Record<string, Flashcard> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, Flashcard> = {}
+  for (const [id, card] of Object.entries(value as Record<string, unknown>)) {
+    if (reservedKeys.has(id) || !card || typeof card !== 'object') continue
+    const record = card as Flashcard
+    if (typeof record.id !== 'string' || typeof record.front !== 'string' || typeof record.deckId !== 'string') continue
+    if (!decks || !decks[record.deckId]) continue
+    out[id] = {
+      ...record,
+      front: clampFlashcardText(record.front),
+      hint: clampFlashcardText(record.hint ?? ''),
+      back: clampFlashcardText(record.back ?? ''),
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
 export function parseWorkspace(files: Record<string, string>): Workspace {
   const index = readIndex(files[indexPath]),
     ws = emptyWorkspace(),
@@ -289,7 +363,7 @@ export function parseWorkspace(files: Record<string, string>): Workspace {
         const link = /\]\(<([^>]+)>\)/.exec(sourceText)?.[1]
         if (link) {
           const [, file, page] = /^(.*?)(?:#page=(\d+))?$/.exec(link)!
-          const sourcePath = file.replace(/^\.\.\/assets\//, 'assets/')
+          const sourcePath = file.replace(/^(?:\.\.\/|\.\/)?assets\//, 'assets/')
           const meta = segment.source
           segment.source = {
             ...(meta?.path === sourcePath ? meta : {}),
@@ -349,5 +423,27 @@ export function parseWorkspace(files: Record<string, string>): Workspace {
   }
   ws.links = index.links.filter((link) => ws.segments[link.a] && ws.segments[link.b])
   ws.history = index.history
+  // 公式附件：过滤失效记录，并把锚点对账到当前正文行（失效则平滑降级为无锚点）。
+  if (index.formulaAttachments) {
+    const attachments: Record<string, FormulaAttachment> = {}
+    for (const [id, attachment] of Object.entries(index.formulaAttachments)) {
+      if (reservedKeys.has(id) || !attachment || typeof attachment !== 'object' || !ws.segments[attachment.cardId])
+        continue
+      const line = locateFormulaLine(ws.segments[attachment.cardId], attachment)
+      const anchor = line !== undefined ? slicePatch(ws.segments[attachment.cardId], line).sliceAnchor : undefined
+      attachments[id] = {
+        ...attachment,
+        ...(anchor ? { anchor, lineHash: anchor.hash } : { anchor: undefined }),
+      }
+    }
+    if (Object.keys(attachments).length) ws.formulaAttachments = attachments
+  }
+  // 学习伴侣：日程 / 闪卡卡组 / 闪卡仅存索引，过滤保留字段完整的记录；闪卡必须归属现存卡组。
+  const schedules = sanitizeSchedules(index.schedules)
+  if (schedules) ws.schedules = schedules
+  const decks = sanitizeDecks(index.flashcardDecks)
+  if (decks) ws.flashcardDecks = decks
+  const flashcards = sanitizeFlashcards(index.flashcards, decks)
+  if (flashcards) ws.flashcards = flashcards
   return ws
 }

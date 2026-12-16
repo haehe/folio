@@ -7,7 +7,7 @@ function label(line: string): string {
     .replace(/^(?:[-*+>]+\s*|#{1,6}\s+|\d+[.)]\s+)/, '')
     .trim()
 }
-function fingerprint(line: string): string {
+export function fingerprint(line: string): string {
   const text = line.trim()
   let h = 2166136261
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
@@ -78,7 +78,7 @@ export function getSliceLine(segment: Segment, placement: Placement): number | u
   return found < 0 ? undefined : found
 }
 /** 在源正文中重新解析一个指纹锚点所在的行号（失效返回 `undefined`）。 */
-export function anchorLine(segment: Segment, anchor: SliceAnchor): number | undefined {
+export function anchorLine(segment: Pick<Segment, 'body'>, anchor: SliceAnchor): number | undefined {
   return resolve(segment.body.split('\n').map(fingerprint), anchor)
 }
 export function placementTitle(segment: Segment, placement: Placement): string {
@@ -86,7 +86,7 @@ export function placementTitle(segment: Segment, placement: Placement): string {
   return index === undefined ? segment.title : label(segment.body.split('\n')[index]) || segment.title
 }
 export function slicePatch(
-  segment: Segment,
+  segment: Pick<Segment, 'body'>,
   lineIndex: number | undefined,
 ): Pick<Partial<Placement>, 'slice' | 'sliceAnchor'> {
   const lines = segment.body.split('\n')

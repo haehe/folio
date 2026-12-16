@@ -100,7 +100,7 @@ async function handleExternal() {
   const token = ++externalReload
   if (saving) await saving
   const snapshot = await window.desktop!.loadVault()
-  if (token !== externalReload || snapshot.revision === revision) return
+  if (token !== externalReload || (snapshot.revision === revision && snapshot.path === state.path)) return
   if (saved !== state.ws) {
     clearTimeout(pending)
     report(new Error('源文件已被外部修改。请先导出当前文档，再重新读取本地文件。'))

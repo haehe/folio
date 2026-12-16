@@ -1,4 +1,6 @@
 .en-reader { align-self:stretch; flex:0 0 clamp(270px,32vw,480px); width:clamp(270px,32vw,480px); max-width:45vw; min-width:0; min-height:0; display:flex; flex-direction:column; border-inline-end:1px solid var(--en-line); background:var(--en-surface); overflow:hidden }
+.pdf-popout-shell { width:100vw; height:100vh; display:flex; flex-direction:column; overflow:hidden; background:var(--en-surface) }
+.pdf-popout-shell .en-reader { flex:1 1 auto; width:100%; max-width:none; height:100%; border-inline-end:0 }
 .en-reader-head { display:flex; gap:10px; align-items:center; padding:15px 16px; min-height:63px; border-bottom:1px solid var(--en-line) }
 .en-reader-icon { width:33px; height:36px; border-radius:8px }
 .en-reader-head>div:nth-child(2) { min-width:0; flex:1 }
@@ -27,6 +29,12 @@
 .en-pdf-text ::selection { background:color-mix(in srgb, var(--en-accent) 26%, transparent); color:transparent }
 .en-pdf-page.cropping,.en-pdf-page.cropping * { cursor:crosshair; user-select:none; touch-action:none }
 .en-pdf-mark { position:absolute; pointer-events:none; border:1px solid var(--en-accent); background:color-mix(in srgb, var(--en-accent) 22%, transparent); z-index:2 }
+.en-pdf-mark-pulse { animation:en-pdf-pulse 1.6s ease-in-out 1 }
+@keyframes en-pdf-pulse {
+  0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--en-accent) 55%, transparent); opacity:1 }
+  70% { box-shadow:0 0 0 14px color-mix(in srgb, var(--en-accent) 0%, transparent); opacity:.55 }
+  100% { box-shadow:0 0 0 0 transparent; opacity:1 }
+}
 .en-clipbar { min-height:40px; text-align:center; padding:7px 10px; color:var(--en-muted); border-top:1px solid var(--en-line); font-size:11px; line-height:25px }
 .en-clip-button { margin:auto; width:100%; display:flex; justify-content:center; align-items:center; gap:7px; cursor:grab; color:var(--en-accent); background:var(--en-soft); font:inherit; line-height:1.6; border:0; border-radius:7px; padding:6px 8px }
 .en-clip-button svg:last-child { margin-inline-start:auto }
@@ -37,3 +45,33 @@
 .en-pdf-text[data-main-rotation="90"] { transform:rotate(90deg) translateY(-100%) }
 .en-pdf-text[data-main-rotation="180"] { transform:rotate(180deg) translate(-100%,-100%) }
 .en-pdf-text[data-main-rotation="270"] { transform:rotate(270deg) translateX(-100%) }
+
+/* —— v0.4.1 连续浏览 + 拖动视图 —— */
+.en-pdf-slots { display:flex; flex-direction:column; align-items:center; gap:16px; }
+.en-pdf-page-slot { position:relative; flex:none; background:white; box-shadow:0 1px 5px #0002; }
+.en-pdf-page.panning { cursor:grab; user-select:none }
+.en-pdf-page.panning * { user-select:none }
+.en-reader-scroll.grabbing-cursor { cursor:grab; user-select:none }
+.en-reader-scroll.grabbing { cursor:grabbing !important }
+.en-reader-scroll.grabbing * { user-select:none; pointer-events:none }
+
+/* —— v0.4.1 屏幕任意位置截取遮罩 —— */
+.en-capture-overlay { position:fixed; inset:0; z-index:200; background:#000; display:flex; flex-direction:column; user-select:none; -webkit-user-select:none }
+.en-capture-stage { position:relative; flex:1; min-height:0; overflow:hidden; cursor:crosshair }
+.en-capture-image { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none }
+.en-capture-sel { position:absolute; border:1px solid #82a6b8; background:rgba(130,166,184,.18); box-shadow:0 0 0 9999px rgba(0,0,0,.35) }
+.en-capture-bar { display:flex; align-items:center; gap:8px; padding:10px 14px; background:#181b1d; color:#dad9d2; font-size:12px; border-top:1px solid #31373c; flex:none }
+.en-capture-mode { display:flex; align-items:center; gap:6px; padding:7px 11px; border-radius:6px; border:1px solid #31373c; color:#c6c9c4 }
+.en-capture-mode.active { background:#2a333a; color:#8fb3c4; border-color:#8fb3c4 }
+.en-capture-hint { margin-left:auto; color:#8c9398; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.en-capture-done { display:flex; align-items:center; gap:6px; padding:7px 13px; border-radius:6px; background:#2f4653; color:#f5f6f1 }
+.en-capture-close { display:grid; place-items:center; width:30px; height:30px; border-radius:6px; color:#c6c9c4 }
+.en-capture-close:hover { background:#2a2f32; color:#fff }
+
+/* —— v0.4.1 Web 预览：页内悬浮 PDF 面板 —— */
+.en-reader-floating { position:fixed; z-index:60; width:min(480px,92vw); height:min(680px,88vh); display:flex; flex-direction:column; resize:both; overflow:hidden; background:var(--en-surface); border:1px solid var(--en-line); border-radius:10px; box-shadow:0 18px 70px #10151930 }
+.en-reader-float-head { display:flex; align-items:center; gap:8px; padding:8px 10px; cursor:grab; flex:none; border-bottom:1px solid var(--en-line) }
+.en-reader-float-head:active { cursor:grabbing }
+.en-reader-float-head b { font-size:12px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.en-reader-floating .en-reader { width:100%; max-width:none; flex:1; min-height:0; border-inline-end:0 }
+

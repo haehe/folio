@@ -4,13 +4,39 @@ import { createPortal } from 'react-dom'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { Link2, X } from 'lucide-react'
-import { DEFAULT_ROW_REF_CONTEXT_LINES, extractRowContextWindow, plugins, type RowRefResolution } from '../core'
+import { DEFAULT_ROW_REF_CONTEXT_LINES, extractRowContextWindow, plugins, type FormulaAttachment, type RowRefResolution } from '../core'
+import { subscribeAssetsChanged } from '../services/assets'
 import { assetBlob, readLocalAsset } from './assets'
 import { buildCollapsedDerivationLatex } from './derivation'
+import { FormulaCornerBadge, FormulaLatexHover } from './FormulaAttachmentPopover'
 import './editor.css'
 
-function LocalImage({ path, alt }: { path: string; alt: string }) {
+/** 公式附件渲染所需的回调与数据，仅当传入时才显示图码一体微标 / 对照浮窗。 */
+export interface FormulaRenderProps {
+  formulaAttachments?: Record<string, FormulaAttachment>
+  onPromoteFormula?: (attachmentId: string) => void
+  onRetryFormula?: (attachmentId: string) => void
+  onRevertFormula?: (attachmentId: string) => void
+  onEditFormulaLatex?: (attachment: FormulaAttachment) => void
+  onOpenFormulaSource?: (attachment: FormulaAttachment) => void
+}
+
+function LocalImage({
+  path,
+  alt,
+  attachment,
+  onPromote,
+  onRetry,
+}: {
+  path: string
+  alt: string
+  attachment?: FormulaAttachment
+  onPromote?: (id: string) => void
+  onRetry?: (id: string) => void
+}) {
   const [image, setImage] = useState<{ path: string; url?: string }>()
+  const [assetVersion, setAssetVersion] = useState(0)
+  useEffect(() => subscribeAssetsChanged(() => setAssetVersion((version) => version + 1)), [])
   useEffect(() => {
     let disposed = false, url = ''
     readLocalAsset(path).then(bytes => {
@@ -19,11 +45,16 @@ function LocalImage({ path, alt }: { path: string; alt: string }) {
       setImage({ path, url })
     }).catch(() => { if (!disposed) setImage({ path }) })
     return () => { disposed = true; if (url) URL.revokeObjectURL(url) }
-  }, [path])
+  }, [path, assetVersion])
   if (image?.path !== path || !image.url) {
     return <span className="en-image-placeholder">{image?.path === path ? '附件未找到' : '正在读取图片'} · {alt || path.split('/').pop()}</span>
   }
-  return <img className="en-inline-image" src={image.url} alt={alt || '笔记图片'} loading="lazy" draggable={false}/>
+  return (
+    <span className="en-inline-image-wrap">
+      <img className={'en-inline-image' + (attachment ? ' en-formula-crop-img' : '')} src={image.url} alt={alt || '笔记图片'} loading="lazy" draggable={false}/>
+      {attachment && <FormulaCornerBadge attachment={attachment} onPromote={onPromote} onRetry={onRetry} />}
+    </span>
+  )
 }
 
 function Formula({ math, display = false }: { math: string; display?: boolean }) {
@@ -32,7 +63,27 @@ function Formula({ math, display = false }: { math: string; display?: boolean })
 }
 
 const token = /(!\[[^\]]*\]\((?:<[^>]+>|[^)]+)\)|\[\[[^\]\n]+\]\]|\$\$[\s\S]*?\$\$|(?<!\\)\$(?:\\.|[^$\n])+?\$|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|`[^`\n]+`|#[\p{L}\p{N}_/-]+)/gu
-export function InlineContent({ text, onConcept, displayInlineMath = false }: {text: string; onConcept?: (name: string) => void; displayInlineMath?: boolean}) {
+function attachmentForImage(formula: FormulaRenderProps | undefined, segmentId: string | undefined, path: string) {
+  return formula?.formulaAttachments
+    ? Object.values(formula.formulaAttachments).find(
+        (a) =>
+          a.cropAsset === path &&
+          a.displayMode === 'image' &&
+          (!segmentId || a.cardId === segmentId),
+      )
+    : undefined
+}
+function attachmentForLatex(formula: FormulaRenderProps | undefined, segmentId: string | undefined, latex: string) {
+  return formula?.formulaAttachments
+    ? Object.values(formula.formulaAttachments).find(
+        (a) =>
+          a.displayMode === 'latex' &&
+          (a.candidateLatex ?? '') === latex &&
+          (!segmentId || a.cardId === segmentId),
+      )
+    : undefined
+}
+export function InlineContent({ text, onConcept, displayInlineMath = false, formula, segmentId }: {text: string; onConcept?: (name: string) => void; displayInlineMath?: boolean; formula?: FormulaRenderProps; segmentId?: string}) {
   const parts: ReactNode[] = []
   let start = 0
   for (const match of text.matchAll(token)) {
@@ -42,12 +93,21 @@ export function InlineContent({ text, onConcept, displayInlineMath = false }: {t
     if (item.startsWith('![')) {
       const m = /^!\[([^\]]*)\]\(<?(.+?)>?\)$/.exec(item)!
       const path = m[2].replace(/^\.\//, '').replace(/^\.\.\/assets\//,'assets/')
-      node = <LocalImage path={path} alt={m[1]}/>
+      const attachment = attachmentForImage(formula, segmentId, path)
+      node = <LocalImage path={path} alt={m[1]} attachment={attachment} onPromote={formula?.onPromoteFormula} onRetry={formula?.onRetryFormula}/>
     } else if (item.startsWith('[[') || item[0] === '#') {
       const name = item[0] === '#' ? item.slice(1) : item.slice(2,-2)
       const label = item[0] === '#' ? item : name
       node = onConcept ? <button type="button" className="en-concept" onClick={e => { e.stopPropagation(); onConcept(name) }}>{label}</button> : <span className="en-concept">{label}</span>
-    } else if (item.startsWith('$$')) node = <Formula math={item.slice(2,-2)} display/>
+    } else if (item.startsWith('$$')) {
+      const latex = item.slice(2,-2).trim()
+      const attachment = attachmentForLatex(formula, segmentId, latex)
+      node = attachment ? (
+        <FormulaLatexHover attachment={attachment} onRevert={formula?.onRevertFormula} onEditLatex={formula?.onEditFormulaLatex} onOpenSource={formula?.onOpenFormulaSource}>
+          <Formula math={latex} display/>
+        </FormulaLatexHover>
+      ) : <Formula math={latex} display/>
+    }
     else if (item.startsWith('$')) node = <Formula math={(displayInlineMath ? '\\displaystyle ' : '') + item.slice(1,-1)}/>
     else if (item.startsWith('**') || item.startsWith('__')) node = <strong>{item.slice(2,-2)}</strong>
     else if (item.startsWith('*')) node = <em>{item.slice(1,-1)}</em>
@@ -178,7 +238,7 @@ function ExtensionBlock({render, text}: {render: (text: string) => HTMLElement; 
   return <div ref={element}/>
 }
 
-export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOpenRowRef, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES }: { text: string; onConcept?: (name:string)=>void; className?: string; rowRefs?: RowRefResolution[]; onOpenRowRef?: (segmentId: string, line?: number) => void; rowRefContextLines?: number }) {
+export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOpenRowRef, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, segmentId }: { text: string; onConcept?: (name:string)=>void; className?: string; rowRefs?: RowRefResolution[]; onOpenRowRef?: (segmentId: string, line?: number) => void; rowRefContextLines?: number; formula?: FormulaRenderProps; segmentId?: string }) {
   const [folded, setFolded] = useState<Set<number>>(new Set())
   const [shortened,setShortened] = useState<Set<number>>(new Set())
   // Preserve a multiline display formula as one row, while tracking the physical source line interval per block.
@@ -216,7 +276,7 @@ export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOp
     return <Fragment key={i}>
       <div className={'en-md-line' + (bullet ? ' en-md-bullet' : '')} style={depth ? { paddingInlineStart: depth * 14 } : undefined}>
         {children ? <button type="button" className="en-fold" aria-label={folded.has(i) ? '展开子块' : '折叠子块'} aria-expanded={!folded.has(i)} onClick={e => { e.stopPropagation(); setFolded(current => { const next = new Set(current); if (next.has(i)) next.delete(i); else next.add(i); return next }) }}>{folded.has(i) ? '▸' : '▾'}</button> : bullet && <span className="en-dot" aria-hidden="true">•</span>}
-        <div className={'en-md-text'+(shortened.has(i)?' en-shortened':'')}><div>{renderer ? <ExtensionBlock text={content} render={renderer.render}/> : collapsedLatex ? <Formula math={collapsedLatex} display/> : heading ? <strong><InlineContent text={heading[1]} onConcept={onConcept}/></strong> : <InlineContent text={content} onConcept={onConcept}/>}</div>{content.length>240 && !content.includes('![') && <button type="button" className="en-shorten" onClick={e=>{e.stopPropagation();setShortened(prev=>{const next=new Set(prev);if(next.has(i))next.delete(i);else next.add(i);return next})}}>{shortened.has(i)?'展开全文':'收起长段'}</button>}</div>
+        <div className={'en-md-text'+(shortened.has(i)?' en-shortened':'')}><div>{renderer ? <ExtensionBlock text={content} render={renderer.render}/> : collapsedLatex ? <Formula math={collapsedLatex} display/> : heading ? <strong><InlineContent text={heading[1]} onConcept={onConcept} formula={formula} segmentId={segmentId}/></strong> : <InlineContent text={content} onConcept={onConcept} formula={formula} segmentId={segmentId}/>}</div>{content.length>240 && !content.includes('![') && <button type="button" className="en-shorten" onClick={e=>{e.stopPropagation();setShortened(prev=>{const next=new Set(prev);if(next.has(i))next.delete(i);else next.add(i);return next})}}>{shortened.has(i)?'展开全文':'收起长段'}</button>}</div>
       </div>
       {refs.map(ref => <RowRefSubitem key={ref.refId} badge={ref} depth={depth} onOpen={onOpenRowRef} rowRefContextLines={rowRefContextLines}/>)}
     </Fragment>

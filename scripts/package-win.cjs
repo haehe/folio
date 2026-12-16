@@ -19,6 +19,30 @@ async function checksum(file) {
   for await (const chunk of createReadStream(file)) hash.update(chunk);
   return hash.digest('hex');
 }
+async function existsFile(target) {
+  try { return (await fs.stat(target)).isFile(); }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+/** 递归收集一组运行时模块及其全部生产依赖（不含 devDependencies）。 */
+async function collectRuntimeModules(entryNames) {
+  const collected = new Map();
+  const queue = [...entryNames];
+  while (queue.length) {
+    const name = queue.shift();
+    if (collected.has(name)) continue;
+    const source = path.join(root, 'node_modules', name);
+    let pkg;
+    try {
+      pkg = JSON.parse(await fs.readFile(path.join(source, 'package.json'), 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new Error(`打包缺少运行时依赖：${name}`);
+      throw error;
+    }
+    collected.set(name, source);
+    for (const dep of Object.keys(pkg.dependencies || {})) queue.push(dep);
+  }
+  return collected;
+}
 async function runtime() {
   await fs.mkdir(cache, { recursive: true });
   const file = path.join(cache, archive);
@@ -54,11 +78,16 @@ async function packageWindows() {
       filter: source => !source.endsWith('.d.ts') });
     await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: project.name, productName: '拾序',
       version: project.version, description: project.description, main: project.main }, null, 2));
+    for (const [name, source] of await collectRuntimeModules(['onnxruntime-node'])) {
+      await fs.cp(source, path.join(app, 'node_modules', name), { recursive: true });
+    }
     const notices = path.join(folder, 'resources', 'licenses');
     await fs.mkdir(notices);
     for (const module of ['react', 'react-dom', 'scheduler', 'lucide-react', 'katex', 'pdfjs-dist']) {
       await fs.copyFile(path.join(root, 'node_modules', module, 'LICENSE'), path.join(notices, `${module}.txt`));
     }
+    const ortLicense = path.join(root, 'node_modules', 'onnxruntime-node', 'LICENSE');
+    if (await existsFile(ortLicense)) await fs.copyFile(ortLicense, path.join(notices, 'onnxruntime-node.txt'));
     await fs.copyFile(path.join(__dirname, 'licenses', 'KaTeX-Fonts.txt'), path.join(notices, 'KaTeX-Fonts.txt'));
     if (process.platform === 'win32') execFileSync('tar.exe', ['-a', '-cf', stagedZip, 'Folio'], { cwd: directory });
     else execFileSync('zip', ['-q', '-r', '-6', stagedZip, 'Folio'], { cwd: directory });

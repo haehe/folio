@@ -52,7 +52,7 @@ import {
   placementTitle,
   resolveNonOverlappingPositions,
 } from '../core'
-import { MarkdownContent } from '../editor'
+import { MarkdownContent, type FormulaRenderProps } from '../editor'
 import { buildCollapsedDerivationLatex, collectFormulaLatex } from '../editor/derivation'
 import './canvas.css'
 import { IconButton, types } from './common'
@@ -95,6 +95,7 @@ type Props = {
   spacingScale?: number
   onRowDrop: (source: Placement, targetSegmentId: string, targetLineHint: number, targetText: string) => void
   clearFilter: () => void
+  formula?: FormulaRenderProps
 }
 type Drag = {
   id: string
@@ -977,7 +978,7 @@ export function Canvas(props: Props) {
               <h3>{placementTitle(s, p)}</h3>
               {!external && !props.titlesOnly && (
                 <div className={'card-body kind-' + s.kind}>
-                  <MarkdownContent text={preview(s)} />
+                  <MarkdownContent text={preview(s)} formula={props.formula} segmentId={s.id} />
                 </div>
               )}
               <div className="card-foot">

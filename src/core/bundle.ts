@@ -2,9 +2,13 @@ import { parseWorkspace, serializeWorkspace } from './markdown'
 import {
   uid,
   type CanvasFrame,
+  type Flashcard,
+  type FlashcardDeck,
+  type FormulaAttachment,
   type Link,
   type NoteDocument,
   type Placement,
+  type ScheduleItem,
   type Segment,
   type Workspace,
 } from './model'
@@ -16,12 +20,21 @@ export interface WorkspaceBundle {
   appVersion: string
   exportedAt: string
   files: Record<string, string>
+  assets?: Record<string, string>
 }
 
 export interface BundleStats {
   docs: number
   concepts: number
   segments: number
+  assets: number
+}
+
+export interface ExportWorkspaceBundleWithAssetsResult {
+  json: string
+  bundle: WorkspaceBundle
+  assetCount: number
+  skippedAssets: string[]
 }
 
 export interface MergeResult {
@@ -34,24 +47,184 @@ export interface MergeResult {
 
 const reservedKeys = new Set(['__proto__', 'prototype', 'constructor'])
 const filePathPattern = /^(documents|concepts)\/([^/]+)\.md$/i
+const assetPathPattern = /^assets\/([^/\\]+)$/i
 const indexPath = '.chenxi/index.json'
+const markdownAssetPattern = /!?\[[^\]]*\]\(\s*(<[^>\n]+>|[^)\n]+)\s*\)/g
+const inlineAssetPattern = /(?:\.\.\/|\.\/)?assets\/[^\s<>()'"`]+/g
+const exportableAssetPattern = /\.(?:png|jpg|jpeg|webp|gif|svg|bmp|avif|pdf)$/i
+const pdfAssetPattern = /\.pdf$/i
+
+function normalizeAssetPath(path: string | undefined): string | undefined {
+  if (!path) return undefined
+  const trimmed = path.trim().replace(/^["'`]+|["'`]+$/g, '')
+  let normalized = trimmed.replace(/^<+|>+$/g, '')
+  if (normalized.startsWith('./')) normalized = normalized.slice(2)
+  if (normalized.startsWith('../assets/')) normalized = normalized.slice(3)
+  if (!normalized.startsWith('assets/')) return undefined
+  if (normalized.includes('\\') || normalized.includes('..')) return undefined
+  const name = normalized.slice('assets/'.length)
+  if (!name || name.includes('/')) return undefined
+  if (reservedKeys.has(name)) return undefined
+  return normalized
+}
+
+function assetPathFromMarkdownTarget(target: string): string {
+  const trimmed = target.trim()
+  if (trimmed.startsWith('<') && trimmed.endsWith('>')) return trimmed.slice(1, -1)
+  return trimmed.split(/\s+/, 1)[0] ?? ''
+}
+
+function collectInlineAssetPaths(text: string | undefined, found: Set<string>) {
+  if (!text) return
+  const bareText = text.replace(markdownAssetPattern, (full, target: string) => {
+    const normalized = normalizeAssetPath(assetPathFromMarkdownTarget(target ?? ''))
+    if (normalized) found.add(normalized)
+    return ' '
+  })
+  for (const match of bareText.matchAll(inlineAssetPattern)) {
+    const normalized = normalizeAssetPath(match[0])
+    if (normalized) found.add(normalized)
+  }
+}
+
+function collectSourceAssetPath(path: string | undefined, found: Set<string>) {
+  const normalized = normalizeAssetPath(path)
+  if (normalized) found.add(normalized)
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function replaceTextAssetPaths(text: string, pathMap: ReadonlyMap<string, string>): string {
+  let next = text
+  for (const [from, to] of pathMap) {
+    next = next.replace(new RegExp(escapeRegExp(from), 'g'), to)
+    next = next.replace(new RegExp(escapeRegExp('../' + from), 'g'), '../' + to)
+  }
+  return next
+}
+
+function remapDirectAssetPath(path: string | undefined, pathMap: ReadonlyMap<string, string>): string | undefined {
+  if (!path) return path
+  const normalized = normalizeAssetPath(path)
+  if (!normalized) return path
+  const mapped = pathMap.get(normalized)
+  if (!mapped) return path
+  if (path.startsWith('./assets/')) return './' + mapped
+  return path.startsWith('../assets/') ? '../' + mapped : mapped
+}
+
+/** 收集工作区中被正文、来源和公式附件引用到的资源路径。 */
+export function collectWorkspaceAssetPaths(ws: Workspace): string[] {
+  const found = new Set<string>()
+  for (const segment of Object.values(ws.segments)) {
+    collectInlineAssetPaths(segment.body, found)
+    collectSourceAssetPath(segment.source?.path, found)
+  }
+  for (const doc of ws.documents) {
+    collectInlineAssetPaths(doc.description, found)
+    collectSourceAssetPath(doc.pdfSource?.path, found)
+    for (const item of doc.items) collectInlineAssetPaths(item.context, found)
+  }
+  for (const attachment of Object.values(ws.formulaAttachments ?? {})) {
+    collectSourceAssetPath(attachment.cropAsset, found)
+    collectSourceAssetPath(attachment.source.pdfPath, found)
+  }
+  return [...found].sort()
+}
+
+/** 兼容 Node / 浏览器的分块 Base64 编码。 */
+export function encodeBytesBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64')
+  if (typeof btoa !== 'function') throw new Error('当前环境不支持 Base64 编码')
+  const parts: string[] = []
+  const chunkSize = 0x6000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize))
+    let binary = ''
+    for (let i = 0; i < chunk.length; i++) binary += String.fromCharCode(chunk[i]!)
+    parts.push(btoa(binary))
+  }
+  return parts.join('')
+}
+
+/** 兼容 Node / 浏览器的分块 Base64 解码。 */
+export function decodeBytesBase64(b64: string): Uint8Array {
+  if (typeof b64 !== 'string') throw new Error('资源 Base64 内容无效')
+  if (typeof Buffer !== 'undefined') return new Uint8Array(Buffer.from(b64, 'base64'))
+  if (typeof atob !== 'function') throw new Error('当前环境不支持 Base64 解码')
+  const chunkSize = 0x8000
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (let offset = 0; offset < b64.length; offset += chunkSize) {
+    const chunk = atob(b64.slice(offset, offset + chunkSize))
+    const out = new Uint8Array(chunk.length)
+    for (let i = 0; i < chunk.length; i++) out[i] = chunk.charCodeAt(i)
+    total += out.length
+    chunks.push(out)
+  }
+  const merged = new Uint8Array(total)
+  let cursor = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, cursor)
+    cursor += chunk.length
+  }
+  return merged
+}
 
 /** 打包为格式化 JSON 字符串，供下载或复制。 */
-export function exportWorkspaceBundle(ws: Workspace, appVersion: string): string {
+export function exportWorkspaceBundle(ws: Workspace, appVersion: string, assets?: Record<string, string>): string {
   const bundle: WorkspaceBundle = {
     format: 'folio-workspace-bundle',
     version: 1,
     appVersion,
     exportedAt: new Date().toISOString(),
     files: serializeWorkspace(ws),
+    ...(assets && Object.keys(assets).length ? { assets } : {}),
   }
   return JSON.stringify(bundle, null, 2)
+}
+
+/** 同步导出 Markdown 文件，并异步补齐引用到的图片 / 小体积 PDF 资源。 */
+export async function exportWorkspaceBundleWithAssets(
+  ws: Workspace,
+  appVersion: string,
+  readAssetFn: (path: string) => Promise<Uint8Array>,
+  opts: { maxPdfBytes?: number } = {},
+): Promise<ExportWorkspaceBundleWithAssetsResult> {
+  const maxPdfBytes = opts.maxPdfBytes ?? 25 * 1024 * 1024
+  const assets: Record<string, string> = {}
+  const skippedAssets: string[] = []
+  for (const path of collectWorkspaceAssetPaths(ws)) {
+    if (!exportableAssetPattern.test(path)) continue
+    let bytes: Uint8Array
+    try {
+      bytes = await readAssetFn(path)
+    } catch {
+      skippedAssets.push(path)
+      continue
+    }
+    if (pdfAssetPattern.test(path) && bytes.byteLength > maxPdfBytes) {
+      skippedAssets.push(path)
+      continue
+    }
+    assets[path] = encodeBytesBase64(bytes)
+  }
+  const json = exportWorkspaceBundle(ws, appVersion, assets)
+  return {
+    json,
+    bundle: JSON.parse(json) as WorkspaceBundle,
+    assetCount: Object.keys(assets).length,
+    skippedAssets,
+  }
 }
 
 /** 严格校验并解析数据包，任何不安全或格式错误的输入都会抛出清晰的中文错误。 */
 export function parseWorkspaceBundle(raw: string): {
   bundle: WorkspaceBundle
   workspace: Workspace
+  assets: Record<string, Uint8Array>
   stats: BundleStats
 } {
   let parsed: unknown
@@ -85,14 +258,124 @@ export function parseWorkspaceBundle(raw: string): {
       throw new Error(`数据包包含不支持的路径：${path}`)
     }
   }
+  const assetsField = bundle.assets
+  const assets: Record<string, Uint8Array> = {}
+  if (assetsField !== undefined) {
+    if (typeof assetsField !== 'object' || assetsField === null || Array.isArray(assetsField)) {
+      throw new Error('数据包资源清单无效')
+    }
+    for (const [path, b64] of Object.entries(assetsField)) {
+      if (typeof b64 !== 'string') throw new Error(`数据包资源内容无效：${path}`)
+      const match = assetPathPattern.exec(path)
+      if (!match || reservedKeys.has(match[1]) || path.includes('..') || path.includes('\\')) {
+        throw new Error(`数据包资源路径不安全：${path}`)
+      }
+      try {
+        assets[path] = decodeBytesBase64(b64)
+      } catch {
+        throw new Error(`数据包资源解码失败：${path}`)
+      }
+    }
+  }
   const workspace = parseWorkspace(safeFiles)
   if (workspace.documents.length < 1) throw new Error('数据包至少需要包含一篇文档')
   const stats: BundleStats = {
     docs: workspace.documents.filter((doc) => doc.kind === 'document').length,
     concepts: workspace.documents.filter((doc) => doc.kind === 'concept').length,
     segments: Object.keys(workspace.segments).length,
+    assets: Object.keys(assets).length,
   }
-  return { bundle, workspace, stats }
+  return { bundle, workspace, assets, stats }
+}
+
+/** 导入端若重算资产路径，统一修正正文、来源与公式附件中的历史路径。 */
+export function remapWorkspaceAssetPaths(ws: Workspace, pathMap: Map<string, string> | Record<string, string>): Workspace {
+  const entries = pathMap instanceof Map ? [...pathMap.entries()] : Object.entries(pathMap)
+  if (!entries.length) return ws
+  const normalizedEntries = entries
+    .map(([from, to]) => [normalizeAssetPath(from), normalizeAssetPath(to)] as const)
+    .filter((entry): entry is readonly [string, string] => Boolean(entry[0] && entry[1]))
+  if (!normalizedEntries.length) return ws
+  const normalizedMap = new Map<string, string>(normalizedEntries)
+
+  const segments: Record<string, Segment> = {}
+  let changed = false
+  for (const [id, segment] of Object.entries(ws.segments)) {
+    const body = replaceTextAssetPaths(segment.body, normalizedMap)
+    const sourcePath = remapDirectAssetPath(segment.source?.path, normalizedMap)
+    const next: Segment =
+      body !== segment.body || sourcePath !== segment.source?.path
+        ? {
+            ...segment,
+            body,
+            ...(segment.source
+              ? {
+                  source: {
+                    ...segment.source,
+                    ...(sourcePath ? { path: sourcePath } : {}),
+                  },
+                }
+              : {}),
+          }
+        : segment
+    if (next !== segment) changed = true
+    segments[id] = next
+  }
+
+  const documents = ws.documents.map((doc) => {
+    const description = replaceTextAssetPaths(doc.description, normalizedMap)
+    const pdfPath = remapDirectAssetPath(doc.pdfSource?.path, normalizedMap)
+    const items = doc.items.map((item) => {
+      const context = item.context ? replaceTextAssetPaths(item.context, normalizedMap) : item.context
+      if (context === item.context) return item
+      changed = true
+      return { ...item, context }
+    })
+    if (description === doc.description && pdfPath === doc.pdfSource?.path && items.every((item, i) => item === doc.items[i])) {
+      return doc
+    }
+    changed = true
+    return {
+      ...doc,
+      description,
+      items,
+      ...(doc.pdfSource
+        ? {
+            pdfSource: {
+              ...doc.pdfSource,
+              ...(pdfPath ? { path: pdfPath } : {}),
+            },
+          }
+        : {}),
+    }
+  })
+
+  const formulaAttachments = ws.formulaAttachments
+    ? Object.fromEntries(
+        Object.entries(ws.formulaAttachments).map(([id, attachment]) => {
+          const cropAsset = remapDirectAssetPath(attachment.cropAsset, normalizedMap) ?? attachment.cropAsset
+          const pdfPath = remapDirectAssetPath(attachment.source.pdfPath, normalizedMap) ?? attachment.source.pdfPath
+          const next =
+            cropAsset !== attachment.cropAsset || pdfPath !== attachment.source.pdfPath
+              ? {
+                  ...attachment,
+                  cropAsset,
+                  source: { ...attachment.source, pdfPath },
+                }
+              : attachment
+          if (next !== attachment) changed = true
+          return [id, next]
+        }),
+      )
+    : undefined
+
+  if (!changed) return ws
+  return {
+    ...ws,
+    documents,
+    segments,
+    ...(formulaAttachments ? { formulaAttachments } : ws.formulaAttachments ? { formulaAttachments: ws.formulaAttachments } : {}),
+  }
 }
 
 const normalizeName = (text: string) => text.trim().normalize('NFC').toLocaleLowerCase()
@@ -285,8 +568,70 @@ export function mergeWorkspaces(current: Workspace, incoming: Workspace): MergeR
     history.push({ ...entry, documentId, segmentId, ...(targetId ? { targetId } : {}) })
   }
 
+  // 合并公式附件：重映射 cardId（与碎片 ID 同步）与附件 id，丢弃悬空记录。
+  const formulaAttachments: Record<string, FormulaAttachment> = { ...(current.formulaAttachments ?? {}) }
+  const faIds = new Set(Object.keys(formulaAttachments))
+  for (const [id, attachment] of Object.entries(incoming.formulaAttachments ?? {})) {
+    const cardId = segIdMap.get(attachment.cardId)
+    if (!cardId || !segments[cardId]) continue
+    let nextId = id
+    if (faIds.has(nextId)) nextId = fresh('fa', faIds)
+    faIds.add(nextId)
+    formulaAttachments[nextId] = { ...attachment, id: nextId, cardId }
+  }
+
+  // 重映射连续摘录挂载点（Placement.id），目标卡片不存在时优雅重置。
+  for (const inDoc of incoming.documents) {
+    if (skipped.has(inDoc.id)) continue
+    const session = inDoc.pdfStreamSession
+    if (!session) continue
+    const target = docById.get(mergeTarget.get(inDoc.id) ?? docIdMap.get(inDoc.id)!)!
+    const lastId = session.lastSnappedPlacementId ? placeIdMap.get(session.lastSnappedPlacementId) : null
+    const exists = lastId ? target.items.some((p) => p.id === lastId) : false
+    target.pdfStreamSession = { enabled: Boolean(session.enabled), lastSnappedPlacementId: exists ? lastId! : null }
+  }
+
+  // 合并学习伴侣：日程去重合并（同 id 保留现有）；闪卡卡组重映射 id，闪卡跟随卡组重映射并丢弃悬空。
+  const schedules: Record<string, ScheduleItem> = { ...(current.schedules ?? {}) }
+  const scheduleIds = new Set(Object.keys(schedules))
+  for (const [id, item] of Object.entries(incoming.schedules ?? {})) {
+    let nextId = id
+    if (scheduleIds.has(nextId)) nextId = fresh('sch', scheduleIds)
+    scheduleIds.add(nextId)
+    schedules[nextId] = { ...item, id: nextId }
+  }
+
+  const flashcardDecks: Record<string, FlashcardDeck> = { ...(current.flashcardDecks ?? {}) }
+  const deckIds = new Set(Object.keys(flashcardDecks))
+  const deckIdMap = new Map<string, string>()
+  for (const [id, deck] of Object.entries(incoming.flashcardDecks ?? {})) {
+    deckIdMap.set(id, id)
+    if (deckIds.has(id)) deckIdMap.set(id, fresh('deck', deckIds))
+  }
+  for (const [id, deck] of Object.entries(incoming.flashcardDecks ?? {})) {
+    const nextId = deckIdMap.get(id)!
+    deckIds.add(nextId)
+    flashcardDecks[nextId] = { ...deck, id: nextId }
+  }
+
+  const flashcards: Record<string, Flashcard> = { ...(current.flashcards ?? {}) }
+  const cardIds = new Set(Object.keys(flashcards))
+  for (const [id, card] of Object.entries(incoming.flashcards ?? {})) {
+    const deckId = deckIdMap.get(card.deckId)
+    if (!deckId || !flashcardDecks[deckId]) continue
+    let nextId = id
+    if (cardIds.has(nextId)) nextId = fresh('card', cardIds)
+    cardIds.add(nextId)
+    flashcards[nextId] = { ...card, id: nextId, deckId }
+  }
+
+  const workspace: Workspace = { version: 1, documents: resultDocs, segments, links, history }
+  if (Object.keys(formulaAttachments).length) workspace.formulaAttachments = formulaAttachments
+  if (Object.keys(schedules).length) workspace.schedules = schedules
+  if (Object.keys(flashcardDecks).length) workspace.flashcardDecks = flashcardDecks
+  if (Object.keys(flashcards).length) workspace.flashcards = flashcards
   return {
-    workspace: { version: 1, documents: resultDocs, segments, links, history },
+    workspace,
     addedDocs,
     updatedConcepts,
     skippedDocs,

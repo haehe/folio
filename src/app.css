@@ -158,6 +158,36 @@ p {
   color: var(--side-dim);
   padding: 4px 0 0 0;
 }
+.brand-collapse {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 5px;
+  color: var(--side-dim);
+  opacity: 0.72;
+}
+.brand-collapse:hover {
+  background: #2a3238;
+  color: #f0efe7;
+  opacity: 1;
+}
+.brand-collapse svg {
+  width: 16px;
+  height: 16px;
+}
+.side-nav .side-kbd {
+  margin-left: auto;
+  font-family: var(--font);
+  font-size: 9.5px;
+  color: var(--side-dim);
+  border: 1px solid #383e43;
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .sidebar-search {
   display: flex;
   align-items: center;
@@ -1725,6 +1755,44 @@ p {
   white-space: nowrap;
 }
 
+/* 偏好设置：公式识别引擎管理 */
+.ocr-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ocr-row label {
+  flex: 1;
+  margin-bottom: 0;
+}
+.ocr-download {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ocr-download-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ocr-download-line .muted {
+  flex: 1;
+  min-width: 120px;
+}
+.ocr-progress {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.ocr-progress-bar {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
 /* 偏好设置底部：版本信息与版本日志 */
 .version-foot {
   display: flex;
@@ -1984,3 +2052,132 @@ p {
   letter-spacing: 0.08em;
   margin-bottom: 6px;
 }
+
+/* —— v0.4.1 偏好设置：大类导航 + 细调面板双栏结构 —— */
+.settings-modal {
+  display: flex;
+  width: min(840px, 92vw);
+  height: min(620px, 84vh);
+  min-height: 320px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 18px 70px #10151924;
+  border-radius: 13px;
+  overflow: hidden;
+}
+.settings-nav {
+  width: 190px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 10px;
+  background: var(--paper);
+  border-right: 1px solid var(--line);
+}
+.settings-nav-title {
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+  padding: 4px 10px 12px;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.settings-nav-item svg {
+  width: 15px;
+  height: 15px;
+}
+.settings-nav-item:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.settings-nav-item.on {
+  background: var(--accent-light);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-nav-foot {
+  margin-top: auto;
+  padding: 10px 11px 2px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.settings-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.settings-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-panel-head h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.settings-panel-body {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 20px 22px;
+}
+.settings-panel-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 13px;
+}
+.settings-panel-body label.check-label {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  margin: 6px 0 13px;
+}
+.kbd {
+  display: inline-block;
+  background: var(--soft);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: var(--font);
+  font-size: 11px;
+}
+@media (max-width: 720px) {
+  .settings-modal {
+    flex-direction: column;
+    width: 92vw;
+  }
+  .settings-nav {
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 8px;
+  }
+  .settings-nav-title,
+  .settings-nav-foot {
+    display: none;
+  }
+  .settings-nav-item {
+    width: auto;
+  }
+}
+
