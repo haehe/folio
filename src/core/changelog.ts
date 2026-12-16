@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.5.3'
+export const APP_VERSION = '0.5.4'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,11 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.5.4',
+    title: '自动更新链路验证版本',
+    items: ['用于验证安装版从 v0.5.3 在线检测、增量下载与一键重启无损升级到 v0.5.4 的完整闭环。'],
+  },
   {
     version: '0.5.3',
     title: '修复安装版内测更新检查失败与镜像源生效',
