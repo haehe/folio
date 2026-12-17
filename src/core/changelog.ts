@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.6.0'
+export const APP_VERSION = '0.7.0'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,15 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.7.0',
+    title: '碎片画布散点/知识双模、全局概念检索与纯指针悬停预览',
+    items: [
+      '碎片画布新增「散点整理 / 知识梳理」双子模式：散点自由摆位与分类区分堆、隐藏连线与端口；知识梳理专注上下推导，配左侧可折叠待选框（一键全部收回 / 全部放上画布，支持拖拽上图）。',
+      '取消拖动贴卡与平行关系，改回悬停四方拖线端口（上=双卡合并、下=建立推导、左右=纵深关联），保留拖到书写页行的行级溯源；分类区升级为宣纸水彩极简视觉与 60fps 跟手整框拖动。',
+      '编辑器 `[[` 新增左侧全局概念检索浮层（实时过滤、上下键切换、Enter 插入、渐进展开义项上下文、一键新建概念/义项）；`[[概念]]` 词条新增纯指针悬停预览窗（视口级 portal、严格不留存）。',
+    ],
+  },
   {
     version: '0.6.0',
     title: '纸白黑蓝 UI 美化、全页成文旁注与 Chrome 伴读采摘台',

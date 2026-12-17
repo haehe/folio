@@ -1,6 +1,6 @@
 {
   "name": "shixu-folio",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "拾序 · 本地研究笔记工作台",
@@ -17,16 +17,11 @@
     "dist:win:dir": "npm run build && electron-builder --win --dir --x64 --publish never"
   },
   "dependencies": {
-    "@cortex-js/compute-engine": "^0.173.0",
-    "katex": "0.16.25",
-    "lucide-react": "0.468.0",
     "electron-updater": "^6.6.2",
-    "onnxruntime-node": "^1.31.1",
-    "pdfjs-dist": "4.10.38",
-    "react": "19.1.1",
-    "react-dom": "19.1.1"
+    "onnxruntime-node": "^1.31.1"
   },
   "devDependencies": {
+    "@cortex-js/compute-engine": "^0.173.0",
     "@types/katex": "^0.16.7",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
@@ -34,7 +29,12 @@
     "@vitejs/plugin-react": "^4.5.0",
     "electron": "45.5.0",
     "electron-builder": "^26.0.12",
+    "katex": "0.16.25",
+    "lucide-react": "0.468.0",
+    "pdfjs-dist": "4.10.38",
     "playwright-core": "^1.56.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
     "tsx": "^4.20.0",
     "typescript": "^5.8.3",
     "vite": "^6.4.1"

@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { Link2, X } from 'lucide-react'
-import { DEFAULT_ROW_REF_CONTEXT_LINES, extractRowContextWindow, plugins, type FormulaAttachment, type RowRefResolution } from '../core'
+import { DEFAULT_ROW_REF_CONTEXT_LINES, extractRowContextWindow, parseConceptLink, plugins, type FormulaAttachment, type RowRefResolution } from '../core'
 import { subscribeAssetsChanged } from '../services/assets'
 import { assetBlob, readLocalAsset } from './assets'
 import { buildCollapsedDerivationLatex } from './derivation/rows'
@@ -20,6 +20,15 @@ export interface FormulaRenderProps {
   onEditFormulaLatex?: (attachment: FormulaAttachment) => void
   onOpenFormulaSource?: (attachment: FormulaAttachment) => void
 }
+
+/** `[[概念]]` 悬停预览的解析结果（严格不访问磁盘，仅读当前 Workspace）。 */
+export interface ConceptPreview {
+  conceptTitle: string
+  sheetTitle?: string
+  lines: string[]
+  empty: boolean
+}
+export type ConceptPreviewResolver = (raw: string) => ConceptPreview | null
 
 function LocalImage({
   path,
@@ -83,7 +92,7 @@ function attachmentForLatex(formula: FormulaRenderProps | undefined, segmentId: 
       )
     : undefined
 }
-export function InlineContent({ text, onConcept, displayInlineMath = false, formula, segmentId }: {text: string; onConcept?: (name: string) => void; displayInlineMath?: boolean; formula?: FormulaRenderProps; segmentId?: string}) {
+export function InlineContent({ text, onConcept, displayInlineMath = false, formula, segmentId, resolveConceptPreview }: {text: string; onConcept?: (name: string) => void; displayInlineMath?: boolean; formula?: FormulaRenderProps; segmentId?: string; resolveConceptPreview?: ConceptPreviewResolver}) {
   const parts: ReactNode[] = []
   let start = 0
   for (const match of text.matchAll(token)) {
@@ -98,7 +107,17 @@ export function InlineContent({ text, onConcept, displayInlineMath = false, form
     } else if (item.startsWith('[[') || item[0] === '#') {
       const name = item[0] === '#' ? item.slice(1) : item.slice(2,-2)
       const label = item[0] === '#' ? item : name
-      node = onConcept ? <button type="button" className="en-concept" onClick={e => { e.stopPropagation(); onConcept(name) }}>{label}</button> : <span className="en-concept">{label}</span>
+      if (item.startsWith('[[') && name.includes('#')) {
+        // `[[概念#义项]]`：展示概念名 + 极简淡色义项角标，点击时把完整 `概念#义项` 传给 onConcept。
+        const link = parseConceptLink(item)
+        const raw = link.sheet ? `${link.concept}#${link.sheet}` : link.concept
+        node = (
+          <ConceptToken raw={raw} label={link.concept} sheet={link.sheet} onConcept={onConcept} resolveConceptPreview={resolveConceptPreview}/>
+        )
+      } else {
+        const raw = item[0] === '#' ? name : name
+        node = <ConceptToken raw={raw} label={label} onConcept={onConcept} resolveConceptPreview={resolveConceptPreview}/>
+      }
     } else if (item.startsWith('$$')) {
       const latex = item.slice(2,-2).trim()
       const attachment = attachmentForLatex(formula, segmentId, latex)
@@ -117,6 +136,84 @@ export function InlineContent({ text, onConcept, displayInlineMath = false, form
   }
   parts.push(text.slice(start))
   return <>{parts}</>
+}
+
+/**
+ * `[[概念]]` 词条：点击跳转概念页；悬停时通过 `createPortal` 在视口层展示纯指针预览窗。
+ * 严格不留存：`onMouseLeave` 立即清除预览（0ms 延迟、无任何留存定时器）；
+ * 预览窗容器 `pointer-events: none`，只要鼠标离开词条本体，预览立刻消失，绝不阻挡正文。
+ */
+function ConceptToken({ raw, label, sheet, onConcept, resolveConceptPreview }: { raw: string; label: string; sheet?: string; onConcept?: (name: string) => void; resolveConceptPreview?: ConceptPreviewResolver }) {
+  const [hover, setHover] = useState<{ preview: ConceptPreview; anchor: DOMRect } | null>(null)
+  const enter = (el: HTMLElement) => {
+    if (!resolveConceptPreview) return
+    const preview = resolveConceptPreview(raw)
+    setHover(preview ? { preview, anchor: el.getBoundingClientRect() } : null)
+  }
+  const leave = () => setHover(null)
+  const events = { onMouseEnter: (e: React.MouseEvent<HTMLElement>) => enter(e.currentTarget), onMouseLeave: leave }
+  return (
+    <>
+      {onConcept ? (
+        <button type="button" className="en-concept" {...events} onClick={e => { e.stopPropagation(); onConcept(raw) }}>
+          {label}
+          {sheet && <small className="en-concept-sheet">{sheet}</small>}
+        </button>
+      ) : (
+        <span className="en-concept" {...events}>
+          {label}
+          {sheet && <small className="en-concept-sheet">{sheet}</small>}
+        </span>
+      )}
+      {hover && <ConceptPreviewPopover preview={hover.preview} anchor={hover.anchor}/>}
+    </>
+  )
+}
+
+/** 视口级概念悬停预览窗：定位到词条附近并防溢出，纯只读、`pointer-events: none`。 */
+function ConceptPreviewPopover({ preview, anchor }: { preview: ConceptPreview; anchor: DOMRect }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const margin = 10
+    const w = el.offsetWidth
+    const h = el.offsetHeight
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const left = Math.max(margin, Math.min(anchor.left, vw - w - margin))
+    let top = anchor.bottom + 8
+    if (top + h > vh - margin) top = anchor.top - h - 8
+    if (top < margin) top = margin
+    setPos({ left, top })
+  }, [anchor.bottom, anchor.left, anchor.top, preview])
+  const lines = preview.lines.slice(0, 4)
+  return createPortal(
+    <div
+      ref={ref}
+      className="concept-hover-popover"
+      role="tooltip"
+      style={pos ? { left: pos.left, top: pos.top } : { left: anchor.left, top: anchor.bottom + 8 }}
+    >
+      <div className="concept-hover-head">
+        <span className="concept-hover-title">{preview.conceptTitle}</span>
+        {preview.sheetTitle && <span className="concept-hover-sheet">{preview.sheetTitle}</span>}
+      </div>
+      {preview.empty || !lines.length ? (
+        <div className="concept-hover-empty">尚无正文</div>
+      ) : (
+        <div className="concept-hover-body">
+          {lines.map((line, i) => (
+            <div key={i} className="concept-hover-line">
+              <InlineContent text={line} displayInlineMath/>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>,
+    document.body,
+  )
 }
 
 /** 行引用悬停状态管理：离开防抖 160ms，方便鼠标移入小窗内部滚动或点击跳转。 */
@@ -238,7 +335,7 @@ function ExtensionBlock({render, text}: {render: (text: string) => HTMLElement; 
   return <div ref={element}/>
 }
 
-export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOpenRowRef, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, segmentId }: { text: string; onConcept?: (name:string)=>void; className?: string; rowRefs?: RowRefResolution[]; onOpenRowRef?: (segmentId: string, line?: number) => void; rowRefContextLines?: number; formula?: FormulaRenderProps; segmentId?: string }) {
+export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOpenRowRef, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, segmentId, resolveConceptPreview }: { text: string; onConcept?: (name:string)=>void; className?: string; rowRefs?: RowRefResolution[]; onOpenRowRef?: (segmentId: string, line?: number) => void; rowRefContextLines?: number; formula?: FormulaRenderProps; segmentId?: string; resolveConceptPreview?: ConceptPreviewResolver }) {
   const [folded, setFolded] = useState<Set<number>>(new Set())
   const [shortened,setShortened] = useState<Set<number>>(new Set())
   // Preserve a multiline display formula as one row, while tracking the physical source line interval per block.
@@ -276,7 +373,7 @@ export function MarkdownContent({ text, onConcept, className = '', rowRefs, onOp
     return <Fragment key={i}>
       <div className={'en-md-line' + (bullet ? ' en-md-bullet' : '')} style={depth ? { paddingInlineStart: depth * 14 } : undefined}>
         {children ? <button type="button" className="en-fold" aria-label={folded.has(i) ? '展开子块' : '折叠子块'} aria-expanded={!folded.has(i)} onClick={e => { e.stopPropagation(); setFolded(current => { const next = new Set(current); if (next.has(i)) next.delete(i); else next.add(i); return next }) }}>{folded.has(i) ? '▸' : '▾'}</button> : bullet && <span className="en-dot" aria-hidden="true">•</span>}
-        <div className={'en-md-text'+(shortened.has(i)?' en-shortened':'')}><div>{renderer ? <ExtensionBlock text={content} render={renderer.render}/> : collapsedLatex ? <Formula math={collapsedLatex} display/> : heading ? <strong><InlineContent text={heading[1]} onConcept={onConcept} formula={formula} segmentId={segmentId}/></strong> : <InlineContent text={content} onConcept={onConcept} formula={formula} segmentId={segmentId}/>}</div>{content.length>240 && !content.includes('![') && <button type="button" className="en-shorten" onClick={e=>{e.stopPropagation();setShortened(prev=>{const next=new Set(prev);if(next.has(i))next.delete(i);else next.add(i);return next})}}>{shortened.has(i)?'展开全文':'收起长段'}</button>}</div>
+        <div className={'en-md-text'+(shortened.has(i)?' en-shortened':'')}><div>{renderer ? <ExtensionBlock text={content} render={renderer.render}/> : collapsedLatex ? <Formula math={collapsedLatex} display/> : heading ? <strong><InlineContent text={heading[1]} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview}/></strong> : <InlineContent text={content} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview}/>}</div>{content.length>240 && !content.includes('![') && <button type="button" className="en-shorten" onClick={e=>{e.stopPropagation();setShortened(prev=>{const next=new Set(prev);if(next.has(i))next.delete(i);else next.add(i);return next})}}>{shortened.has(i)?'展开全文':'收起长段'}</button>}</div>
       </div>
       {refs.map(ref => <RowRefSubitem key={ref.refId} badge={ref} depth={depth} onOpen={onOpenRowRef} rowRefContextLines={rowRefContextLines}/>)}
     </Fragment>

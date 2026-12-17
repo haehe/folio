@@ -7,12 +7,14 @@ import {
   Frame,
   GitMerge,
   Hand,
+  Inbox,
   Link2,
-  Magnet,
   Maximize,
   Minus,
   MoreHorizontal,
   MousePointer2,
+  PanelLeft,
+  PanelLeftOpen,
   Plus,
   Scan,
   ScrollText,
@@ -46,13 +48,14 @@ import type {
   Workspace,
 } from '../core'
 import {
-  alignParallelBlockPositions,
   computeBusRoutes,
+  computeFrameRect,
   computeLayeredLayout,
   computeLineage,
-  findMagnetTarget,
   placementTitle,
+  resolveDropFrameId,
   resolveNonOverlappingPositions,
+  type FrameRect,
 } from '../core'
 import { MarkdownContent, type FormulaRenderProps } from '../editor'
 import { buildCollapsedDerivationLatex, collectFormulaLatex } from '../editor/derivation'
@@ -68,18 +71,41 @@ const palette: Record<BubbleColor, string> = {
   rose: '#c9a294',
   peach: '#c2a483',
 }
+const frameColorLabels: Record<BubbleColor, string> = {
+  mint: '青葱',
+  sand: '秋沙',
+  lavender: '熏衣',
+  blue: '远山',
+  rose: '胭脂',
+  peach: '春桃',
+}
+function frameColorLabel(color: BubbleColor): string {
+  return frameColorLabels[color]
+}
 type DragSide = CanvasSnapSide
+export type CanvasMode = 'scatter' | 'knowledge'
 type Props = {
   links: Workspace['links']
   order?: string[]
   ws: Workspace
   doc: NoteDocument
   items: Placement[]
+  /** 当前文档 `knowledgeStaged === true` 的待选卡片（知识梳理模式左侧待选框）。 */
+  stagedItems?: Placement[]
   exploded: boolean
   titlesOnly: boolean
+  /** 碎片画布「散点整理 / 知识梳理」双子模式。 */
+  canvasMode: CanvasMode
+  onChangeCanvasMode: (mode: CanvasMode) => void
   onInspect: (p: Placement) => void
   onNew: (pos?: Position, draft?: Partial<SegmentDraft>) => void
   onMove: (id: string, x: number, y: number, altKey: boolean) => void
+  /** 散点整理模式下的自由移位（只写 `scatterPos`，绝不影响知识梳理 `x, y`）。 */
+  onScatterMove?: (positions: Map<string, Position>) => void
+  /** 散点整理模式下批量落位（整框拖动 / 撤销）。 */
+  onScatterApply?: (positions: Map<string, Position>) => void
+  /** 散点整理模式下落入 / 拖出分类区。 */
+  onScatterAssign?: (placementIds: string[], positions: Map<string, Position>, frameId: string | null) => void
   onRelate: (id: string, target: string, side: DragSide, heights: CardHeights) => void
   onReference: (id: string, pos: Position) => void
   onConceptReference: (id: string, pos: Position) => void
@@ -87,12 +113,20 @@ type Props = {
   onLink: (a: string, b: string, kind: LinkKind, label?: string) => void
   onUpdateLink: (a: string, b: string, patch: Partial<Pick<Link, 'kind' | 'label'>>) => void
   onRemoveLink: (a: string, b: string) => void
-  onCreateFrame: (title: string, memberIds: string[]) => void
+  onCreateFrame: (title: string, memberIds: string[], options?: { color?: BubbleColor; anchor?: Position }) => void
   onUpdateFrame: (frameId: string, patch: Partial<CanvasFrame>) => void
   onRemoveFrame: (frameId: string) => void
+  onAssignFrame?: (placementIds: string[], positions: Map<string, Position>, frameId: string | null) => void
   onToggleCollapse: (placementId: string) => void
   onApplyPositions: (positions: Map<string, Position>) => void
   onDetach: (placementId: string) => void
+  /** 左侧待选框：单卡收回 / 全部收回 / 全部放上画布 / 从待选框拖到画布。 */
+  onStagePlacements?: (placementIds: string[]) => void
+  onStageAll?: () => void
+  onReleaseAll?: () => void
+  onDropStaged?: (placementId: string, pos: Position) => void
+  /** 分类区成员 / 位置变动的 App 级撤销栈（当画布自身布局撤销栈为空时调用）。 */
+  onUndoFrame?: () => boolean
   layoutRequest?: number
   spacingScale?: number
   onRowDrop: (source: Placement, targetSegmentId: string, targetLineHint: number, targetText: string) => void
@@ -107,8 +141,6 @@ type Drag = {
   dy: number
   moved: boolean
   alt: boolean
-  target?: string
-  side: DragSide
   rowTarget?: { segmentId: string; line: number; text: string }
 }
 function preview(s: Segment) {
@@ -128,35 +160,33 @@ function preview(s: Segment) {
     .map((t) => t.replace(/^\s*[-*>]+\s*/, ''))
     .join(' ')
 }
-const sideLabel: Record<DragSide, string> = {
-  left: '平行并列 · 松开水平对齐',
-  right: '平行并列 · 松开水平对齐',
-  top: '松开拼接到前方',
-  bottom: '松开拼接到后方',
-}
-const edgeGlow: Record<DragSide, { dragged: DragSide; target: DragSide }> = {
-  left: { dragged: 'right', target: 'left' },
-  right: { dragged: 'left', target: 'right' },
-  top: { dragged: 'bottom', target: 'top' },
-  bottom: { dragged: 'top', target: 'bottom' },
+/** 悬停四方拖线端口的中文提示（松开时建立的关系）。 */
+const portHints: Record<DragSide, string> = {
+  top: '松开：双卡合并',
+  bottom: '松开：建立推导',
+  left: '松开：建立纵深关联',
+  right: '松开：建立纵深关联',
 }
 const clampZoom = (scale: number) => Math.max(0.25, Math.min(2.4, scale))
 type CanvasView = { scale: number; autoFit: boolean; pan: Position; pinchHeight?: number }
 
 export function Canvas(props: Props) {
-  const { ws, doc, items, exploded } = props
+  const { ws, doc, items, exploded, stagedItems = [] } = props
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 1000, h: 650 })
   const [{ scale, autoFit, pan, pinchHeight }, setView] = useState<CanvasView>({
     scale: 1, autoFit: true, pan: { x: 0, y: 0 },
   })
   const [tool, setTool] = useState<'pointer' | 'hand' | 'frame'>('pointer')
-  const [magnet, setMagnet] = useState(() => readOption('magnet', true)),
-    [drag, setDrag] = useState<Drag>()
+  const [drag, setDrag] = useState<Drag>()
+  const [trayOpen, setTrayOpen] = useState(() => readOption('knowledgeTray', true))
+  const [draggingFrame, setDraggingFrame] = useState(false)
   const [portDrag, setPortDrag] = useState<{ from: DragSide; segmentId: string; x: number; y: number }>()
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number }>()
   const [frameDraft, setFrameDraft] = useState<{ memberIds: string[]; x: number; y: number }>()
   const [frameTitle, setFrameTitle] = useState('宣纸组框')
+  const [frameColor, setFrameColor] = useState<BubbleColor>('blue')
+  const [dropFrameId, setDropFrameId] = useState<string | null>(null)
   const [linkEdit, setLinkEdit] = useState<{ a: string; b: string; x: number; y: number }>()
   const [selectedLink, setSelectedLink] = useState<{ a: string; b: string }>()
   const [linkLabel, setLinkLabel] = useState('')
@@ -166,7 +196,6 @@ export function Canvas(props: Props) {
   const [hoveredId, setHoveredId] = useState<string>()
   const [selectedId, setSelectedId] = useState<string>()
   const [ghost, setGhost] = useState<{ x: number; y: number; title: string }>()
-  const [frameDrag, setFrameDrag] = useState<{ frameId: string; dx: number; dy: number }>()
   const [semanticZoom, setSemanticZoom] = useState(false)
   const [framePortDrag, setFramePortDrag] = useState<{ frameId: string; x: number; y: number }>()
   const moving = useRef<Drag | undefined>(undefined)
@@ -175,20 +204,18 @@ export function Canvas(props: Props) {
   const marqueeRef = useRef<{ start: Position } | undefined>(undefined)
   const cards = useRef(new Map<string, HTMLElement>())
   const layoutUndo = useRef<Map<string, Position>[]>([])
-  const frameDragRef = useRef<{ frameId: string; start: Position; members: Map<string, Position> } | undefined>(undefined)
+  const frameDragRef = useRef<{
+    frameId: string
+    start: Position
+    empty: boolean
+    anchor?: Position
+    members: Map<string, Position>
+  } | undefined>(undefined)
   const rowHighlightRef = useRef<HTMLElement | undefined>(undefined)
   const handledLayoutRequest = useRef(props.layoutRequest ?? 0)
   const [heights, setHeights] = useState<Record<string, number>>({})
-  const [pendingParallel, setPendingParallel] = useState<{
-    sourceId: string
-    targetId: string
-    side: DragSide
-    x: number
-    y: number
-    dx: number
-    dy: number
-    alt: boolean
-  }>()
+  const frameBoxEls = useRef(new Map<string, HTMLElement>())
+  const frameDragOffset = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 })
   const resizeCards = useCallback(() => {
     setHeights((prev) => {
       const next = Object.fromEntries([...cards.current].map(([id, el]) => [id, el.offsetHeight]))
@@ -221,7 +248,6 @@ export function Canvas(props: Props) {
   }, [items, resizeCards])
   useEffect(() => {
     setView({ scale: 1, autoFit: true, pan: { x: 0, y: 0 } })
-    setPendingParallel(undefined)
   }, [doc.id, exploded])
   useEffect(() => {
     if (linkEdit && linkFocus) {
@@ -229,7 +255,11 @@ export function Canvas(props: Props) {
       setLinkFocus(false)
     }
   }, [linkEdit, linkFocus])
-  const rawBasePos = (p: Placement): Position => (exploded ? (p.capture ?? p.origin ?? p) : p)
+  const effectiveMode: CanvasMode = exploded ? 'knowledge' : props.canvasMode
+  const rawBasePos = (p: Placement): Position => {
+    if (exploded) return p.capture ?? p.origin ?? p
+    return effectiveMode === 'scatter' ? (p.scatterPos ?? { x: p.x, y: p.y }) : p
+  }
   const stackedBasePositions = exploded
     ? new Map(items.map((p) => [p.id, rawBasePos(p)]))
     : resolveNonOverlappingPositions(
@@ -245,25 +275,6 @@ export function Canvas(props: Props) {
   for (const frame of doc.frames ?? []) for (const id of frame.memberIds) frameIdOf.set(id, frame.id)
   const previewPositions = (() => {
     const next = new Map(items.map((p) => [p.id, basePos(p)]))
-    if (frameDrag) {
-      for (const p of items) {
-        if (frameIdOf.get(p.id) !== frameDrag.frameId) continue
-        const current = next.get(p.id)
-        if (current) next.set(p.id, { x: current.x + frameDrag.dx, y: current.y + frameDrag.dy })
-      }
-    }
-    if (!drag && pendingParallel) {
-      const selected = items.find((item) => item.id === pendingParallel.sourceId)
-      if (!selected) return next
-      const movingIds = selected.groupId
-        ? items.filter((item) => item.groupId === selected.groupId).map((item) => item.id)
-        : [selected.id]
-      for (const id of movingIds) {
-        const current = next.get(id)
-        if (current) next.set(id, { x: current.x + pendingParallel.dx, y: current.y + pendingParallel.dy })
-      }
-      return pendingParallel.alt ? next : alignParallelBlockPositions(doc, props.links, next, selected.id)
-    }
     if (!drag) return next
     const selected = items.find((item) => item.id === drag.id)
     if (!selected) return next
@@ -274,7 +285,7 @@ export function Canvas(props: Props) {
       const current = next.get(id)
       if (current) next.set(id, { x: current.x + drag.dx, y: current.y + drag.dy })
     }
-    return drag.alt ? next : alignParallelBlockPositions(doc, props.links, next, selected.id)
+    return next
   })()
   const position = (p: Placement): Position => previewPositions.get(p.id) ?? basePos(p)
   const points = items.map((p) => position(p))
@@ -380,10 +391,12 @@ export function Canvas(props: Props) {
         stack.push(kid)
       }
     }
-    for (const frame of doc.frames ?? []) {
-      if (!frame.collapsed) continue
-      for (const id of frame.memberIds) hidden.add(id)
-    }
+    // 折叠分类区仅在散点整理模式隐藏其成员；知识梳理模式不渲染大框，成员始终可见。
+    if (effectiveMode === 'scatter')
+      for (const frame of doc.frames ?? []) {
+        if (!frame.collapsed) continue
+        for (const id of frame.memberIds) hidden.add(id)
+      }
   }
   const descendantCount = (placementId: string) => {
     const seg = items.find((p) => p.id === placementId)?.segmentId
@@ -419,14 +432,28 @@ export function Canvas(props: Props) {
       ...frame,
       memberIds: frame.memberIds.filter((id) => visibleItems.some((p) => p.id === id)),
     }))
-    .filter((frame) => frame.memberIds.length > 0)
+    .filter((frame) => frame.memberIds.length > 0 || Boolean(frame.anchor))
+  // 分类区几何跟随整框拖动的提交态；拖动中由 DOM transform 直接跟手（GPU 合成），不在此处逐帧重算。
+  const framePosition = (p: Placement): Position => basePos(p)
+  const frameItems: Placement[] = visibleItems.map((p) => ({ ...p, ...framePosition(p) }))
+  const frameRects = new Map<string, FrameRect>()
+  for (const frame of frames)
+    frameRects.set(
+      frame.id,
+      computeFrameRect(
+        { ...frame, memberIds: frame.memberIds.filter((id) => visibleItems.some((p) => p.id === id)) },
+        frameItems,
+        heights,
+        WIDTH,
+      ),
+    )
   const collapsedSummaries = allFrames
     .filter((frame) => frame.collapsed)
     .map((frame) => {
       const members = doc.items.filter((p) => frame.memberIds.includes(p.id))
       const anchor = members.length
         ? { x: Math.min(...members.map((p) => basePos(p).x)), y: Math.min(...members.map((p) => basePos(p).y)) }
-        : { x: 35, y: 55 }
+        : (frame.anchor ?? { x: 35, y: 55 })
       return { frame, anchor, count: members.length }
     })
   const collapsedAnchors = new Map<string, Position>()
@@ -434,7 +461,7 @@ export function Canvas(props: Props) {
 
   const routePositions = new Map(items.map((p) => [p.id, collapsedAnchors.get(p.id) ?? position(p)]))
   const routes = computeBusRoutes(doc, props.links, heights, routePositions, {
-    isDragging: Boolean(drag || frameDrag),
+    isDragging: Boolean(drag || draggingFrame),
   })
   const linkFor = (a: string, b: string) => props.links.find((l) => l.a === a && l.b === b)
   const openLinkEdit = (a: string, b: string, x: number, y: number, focusLabel: boolean) => {
@@ -456,13 +483,12 @@ export function Canvas(props: Props) {
     : undefined
 
   function start(e: ReactPointerEvent, p?: Placement) {
-    setPendingParallel(undefined)
     if ((e.button !== 0 && e.button !== 1)) return
     const t = e.target as HTMLElement
     if (t.closest('button, input, a, .route-hit, .route-label, .link-pop, .frame-draft, .frame-head')) return
     if (p) setSelectedId(p.id)
     if (!p) closeLinkEdit()
-    if ((tool === 'frame' || e.shiftKey) && e.button === 0 && !p) {
+    if ((tool === 'frame' || e.shiftKey) && effectiveMode === 'scatter' && e.button === 0 && !p) {
       const at = world(e.clientX, e.clientY)
       marqueeRef.current = { start: at }
       setMarquee({ x1: at.x, y1: at.y, x2: at.x, y2: at.y })
@@ -479,7 +505,6 @@ export function Canvas(props: Props) {
         dy: 0,
         moved: false,
         alt: e.altKey,
-        side: 'left',
       }
     }
     box.current?.setPointerCapture(e.pointerId)
@@ -500,17 +525,21 @@ export function Canvas(props: Props) {
     setFramePortDrag({ frameId: frame.id, x: at.x, y: at.y })
     box.current?.setPointerCapture(e.pointerId)
   }
-  function startFrameDrag(e: ReactPointerEvent, frame: { id: string; memberIds: string[] }) {
-    if ((e.target as HTMLElement).closest('input, button, a')) return
+  /** 整框拖动：整个顶栏均可拖拽；用 GPU transform 直接跟手，拖动期间不触发 left/top 布局重排，也不逐像素重算连线。 */
+  function startFrameDrag(e: ReactPointerEvent, frame: CanvasFrame) {
+    if ((e.target as HTMLElement).closest('input, button, a, .frame-palette')) return
     e.stopPropagation()
     const members = doc.items.filter((p) => frame.memberIds.includes(p.id))
-    if (!members.length) return
     frameDragRef.current = {
       frameId: frame.id,
       start: { x: e.clientX, y: e.clientY },
+      empty: members.length === 0,
+      anchor: frame.anchor,
       members: new Map(members.map((p) => [p.id, basePos(p)])),
     }
-    setFrameDrag({ frameId: frame.id, dx: 0, dy: 0 })
+    frameDragOffset.current = { dx: 0, dy: 0 }
+    frameBoxEls.current.get(frame.id)?.classList.add('is-dragging-frame')
+    setDraggingFrame(true)
     box.current?.setPointerCapture(e.pointerId)
   }
   function rowUnderPoint(clientX: number, clientY: number) {
@@ -553,9 +582,16 @@ export function Canvas(props: Props) {
       return
     }
     if (frameDragRef.current) {
-      const dx = (e.clientX - frameDragRef.current.start.x) / zoom
-      const dy = (e.clientY - frameDragRef.current.start.y) / zoom
-      setFrameDrag({ frameId: frameDragRef.current.frameId, dx, dy })
+      const drag = frameDragRef.current
+      const dx = (e.clientX - drag.start.x) / zoom
+      const dy = (e.clientY - drag.start.y) / zoom
+      frameDragOffset.current = { dx, dy }
+      const el = frameBoxEls.current.get(drag.frameId)
+      if (el) el.style.transform = 'translate3d(' + dx + 'px,' + dy + 'px,0)'
+      for (const [id, base] of drag.members) {
+        const cardEl = cards.current.get(id)
+        if (cardEl) cardEl.style.transform = 'translate(' + (base.x + dx) + 'px,' + (base.y + dy) + 'px)'
+      }
       return
     }
     const d = moving.current
@@ -563,20 +599,10 @@ export function Canvas(props: Props) {
     if (!d.moved && Math.hypot(e.clientX - d.start.x, e.clientY - d.start.y) < 5) return
     if (exploded) return
     const liveHeights = currentHeights()
-    const dx = (e.clientX - d.start.x) / zoom,
-      dy = (e.clientY - d.start.y) / zoom
-      const group = items.find((i) => i.id === d.id)?.groupId
-      const draggedX = d.base.x + dx,
-        draggedY = d.base.y + dy
-      let target: Placement | undefined
-      let side: DragSide = 'left'
-      if (magnet) {
-        const snap = findMagnetTarget(items, stackedBasePositions, liveHeights, d.id, { x: draggedX, y: draggedY })
-        if (snap && (!group || items.find((p) => p.id === snap.targetId)?.groupId !== group)) {
-          target = items.find((p) => p.id === snap.targetId)
-          side = snap.side
-        }
-      }
+    const dx = (e.clientX - d.start.x) / zoom
+    const dy = (e.clientY - d.start.y) / zoom
+    const draggedX = d.base.x + dx
+    const draggedY = d.base.y + dy
     const rowHit = rowUnderPoint(e.clientX, e.clientY)
     let rowTarget: Drag['rowTarget']
     if (rowHit) {
@@ -592,8 +618,14 @@ export function Canvas(props: Props) {
       clearRowHighlight()
       setGhost(undefined)
     }
-    moving.current = { ...d, dx, dy, moved: true, alt: e.altKey, target: target?.id, side, rowTarget }
+    moving.current = { ...d, dx, dy, moved: true, alt: e.altKey, rowTarget }
     setDrag({ ...moving.current })
+    // 分类区实时命中（散点模式下用于分堆）：未触发行关联时给出高亮，带回滞防抖。
+    if (!rowTarget && frameRects.size) {
+      const h = liveHeights[d.id] || 180
+      const next = resolveDropFrameId(allFrames, frameIdOf.get(d.id) ?? null, { x: draggedX, y: draggedY, width: WIDTH, height: h }, Object.fromEntries(frameRects))
+      setDropFrameId(next)
+    } else setDropFrameId(null)
   }
   function end(cancel = false) {
     const d = moving.current
@@ -601,6 +633,7 @@ export function Canvas(props: Props) {
     panning.current = undefined
     setDrag(undefined)
     setGhost(undefined)
+    setDropFrameId(null)
     clearRowHighlight()
     if (!d || cancel) return
     const p = items.find((p) => p.id === d.id)
@@ -613,26 +646,30 @@ export function Canvas(props: Props) {
       props.onRowDrop(p, d.rowTarget.segmentId, d.rowTarget.line, d.rowTarget.text)
       return
     }
-    if (d.target) {
-      const liveHeights = currentHeights()
-      if (d.side === 'left' || d.side === 'right') {
-        const x = Math.round(d.base.x + d.dx)
-        const y = Math.round(d.base.y + d.dy)
-        const target = items.find((item) => item.id === d.target)
-        if (target) {
-          const t = basePos(target)
-          const sh = liveHeights[d.id] || 180
-          const th = liveHeights[target.id] || 180
-          const leftCard = Math.min(x, t.x)
-          const rightCard = Math.max(x, t.x)
-          const barX = (leftCard + WIDTH + rightCard) / 2
-          const barY = (Math.max(y, t.y) + Math.min(y + sh, t.y + th)) / 2
-          setPendingParallel({ sourceId: d.id, targetId: target.id, side: d.side, x: barX, y: barY, dx: d.dx, dy: d.dy, alt: d.alt })
-        } else props.onMove(d.id, x, y, d.alt)
-      } else {
-        props.onRelate(d.id, d.target, d.side, liveHeights)
+    const x = Math.round(d.base.x + d.dx)
+    const y = Math.round(d.base.y + d.dy)
+    const selected = items.find((item) => item.id === d.id)
+    const movingIds = selected?.groupId
+      ? items.filter((item) => item.groupId === selected.groupId).map((item) => item.id)
+      : [d.id]
+    const positions = new Map<string, Position>()
+    for (const id of movingIds) {
+      const current = previewPositions.get(id)
+      if (current) positions.set(id, { x: Math.round(current.x), y: Math.round(current.y) })
+    }
+    // 分类区命中（仅散点模式下渲染分类区大框）：命中变化则归类，否则自由落位。
+    const currentFrame = frameIdOf.get(d.id) ?? null
+    if (frameRects.size) {
+      const h = currentHeights()[d.id] || 180
+      const hit = resolveDropFrameId(allFrames, currentFrame, { x, y, width: WIDTH, height: h }, Object.fromEntries(frameRects))
+      if (hit !== currentFrame) {
+        if (effectiveMode === 'scatter') props.onScatterAssign?.(movingIds, positions, hit)
+        else props.onAssignFrame?.(movingIds, positions, hit)
+        return
       }
-    } else props.onMove(d.id, Math.round(d.base.x + d.dx), Math.round(d.base.y + d.dy), d.alt)
+    }
+    if (effectiveMode === 'scatter') props.onScatterMove?.(positions)
+    else props.onMove(d.id, x, y, d.alt)
   }
   function handlePointerUp(e: ReactPointerEvent) {
     if (porting.current) {
@@ -648,17 +685,17 @@ export function Canvas(props: Props) {
           at.y <= basePos(p).y + (heights[p.id] || 180) + 8,
       )
       if (target) {
-        const base = basePos(target),
-          h = heights[target.id] || 180
-        const relX = at.x - base.x,
-          relY = at.y - base.y
-        const kind: LinkKind =
-          relX < WIDTH * 0.25 || relX > WIDTH * 0.75 ? 'parallel' : relY < h * 0.5 ? 'derive' : 'hierarchy'
         if (port.frameId) {
+          // 分类区端口：把整框全部成员与目标建立推导连线。
           const members = doc.items.filter((p) => frameIdOf.get(p.id) === port.frameId)
           for (const member of members) if (member.segmentId !== target.segmentId) props.onLink(member.segmentId, target.segmentId, 'derive')
+        } else if (port.from === 'top') {
+          // 上端口：双卡上下合并（磁吸成文块），绝不建立平行关系。
+          props.onRelate(port.sourceId, target.id, 'top', currentHeights())
+        } else if (port.from === 'bottom') {
+          props.onLink(port.segmentId, target.segmentId, 'derive')
         } else {
-          props.onLink(port.segmentId, target.segmentId, kind)
+          props.onLink(port.segmentId, target.segmentId, 'hierarchy')
         }
       }
       setPortDrag(undefined)
@@ -668,16 +705,28 @@ export function Canvas(props: Props) {
     if (frameDragRef.current) {
       const drag = frameDragRef.current
       frameDragRef.current = undefined
-      const positions = new Map<string, Position>()
-      for (const [id, base] of drag.members) {
-        const current = frameDrag
-        positions.set(id, {
-          x: Math.round(base.x + (current ? current.dx : 0)),
-          y: Math.round(base.y + (current ? current.dy : 0)),
-        })
+      const { dx, dy } = frameDragOffset.current
+      frameDragOffset.current = { dx: 0, dy: 0 }
+      setDraggingFrame(false)
+      const el = frameBoxEls.current.get(drag.frameId)
+      if (el) {
+        el.classList.remove('is-dragging-frame')
+        el.style.transform = ''
       }
-      setFrameDrag(undefined)
-      props.onApplyPositions(positions)
+      const positions = new Map<string, Position>()
+      for (const [id, base] of drag.members) positions.set(id, { x: Math.round(base.x + dx), y: Math.round(base.y + dy) })
+      if (drag.empty) {
+        const rect = frameRects.get(drag.frameId)
+        const anchor = drag.anchor ?? (rect ? { x: rect.left, y: rect.top } : undefined)
+        if (anchor && (dx || dy))
+          props.onUpdateFrame(drag.frameId, { anchor: { x: Math.round(anchor.x + dx), y: Math.round(anchor.y + dy) } })
+      } else if (positions.size) {
+        // 松手一次性提交所有成员坐标与分类区锚点（散点模式只写 scatterPos）。
+        if (effectiveMode === 'scatter') props.onScatterApply?.(positions)
+        else props.onApplyPositions(positions)
+        if (drag.anchor && (dx || dy))
+          props.onUpdateFrame(drag.frameId, { anchor: { x: Math.round(drag.anchor.x + dx), y: Math.round(drag.anchor.y + dy) } })
+      }
       return
     }
     if (marqueeRef.current) {
@@ -691,8 +740,21 @@ export function Canvas(props: Props) {
     porting.current = undefined
     setPortDrag(undefined)
     setFramePortDrag(undefined)
+    const fd = frameDragRef.current
     frameDragRef.current = undefined
-    setFrameDrag(undefined)
+    frameDragOffset.current = { dx: 0, dy: 0 }
+    if (fd) {
+      const el = frameBoxEls.current.get(fd.frameId)
+      if (el) {
+        el.classList.remove('is-dragging-frame')
+        el.style.transform = ''
+      }
+      for (const id of fd.members.keys()) {
+        const cardEl = cards.current.get(id)
+        if (cardEl) cardEl.style.transform = ''
+      }
+    }
+    setDraggingFrame(false)
     marqueeRef.current = undefined
     setMarquee(undefined)
     end(true)
@@ -714,8 +776,16 @@ export function Canvas(props: Props) {
       .map((p) => p.id)
     if (memberIds.length >= 2) {
       setFrameTitle('宣纸组框')
+      setFrameColor('blue')
       setFrameDraft({ memberIds, x: x1, y: y1 - 40 })
     }
+  }
+  /** 在视口中心落下空分类区草稿，确认后创建带 anchor 与 color 的空分类区。 */
+  function newZoneDraft() {
+    const center = world(size.w / 2, size.h / 2)
+    setFrameTitle('分类区')
+    setFrameColor('blue')
+    setFrameDraft({ memberIds: [], x: center.x, y: center.y })
   }
   function reorder(scope: 'cluster' | 'global') {
     const before = new Map(items.map((p) => [p.id, { x: p.x, y: p.y }]))
@@ -733,7 +803,11 @@ export function Canvas(props: Props) {
   }
   function undoLayout() {
     const before = layoutUndo.current.pop()
-    if (before) props.onApplyPositions(before)
+    if (before) {
+      props.onApplyPositions(before)
+      return
+    }
+    props.onUndoFrame?.()
   }
   const undoRef = useRef(undoLayout)
   undoRef.current = undoLayout
@@ -753,11 +827,6 @@ export function Canvas(props: Props) {
     const onKey = (e: KeyboardEvent) => {
       const active = (e.target as HTMLElement)?.closest?.('input, textarea, select, [contenteditable=true]')
       if (active || document.querySelector('.modal-backdrop')) return
-      if (e.key === 'Escape' && pendingParallel) {
-        e.preventDefault()
-        setPendingParallel(undefined)
-        return
-      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault()
         undoRef.current()
@@ -770,16 +839,18 @@ export function Canvas(props: Props) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selectedLink, pendingParallel])
+  }, [selectedLink])
   const linkEditPos = linkEdit ? popupPos(linkEdit.x, linkEdit.y, -210, 8) : undefined
-  const pendingParallelPos = pendingParallel ? popupPos(pendingParallel.x, pendingParallel.y, -210, -120) : undefined
   const frameDraftPos = frameDraft ? popupPos(frameDraft.x, frameDraft.y, 0, 0) : undefined
   return (
     <div
       className={
-        'canvas ' +
+        'canvas canvas-mode-' +
+        effectiveMode +
+        ' ' +
         (tool === 'hand' ? 'pan-mode' : '') +
         (drag ? ' dragging-card' : '') +
+        (draggingFrame ? ' dragging-frame' : '') +
         (exploded ? ' exploded' : '') +
         (semanticZoom ? ' semantic' : '')
       }
@@ -803,8 +874,11 @@ export function Canvas(props: Props) {
         const pos = world(e.clientX, e.clientY)
         const clip = e.dataTransfer.getData('application/x-chenxi-pdf-clip'),
           id = e.dataTransfer.getData('application/x-folio-segment'),
-          concept = e.dataTransfer.getData('application/x-folio-concept')
-        if (clip) {
+          concept = e.dataTransfer.getData('application/x-folio-concept'),
+          staged = e.dataTransfer.getData('application/x-folio-staged')
+        if (staged && props.onDropStaged) {
+          props.onDropStaged(staged, pos)
+        } else if (clip) {
           try {
             props.onNew(pos, JSON.parse(clip))
           } catch {
@@ -815,24 +889,116 @@ export function Canvas(props: Props) {
         else if (id && ws.segments[id]) props.onReference(id, pos)
       }}
     >
+      {!exploded && (
+        <div className="canvas-mode-switch float-control" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className={effectiveMode === 'knowledge' ? 'on' : ''}
+            onClick={() => props.onChangeCanvasMode('knowledge')}
+          >
+            知识梳理
+          </button>
+          <button
+            type="button"
+            className={effectiveMode === 'scatter' ? 'on' : ''}
+            onClick={() => props.onChangeCanvasMode('scatter')}
+          >
+            散点整理
+          </button>
+        </div>
+      )}
+      {effectiveMode === 'knowledge' && (
+        <aside className={'knowledge-tray' + (trayOpen ? '' : ' collapsed')} onPointerDown={(e) => e.stopPropagation()}>
+          <div className="knowledge-tray-head">
+            <button
+              type="button"
+              className="tray-toggle"
+              title={trayOpen ? '折叠待选框' : '展开待选框'}
+              aria-label={trayOpen ? '折叠待选框' : '展开待选框'}
+              onClick={() => {
+                const nextOpen = !trayOpen
+                remember('knowledgeTray', nextOpen)
+                setTrayOpen(nextOpen)
+              }}
+            >
+              {trayOpen ? <PanelLeft size={14} /> : <PanelLeftOpen size={14} />}
+            </button>
+            {trayOpen && <span className="tray-title">待选框</span>}
+            {trayOpen && <span className="tray-count">{stagedItems.length}</span>}
+          </div>
+          {trayOpen && (
+            <>
+              {!exploded && (props.onStageAll || props.onReleaseAll) && (
+                <div className="tray-actions">
+                  <button type="button" className="tray-btn" onClick={() => props.onStageAll?.()}>
+                    全部收回待选框
+                  </button>
+                  <button type="button" className="tray-btn primary" onClick={() => props.onReleaseAll?.()}>
+                    全部放上画布
+                  </button>
+                </div>
+              )}
+              <div className="tray-list">
+                {stagedItems.length === 0 ? (
+                  <div className="tray-empty">暂无待选卡片</div>
+                ) : (
+                  stagedItems.map((p) => {
+                    const s = ws.segments[p.segmentId]
+                    if (!s) return null
+                    const frameId = frameIdOf.get(p.id)
+                    const frameInfo = frameId ? allFrames.find((f) => f.id === frameId) : undefined
+                    return (
+                      <div
+                        key={p.id}
+                        className="tray-card"
+                        draggable={!exploded && Boolean(props.onDropStaged)}
+                        title={s.title}
+                        onDragStart={(e) => {
+                          if (exploded || !props.onDropStaged) return
+                          e.dataTransfer.setData('application/x-folio-staged', p.id)
+                          e.dataTransfer.effectAllowed = 'move'
+                        }}
+                      >
+                        <span className={'tray-dot dot-' + (frameInfo?.color ?? s.color)} />
+                        <div className="tray-card-text">
+                          <div className="tray-card-title">{placementTitle(s, p)}</div>
+                          <div className="tray-card-summary">{preview(s)}</div>
+                        </div>
+                        {frameInfo && <span className="tray-frame-tag">{frameInfo.title}</span>}
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+      )}
       <div
         className="canvas-world"
         style={{ transform: 'translate(' + offset.x + 'px,' + offset.y + 'px) scale(' + zoom + ')' }}
       >
-        {frames.map((frame) => {
+        {effectiveMode === 'scatter' && frames.map((frame) => {
+          const base = frameRects.get(frame.id)
+          if (!base) return null
           const members = visibleItems.filter((p) => frame.memberIds.includes(p.id))
-          if (!members.length) return null
-          const xs = members.map((p) => position(p).x),
-            ys = members.map((p) => position(p).y)
-          const left = Math.min(...xs) - 18,
-            top = Math.min(...ys) - 36
-          const right = Math.max(...xs.map((x, i) => x + WIDTH)) + 18
-          const bottom = Math.max(...ys.map((y, i) => y + (heights[members[i].id] || 180))) + 18
+          const empty = members.length === 0
+          const isTarget = dropFrameId === frame.id
           return (
             <div
               key={frame.id}
-              className={'frame-box' + (frame.collapsed ? ' collapsed' : '')}
-              style={{ left, top, width: right - left, height: bottom - top }}
+              ref={(el) => {
+                if (el) frameBoxEls.current.set(frame.id, el)
+                else frameBoxEls.current.delete(frame.id)
+              }}
+              className={
+                'frame-box' +
+                (frame.collapsed ? ' collapsed' : '') +
+                ' frame-color-' + (frame.color ?? 'blue') +
+                (isTarget ? ' is-ink-target' : '') +
+                (empty ? ' is-empty' : '')
+              }
+              style={{ left: base.left, top: base.top, width: base.width, height: base.height }}
             >
               <div className="frame-head" onPointerDown={(e) => startFrameDrag(e, frame)}>
                 <SquareDashed size={13} />
@@ -840,22 +1006,44 @@ export function Canvas(props: Props) {
                   value={frame.title}
                   onChange={(e) => props.onUpdateFrame(frame.id, { title: e.target.value })}
                 />
-                <span className="frame-count">{frame.memberIds.length}</span>
+                <div className="frame-palette" role="group" aria-label="分类区配色">
+                  {(Object.keys(palette) as BubbleColor[]).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={'frame-dot dot-' + c + (frame.color === c ? ' on' : '')}
+                      title={'配色 · ' + frameColorLabel(c)}
+                      aria-label={'配色 · ' + frameColorLabel(c)}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        props.onUpdateFrame(frame.id, { color: c })
+                      }}
+                    />
+                  ))}
+                </div>
+                <span className="frame-count">{members.length}</span>
                 <button
-                  title={frame.collapsed ? '展开组框' : '折叠组框'}
+                  title={frame.collapsed ? '展开分类区' : '折叠分类区'}
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => props.onUpdateFrame(frame.id, { collapsed: !frame.collapsed })}
                 >
                   {frame.collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
                 </button>
-                <button title="解散组框" onClick={() => props.onRemoveFrame(frame.id)}>
+                <button
+                  title="解散分类区"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => props.onRemoveFrame(frame.id)}
+                >
                   <X size={14} />
                 </button>
               </div>
+              {empty && <div className="frame-empty-hint">拖拽碎片到此处归类</div>}
               <span className="frame-port frame-port-bottom" onPointerDown={(e) => startFramePort(e, frame, 'bottom')} />
             </div>
           )
         })}
-        {collapsedSummaries.map(({ frame, anchor, count }) => (
+        {effectiveMode === 'scatter' && collapsedSummaries.map(({ frame, anchor, count }) => (
           <div
             key={frame.id}
             className="frame-summary card"
@@ -876,7 +1064,8 @@ export function Canvas(props: Props) {
             </div>
           </div>
         ))}
-        <svg className="connections" aria-hidden="true">
+        {effectiveMode === 'knowledge' && (
+          <svg className="connections" aria-hidden="true">
           {routes.map((route) => {
             const link = linkFor(route.a, route.b)
             const canEditRoute = route.linkCount === 1
@@ -929,7 +1118,8 @@ export function Canvas(props: Props) {
               </g>
             )
           })}
-        </svg>
+          </svg>
+        )}
         {visibleItems.map((p) => {
           const s = ws.segments[p.segmentId]
           if (!s) return null
@@ -941,10 +1131,8 @@ export function Canvas(props: Props) {
           const children = descendantCount(p.id)
           const dimmed = focusMode && focusSegments && !focusSegments.has(p.segmentId) && hoveredId !== p.id
           const focused = focusMode && focusSegments && (focusSegments.has(p.segmentId) || hoveredId === p.id)
-          const isDragged = drag?.id === p.id && drag.target
-          const isTarget = drag?.target === p.id
-          const draggedEdge = isDragged ? edgeGlow[drag.side].dragged : undefined
-          const targetEdge = isTarget ? edgeGlow[drag.side].target : undefined
+          const frameId = frameIdOf.get(p.id)
+          const frameInfo = frameId ? allFrames.find((f) => f.id === frameId) : undefined
           return (
             <article
               key={p.id}
@@ -964,10 +1152,7 @@ export function Canvas(props: Props) {
                 s.kind +
                 (!exploded && p.groupId ? ' joined' : '') +
                 (drag?.id === p.id ? ' dragging' : '') +
-                (isTarget ? ' target' : '') +
                 (external ? ' reference' : '') +
-                (draggedEdge ? ' edge-glow-' + draggedEdge : '') +
-                (targetEdge ? ' edge-glow-' + targetEdge : '') +
                 (dimmed ? ' dimmed' : focused ? ' focused' : '')
               }
               style={{ transform: 'translate(' + pt.x + 'px,' + pt.y + 'px)', width: WIDTH }}
@@ -983,8 +1168,30 @@ export function Canvas(props: Props) {
                 }
               }}
             >
-              {!exploded && (!p.groupId || groupBottomId.get(p.groupId) === p.id) && (
-                <span className="card-port port-bottom" onPointerDown={(e) => startPort(e, p, 'bottom')} />
+              {effectiveMode === 'knowledge' && frameInfo && (
+                <span className={'card-frame-label frame-label-' + (frameInfo.color ?? 'blue')}>{frameInfo.title}</span>
+              )}
+              {effectiveMode === 'knowledge' && !exploded && (
+                <>
+                  <span className="card-port port-top" title="向上拖：双卡合并" onPointerDown={(e) => startPort(e, p, 'top')} />
+                  <span className="card-port port-bottom" title="向下拖：建立推导" onPointerDown={(e) => startPort(e, p, 'bottom')} />
+                  <span className="card-port port-left" title="向左拖：建立纵深关联" onPointerDown={(e) => startPort(e, p, 'left')} />
+                  <span className="card-port port-right" title="向右拖：建立纵深关联" onPointerDown={(e) => startPort(e, p, 'right')} />
+                </>
+              )}
+              {effectiveMode === 'knowledge' && !exploded && props.onStagePlacements && (
+                <button
+                  className="card-stage-tab"
+                  title="收回待选框"
+                  aria-label="收回待选框"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    props.onStagePlacements?.([p.id])
+                  }}
+                >
+                  <Inbox size={12} />
+                </button>
               )}
               {!exploded && p.groupId && (groupStackIndex.get(p.id) ?? 0) > 0 && (
                 <button
@@ -1053,12 +1260,6 @@ export function Canvas(props: Props) {
                   )}
                 </button>
               )}
-              {isTarget && (
-                <div className={'snap-indicator side-' + drag.side}>
-                  <Magnet size={13} />
-                  {sideLabel[drag.side]}
-                </div>
-              )}
             </article>
           )
         })}
@@ -1096,7 +1297,7 @@ export function Canvas(props: Props) {
               top: (portDrag?.y ?? framePortDrag!.y) + 16,
             }}
           >
-            松手建立推演 / 纵深 / 平行连线
+            {portDrag ? portHints[portDrag.from] : '松开：建立推导连线'}
           </div>
         )}
         {linkEdit &&
@@ -1164,43 +1365,6 @@ export function Canvas(props: Props) {
             </div>,
             document.body,
           )}
-        {pendingParallel &&
-          pendingParallelPos &&
-          createPortal(
-            <div
-              className="pending-parallel"
-              style={{ left: pendingParallelPos.x, top: pendingParallelPos.y }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="pop-title">建立平行关系？</div>
-              <div className="pop-desc">将这两张卡片左右并排，作为同一层级的平行参照。</div>
-              <div className="pending-parallel-actions">
-                <button
-                  className="pending-parallel-confirm"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    props.onRelate(pendingParallel.sourceId, pendingParallel.targetId, pendingParallel.side, currentHeights())
-                    setPendingParallel(undefined)
-                  }}
-                >
-                  建立平行关系
-                </button>
-                <button
-                  className="pending-parallel-cancel"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setPendingParallel(undefined)
-                  }}
-                >
-                  取消
-                </button>
-              </div>
-            </div>,
-            document.body,
-          )}
         {frameDraft &&
           frameDraftPos &&
           createPortal(
@@ -1210,28 +1374,50 @@ export function Canvas(props: Props) {
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="pop-title">命名宣纸组框</div>
+              <div className="pop-title">{frameDraft.memberIds.length ? '命名宣纸组框' : '新建分类区'}</div>
               <input
                 autoFocus
                 value={frameTitle}
                 onChange={(e) => setFrameTitle(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                    const title = frameTitle.trim() || (frameDraft.memberIds.length ? '宣纸组框' : '分类区')
+                    props.onCreateFrame(
+                      title,
+                      frameDraft.memberIds,
+                      frameDraft.memberIds.length ? { color: frameColor } : { color: frameColor, anchor: { x: frameDraft.x, y: frameDraft.y } },
+                    )
                     setFrameDraft(undefined)
                   }
                   if (e.key === 'Escape') setFrameDraft(undefined)
                 }}
               />
+              <div className="frame-color-row" role="group" aria-label="水墨配色">
+                {(Object.keys(palette) as BubbleColor[]).map((c) => (
+                  <button
+                    type="button"
+                    key={c}
+                    className={'frame-dot dot-' + c + (frameColor === c ? ' on' : '')}
+                    title={'水墨 · ' + frameColorLabel(c)}
+                    aria-label={'水墨 · ' + frameColorLabel(c)}
+                    onClick={() => setFrameColor(c)}
+                  />
+                ))}
+              </div>
               <div className="frame-draft-actions">
                 <button
                   onClick={(e) => {
                     e.stopPropagation()
-                    props.onCreateFrame(frameTitle.trim() || '宣纸组框', frameDraft.memberIds)
+                    const title = frameTitle.trim() || (frameDraft.memberIds.length ? '宣纸组框' : '分类区')
+                    props.onCreateFrame(
+                      title,
+                      frameDraft.memberIds,
+                      frameDraft.memberIds.length ? { color: frameColor } : { color: frameColor, anchor: { x: frameDraft.x, y: frameDraft.y } },
+                    )
                     setFrameDraft(undefined)
                   }}
                 >
-                  打包为组框
+                  {frameDraft.memberIds.length ? '打包为组框' : '创建分类区'}
                 </button>
                 <button
                   onClick={(e) => {
@@ -1290,23 +1476,19 @@ export function Canvas(props: Props) {
         <IconButton label="平移画布" className={tool === 'hand' ? 'tool-active' : ''} onClick={() => setTool('hand')}>
           <Hand />
         </IconButton>
-        <IconButton label="框选成组" className={tool === 'frame' ? 'tool-active' : ''} onClick={() => setTool('frame')}>
-          <Frame />
-        </IconButton>
+        {effectiveMode === 'scatter' && (
+          <IconButton label="框选成组" className={tool === 'frame' ? 'tool-active' : ''} onClick={() => setTool('frame')}>
+            <Frame />
+          </IconButton>
+        )}
+        {effectiveMode === 'scatter' && (
+          <IconButton label="新建分类区" onClick={newZoneDraft}>
+            <SquareDashed />
+          </IconButton>
+        )}
         <i />
         <IconButton label="在画布添加碎片" onClick={() => props.onNew()}>
           <Plus />
-        </IconButton>
-        <IconButton
-          label={magnet ? '关闭磁吸' : '启用磁吸'}
-          aria-pressed={magnet}
-          className={magnet ? 'magnetic' : ''}
-          onClick={() => {
-            remember('magnet', !magnet)
-            setMagnet(!magnet)
-          }}
-        >
-          <Magnet />
         </IconButton>
         <IconButton
           label="脉络聚光"
@@ -1316,13 +1498,17 @@ export function Canvas(props: Props) {
         >
           <Scan />
         </IconButton>
-        <i />
-        <IconButton label="理顺当前簇" onClick={() => reorder('cluster')}>
-          <GitMerge />
-        </IconButton>
-        <IconButton label="全局理序" onClick={() => reorder('global')}>
-          <Workflow />
-        </IconButton>
+        {effectiveMode === 'knowledge' && (
+          <>
+            <i />
+            <IconButton label="理顺当前簇" onClick={() => reorder('cluster')}>
+              <GitMerge />
+            </IconButton>
+            <IconButton label="全局理序" onClick={() => reorder('global')}>
+              <Workflow />
+            </IconButton>
+          </>
+        )}
       </div>
       {items.length > 0 && (
         <button

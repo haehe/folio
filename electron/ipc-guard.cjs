@@ -5,9 +5,9 @@
  * 因此绝不能通过 `url.origin` 判定来源，必须逐段比较 protocol / host / pathname。
  */
 
-const ALLOWED_VIEWS = ['app', 'pdf', 'capture'];
+const ALLOWED_VIEWS = ['app', 'pdf'];
 
-/** 从发送方事件判定其所属视图：`app`、`pdf`、`capture`；校验失败返回 `null`。 */
+/** 从发送方事件判定其所属视图：`app`、`pdf`；校验失败返回 `null`。 */
 function resolveSenderView(event, windows) {
   const wc = event?.sender;
   const frame = event?.senderFrame;

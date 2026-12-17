@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { DEFAULT_KEEP_LOCALES, pruneElectronLocales, pruneOnnxRuntimeBinaries } = require('./after-pack.cjs');
 
 const root = path.resolve(__dirname, '..');
 const { version } = require('electron/package.json');
@@ -85,6 +86,8 @@ async function packageWindows() {
     for (const [name, source] of await collectRuntimeModules(['onnxruntime-node'])) {
       await fs.cp(source, path.join(app, 'node_modules', name), { recursive: true });
     }
+    await pruneOnnxRuntimeBinaries(app, { platform: 'win32', arch: 'x64' });
+    await pruneElectronLocales(path.join(folder, 'locales'), DEFAULT_KEEP_LOCALES);
     const notices = path.join(folder, 'resources', 'licenses');
     await fs.mkdir(notices);
     for (const module of ['react', 'react-dom', 'scheduler', 'lucide-react', 'katex', 'pdfjs-dist']) {

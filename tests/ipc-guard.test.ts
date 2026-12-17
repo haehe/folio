@@ -17,13 +17,12 @@ function eventFor(wc: any, frame: any) {
   return { sender: wc, senderFrame: frame }
 }
 
-function windowsFrom(entries: { app?: string; pdf?: string; capture?: string }): { windows: any; wc: any; frame: any; app: any } {
+function windowsFrom(entries: { app?: string; pdf?: string }): { windows: any; wc: any; frame: any; app: any } {
   const app = entries.app !== undefined ? makeWindow(entries.app) : null
   const pdf = entries.pdf !== undefined ? makeWindow(entries.pdf) : null
-  const capture = entries.capture !== undefined ? makeWindow(entries.capture) : null
-  const self = app ?? pdf ?? capture
+  const self = app ?? pdf
   return {
-    windows: { app: app?.win ?? null, pdf: pdf?.win ?? null, capture: capture?.win ?? null },
+    windows: { app: app?.win ?? null, pdf: pdf?.win ?? null },
     wc: self?.wc,
     frame: self?.frame,
     app,
@@ -35,11 +34,11 @@ test('resolves app view for the main window URL', () => {
   assert.equal(resolveSenderView(eventFor(wc, frame), windows), 'app')
 })
 
-test('resolves pdf and capture views from query', () => {
+test('resolves pdf view from query and rejects removed capture view', () => {
   const pdf = windowsFrom({ pdf: 'chenxi://app/index.html?view=pdf' })
   assert.equal(resolveSenderView(eventFor(pdf.wc, pdf.frame), pdf.windows), 'pdf')
-  const capture = windowsFrom({ capture: 'chenxi://app/index.html?view=capture' })
-  assert.equal(resolveSenderView(eventFor(capture.wc, capture.frame), capture.windows), 'capture')
+  const capture = makeWindow('chenxi://app/index.html?view=capture')
+  assert.equal(resolveSenderView(eventFor(capture.wc, capture.frame), { app: capture.win, pdf: null }), null)
 })
 
 test('rejects wrong protocols', () => {
@@ -125,7 +124,7 @@ test('createBinder allows copy-text from app and pdf with exact text args', () =
   assert.deepEqual(received, ['alpha', 'beta'])
 })
 
-test('createBinder rejects copy-text from capture view', () => {
+test('createBinder rejects copy-text from removed capture view', () => {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
   const fakeIpc = { handle: (channel: string, fn: any) => handlers.set(channel, fn) }
   const app = makeWindow('chenxi://app/index.html')

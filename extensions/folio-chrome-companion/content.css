@@ -1,4 +1,3 @@
-.folio-ink-pill,
 .folio-selection-pill {
   position: fixed;
   z-index: 2147483647;
@@ -15,15 +14,10 @@
   backdrop-filter: blur(10px);
 }
 
-.folio-ink-pill {
-  bottom: 20px;
-}
-
 .folio-selection-pill {
   padding: 8px 10px;
 }
 
-.folio-ink-pill button,
 .folio-selection-pill button {
   border: 0;
   border-radius: 999px;
@@ -34,13 +28,11 @@
   font: inherit;
 }
 
-.folio-ink-pill .folio-ghost,
 .folio-selection-pill .folio-ghost {
   background: rgba(30, 31, 36, 0.08);
   color: #2f251a;
 }
 
-.folio-ink-pill strong,
 .folio-selection-pill strong {
   font-weight: 600;
 }

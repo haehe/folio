@@ -4,6 +4,7 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 const { build, Platform, Arch } = require('electron-builder')
 const { version } = require('../package.json')
+const { DEFAULT_KEEP_LOCALES, pruneElectronLocales, pruneOnnxRuntimeBinaries } = require('./after-pack.cjs')
 
 const root = path.resolve(__dirname, '..')
 const run = (tool, args) => execFileSync(tool, args, { stdio: 'inherit' })
@@ -28,6 +29,7 @@ async function packageMac() {
       appId: 'cn.folio.notes.local-test',
       extraMetadata: { folioChannel: 'local-test' },
       electronDist: path.join(root, 'node_modules/electron/dist'),
+      electronLanguages: DEFAULT_KEEP_LOCALES,
       npmRebuild: false,
       directories: { output },
       files: [
@@ -48,6 +50,8 @@ async function packageMac() {
   })
   const folder = path.join(output, 'mac-arm64')
   const app = path.join(folder, productName + '.app')
+  await pruneOnnxRuntimeBinaries(path.join(app, 'Contents', 'Resources', 'app.asar.unpacked'), { platform: 'darwin', arch: Arch.arm64 })
+  await pruneElectronLocales(path.join(app, 'Contents', 'Frameworks', 'Electron Framework.framework', 'Versions', 'A', 'Resources', 'locales'), DEFAULT_KEEP_LOCALES)
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app])
   await fs.symlink('/Applications', path.join(folder, 'Applications'))
   const dmg = path.join(output, 'Folio-' + version + '-mac-arm64-local.dmg')

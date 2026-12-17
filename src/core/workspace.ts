@@ -1,6 +1,7 @@
 import {
   emptyWorkspace,
   uid,
+  type BubbleColor,
   type CanvasFrame,
   type DerivationBlock,
   type DocumentKind,
@@ -50,13 +51,16 @@ export function getDocument(ws: Workspace, id: string): NoteDocument {
   if (!doc) throw new Error('找不到此文档')
   return doc
 }
-/** 过滤组框中已不存在的成员，并清理空组框。 */
+/**
+ * 过滤组框中已不存在的成员，并清理空组框。
+ * 旧版无 `anchor` 的组框在成员清空时仍被清除（向下兼容）；带 `anchor` 的空分类区被保留。
+ */
 function pruneFrames(doc: NoteDocument): NoteDocument {
   if (!doc.frames?.length) return doc
   const ids = new Set(doc.items.map((p) => p.id))
   const frames = doc.frames
     .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => ids.has(id)) }))
-    .filter((frame) => frame.memberIds.length > 0)
+    .filter((frame) => frame.memberIds.length > 0 || Boolean(frame.anchor))
   return frames.length ? { ...doc, frames } : { ...doc, frames: undefined }
 }
 /** 手动移动 / 拆离 / 删除某卡片时，若它正是连续摘录挂载点，则优雅重置挂载点。 */
@@ -151,9 +155,30 @@ export function editDocument(
   if (patch.title !== undefined && !patch.title.trim()) throw new Error('请输入文档名称')
   return replaceDocument(ws, { ...getDocument(ws, documentId), ...patch })
 }
+/**
+ * 解析 `[[概念]]` / `[[概念#义项]]` / `[[概念#义项|显示名]]`：
+ * - `[[概念#义项]]` → `{ concept: '概念', sheet: '义项' }`；
+ * - `[[概念]]` → `{ concept: '概念', sheet: undefined }`（主定义）；
+ * - 带别名时剥离 `|` 后部分，仅取概念名与义项名。
+ */
+export function parseConceptLink(raw: string): { concept: string; sheet?: string } {
+  const inner = raw
+    .trim()
+    .replace(/^\[\[/, '')
+    .replace(/\]\]$/, '')
+    .split('|')[0]!
+    .trim()
+  const hash = inner.indexOf('#')
+  if (hash < 0) return { concept: inner }
+  const concept = inner.slice(0, hash).trim()
+  const sheet = inner.slice(hash + 1).trim()
+  return sheet ? { concept, sheet } : { concept }
+}
 export function namedConcepts(segment: Pick<Segment, 'title' | 'body' | 'tags'>): string[] {
   const plain = `${segment.title}\n${segment.body}`.replace(/```[\s\S]*?```|`[^`\n]*`/g, '')
-  const wiki = Array.from(plain.matchAll(/\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]/g), (m) => m[1].trim())
+  const wiki = Array.from(plain.matchAll(/\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]/g), (m) =>
+    parseConceptLink(`[[${m[1]}]]`).concept,
+  )
   const tags = Array.from(plain.matchAll(/(?:^|[\s（(，,])#([\p{L}\p{N}_/-]+)/gu), (m) => m[1])
   return [
     ...new Set([...segment.tags.map((x) => x.trim().replace(/^#/, '')), ...tags, ...wiki].filter(Boolean)),
@@ -304,6 +329,8 @@ export function referenceConcept(
     (p) => !p.reference && key(ws.segments[p.segmentId].title) === key(concept.title),
   )
   if (definition) return referenceSegment(ws, documentId, definition.segmentId, position)
+  const fallback = concept.items.find((p) => !p.reference && ws.segments[p.segmentId]?.documentId === conceptId)
+  if (fallback) return referenceSegment(ws, documentId, fallback.segmentId, position)
   const next = addSegment(ws, conceptId, { title: concept.title, body: concept.description })
   const source = getDocument(next, conceptId).items.at(-1)!
   return referenceSegment(next, documentId, source.segmentId, position)
@@ -518,6 +545,191 @@ export function conceptEntries(ws: Workspace, name: string): Segment[] {
       ),
   )
 }
+/** 提取某碎片中所有 `[[概念]]` / `[[概念#义项]]` / `#概念` 引用（已剥离别名）。 */
+function segmentConceptRefs(segment: Pick<Segment, 'title' | 'body' | 'tags'>): Array<{ concept: string; sheet?: string }> {
+  const plain = `${segment.title}\n${segment.body}`.replace(/```[\s\S]*?```|`[^`\n]*`/g, '')
+  const wiki = Array.from(plain.matchAll(/\[\[([^\[\]\n|]+)(?:\|[^\[\]\n]+)?\]\]/g), (m) =>
+    parseConceptLink(`[[${m[1]}]]`),
+  )
+  const tags = Array.from(plain.matchAll(/(?:^|[\s（(，,])#([\p{L}\p{N}_/-]+)/gu), (m) => ({ concept: m[1]! }))
+  const declared = segment.tags.map((t) => ({ concept: t.trim().replace(/^#/, '') }))
+  return [...wiki, ...tags, ...declared].filter((ref) => ref.concept)
+}
+/** 判定某碎片是否按义项隔离地引用了指定概念。 */
+function referencesConceptSheet(
+  segment: Segment,
+  conceptTitle: string,
+  sheetTitle?: string,
+): boolean {
+  const target = key(conceptTitle)
+  const refs = segmentConceptRefs(segment).filter((ref) => key(ref.concept) === target)
+  if (!refs.length) return false
+  if (sheetTitle === undefined) return true
+  const main = key(sheetTitle) === target
+  if (main)
+    return refs.some((ref) => ref.sheet === undefined || key(ref.sheet) === key(sheetTitle))
+  return refs.some((ref) => ref.sheet !== undefined && key(ref.sheet) === key(sheetTitle))
+}
+/**
+ * 返回引用某概念（可按义项隔离）的**外部碎片**，不含该概念自身拥有的 Sheet 碎片。
+ * - `sheetTitle` 缺省：所有引用该概念的外部碎片（「全部关联出处」）；
+ * - `sheetTitle` 非主定义：仅精确匹配 `[[概念#义项]]`；
+ * - `sheetTitle` 为主定义：匹配显式指向该义项以及未指义项的 `[[概念]]` / `#概念`。
+ */
+export function conceptSheetEntries(ws: Workspace, conceptTitle: string, sheetTitle?: string): Segment[] {
+  const concept = ws.documents.find((d) => d.kind === 'concept' && key(d.title) === key(conceptTitle))
+  const conceptId = concept?.id
+  return Object.values(ws.segments).filter((s) => {
+    if (conceptId && s.documentId === conceptId) return false
+    return referencesConceptSheet(s, conceptTitle, sheetTitle)
+  })
+}
+/** 该概念页拥有的 Sheet（义项）碎片，按创建顺序（`items` 顺序）排列。 */
+export function conceptSheets(ws: Workspace, conceptId: string): Segment[] {
+  const doc = ws.documents.find((d) => d.id === conceptId)
+  if (!doc) return []
+  return doc.items
+    .map((p) => ws.segments[p.segmentId])
+    .filter((s): s is Segment => Boolean(s && s.documentId === conceptId))
+}
+
+/** 取某段正文的前 `limit` 行非空文本（保留公式以便预览渲染）。 */
+function conceptPreviewLines(body: string, limit = 3): string[] {
+  return body
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, limit)
+}
+
+/**
+ * `[[` 左侧全局概念检索的候选结果项。
+ * `insertText` 为主定义 `概念名` 或非主定义义项 `概念名#义项名`（供编辑器写入 `[[…]]`）。
+ */
+export interface ConceptCandidate {
+  conceptId: string
+  conceptTitle: string
+  sheetTitle?: string
+  isPrimary: boolean
+  insertText: string
+  previewLines: string[]
+}
+
+/**
+ * 纯索引检索：返回匹配的概念及其下属全部义项（Sheet）。
+ * - 查询词匹配概念名时，返回该概念的全部义项；匹配义项名时返回对应义项；
+ * - 查询词为空时返回全部候选；
+ * - 主定义 `insertText` 为 `conceptTitle`，非主定义义项为 `conceptTitle#sheetTitle`。
+ */
+export function searchConceptCandidates(ws: Workspace, query: string): ConceptCandidate[] {
+  const q = key(query)
+  const results: ConceptCandidate[] = []
+  for (const doc of ws.documents) {
+    if (doc.kind !== 'concept') continue
+    const conceptKey = key(doc.title)
+    const sheets = conceptSheets(ws, doc.id)
+    const main = sheets.find((s) => key(s.title) === conceptKey)
+    const entries: { sheet?: Segment; title: string; isPrimary: boolean }[] = [
+      { sheet: main, title: doc.title, isPrimary: true },
+    ]
+    for (const sheet of sheets) {
+      if (main && sheet.id === main.id) continue
+      entries.push({ sheet, title: sheet.title, isPrimary: false })
+    }
+    const matched = q
+      ? entries.filter((entry) => conceptKey.includes(q) || key(entry.title).includes(q))
+      : entries
+    if (!matched.length) continue
+    for (const entry of matched) {
+      results.push({
+        conceptId: doc.id,
+        conceptTitle: doc.title,
+        ...(entry.sheet && !entry.isPrimary ? { sheetTitle: entry.title } : {}),
+        isPrimary: entry.isPrimary,
+        insertText: entry.isPrimary ? doc.title : `${doc.title}#${entry.title}`,
+        previewLines: entry.sheet
+          ? conceptPreviewLines(entry.sheet.body)
+          : conceptPreviewLines(doc.description),
+      })
+    }
+  }
+  return results
+}
+/**
+ * 确保某概念拥有指定义项的 Sheet（`sheetTitle` 缺省为主定义概念名）。
+ * 不存在时懒创建；返回新的 Workspace 与该 Sheet 碎片 ID。
+ */
+export function ensureConceptSheet(
+  ws: Workspace,
+  conceptId: string,
+  sheetTitle?: string,
+): { workspace: Workspace; segmentId: string } {
+  const concept = ws.documents.find((d) => d.id === conceptId && d.kind === 'concept')
+  if (!concept) throw new Error('找不到此概念页')
+  const title = (sheetTitle ?? concept.title).trim()
+  if (!title) throw new Error('请输入义项名称')
+  const existing = conceptSheets(ws, conceptId).find((s) => key(s.title) === key(title))
+  if (existing) return { workspace: ws, segmentId: existing.id }
+  const next = addSegment(ws, conceptId, { title })
+  const segmentId = getDocument(next, conceptId).items.at(-1)!.segmentId
+  return { workspace: next, segmentId }
+}
+/** 重命名概念标题时，同步维护主定义 Sheet（若存在）。 */
+export function renameConceptDocument(ws: Workspace, conceptId: string, newTitle: string): Workspace {
+  const concept = ws.documents.find((d) => d.id === conceptId && d.kind === 'concept')
+  if (!concept) return editDocument(ws, conceptId, { title: newTitle })
+  const title = newTitle.trim()
+  if (!title) throw new Error('请输入文档名称')
+  const duplicate = ws.documents.find((d) => d.kind === 'concept' && d.id !== conceptId && key(d.title) === key(title))
+  if (duplicate) throw new Error('已存在同名概念')
+  const main = conceptSheets(ws, conceptId).find((sheet) => key(sheet.title) === key(concept.title))
+  if (main) {
+    const duplicateSheet = conceptSheets(ws, conceptId).find(
+      (sheet) => sheet.id !== main.id && key(sheet.title) === key(title),
+    )
+    if (duplicateSheet) throw new Error('已存在同名义项')
+  }
+  let next = editDocument(ws, conceptId, { title })
+  if (main) next = editSegment(next, main.id, { title })
+  return next
+}
+/** 重命名某概念的某个义项 Sheet。 */
+export function renameConceptSheet(ws: Workspace, conceptId: string, segmentId: string, newTitle: string): Workspace {
+  const concept = ws.documents.find((d) => d.id === conceptId && d.kind === 'concept')
+  if (!concept) return ws
+  const segment = ws.segments[segmentId]
+  if (!segment || segment.documentId !== conceptId) return ws
+  const title = newTitle.trim()
+  if (!title) throw new Error('请输入义项名称')
+  const duplicate = conceptSheets(ws, conceptId).find((sheet) => sheet.id !== segmentId && key(sheet.title) === key(title))
+  if (duplicate) throw new Error('已存在同名义项')
+  let next = editSegment(ws, segmentId, { title })
+  if (key(segment.title) === key(concept.title)) next = editDocument(next, conceptId, { title })
+  return next
+}
+/** 安全移除某概念的某个义项 Sheet；至少保留 1 个 Sheet。 */
+export function removeConceptSheet(ws: Workspace, conceptId: string, segmentId: string): Workspace {
+  const concept = ws.documents.find((d) => d.id === conceptId && d.kind === 'concept')
+  if (!concept) return ws
+  const segment = ws.segments[segmentId]
+  if (!segment || segment.documentId !== conceptId) return ws
+  if (conceptSheets(ws, conceptId).length <= 1) return ws
+  const placement = concept.items.find((p) => p.segmentId === segmentId)
+  if (!placement) return ws
+  if (referenceCount(ws, segmentId) > 0) return ws
+  const updatedDoc = pruneFrames({ ...concept, items: concept.items.filter((p) => p.id !== placement.id) })
+  let result = replaceDocument(ws, updatedDoc)
+  const segments = { ...result.segments }
+  delete segments[segmentId]
+  const links = result.links.filter((link) => link.a !== segmentId && link.b !== segmentId)
+  const attachments = dropAttachmentsForCards(result.formulaAttachments, new Set([segmentId]))
+  result = { ...result, segments, links }
+  if (attachments === undefined) delete result.formulaAttachments
+  else result.formulaAttachments = attachments
+  plugins.emit('markdown:changed', { documentId: conceptId, segmentId })
+  return result
+}
 export function searchSegments(ws: Workspace, query: string): Segment[] {
   const tokens = key(query).match(/#?\[\[[^\]]+\]\]|\S+/g) ?? []
   return Object.values(ws.segments).filter((s) => {
@@ -722,22 +934,32 @@ export function createCanvasFrame(
   documentId: string,
   title: string,
   memberIds: string[] = [],
+  options: { color?: BubbleColor; anchor?: Position; minSize?: { width: number; height: number } } = {},
 ): Workspace {
   const doc = getDocument(ws, documentId)
   const name = title.trim()
   if (!name) throw new Error('请为组框拟一个眉题')
+  if (!memberIds.length && !options.anchor) throw new Error('空分类区需要一个锚点')
   const members = [...new Set(memberIds.filter((id) => doc.items.some((p) => p.id === id)))]
   const frames = (doc.frames ?? [])
     .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => !members.includes(id)) }))
-    .filter((frame) => frame.memberIds.length > 0)
-  return replaceDocument(ws, { ...doc, frames: [...frames, { id: uid('frame'), title: name, memberIds: members }] })
+    .filter((frame) => frame.memberIds.length > 0 || Boolean(frame.anchor))
+  const frame: CanvasFrame = {
+    id: uid('frame'),
+    title: name,
+    memberIds: members,
+    color: options.color ?? 'blue',
+  }
+  if (options.anchor) frame.anchor = options.anchor
+  if (options.minSize) frame.minSize = options.minSize
+  return replaceDocument(ws, { ...doc, frames: [...frames, frame] })
 }
-/** 修改组框眉题、折叠态或颜色。 */
+/** 修改组框眉题、折叠态、颜色、锚点或最小尺寸。 */
 export function updateCanvasFrame(
   ws: Workspace,
   documentId: string,
   frameId: string,
-  patch: Partial<Pick<CanvasFrame, 'title' | 'collapsed' | 'color'>>,
+  patch: Partial<Pick<CanvasFrame, 'title' | 'collapsed' | 'color' | 'anchor' | 'minSize'>>,
 ): Workspace {
   const doc = getDocument(ws, documentId)
   if (!doc.frames?.length) return ws
@@ -753,6 +975,144 @@ export function removeCanvasFrame(ws: Workspace, documentId: string, frameId: st
   if (!doc.frames?.length) return ws
   const frames = doc.frames.filter((frame) => frame.id !== frameId)
   return replaceDocument(ws, { ...doc, frames: frames.length ? frames : undefined })
+}
+/** 仅恢复某篇文档的分类区状态，不回滚其它文档/全局数据。 */
+export function restoreCanvasFrames(
+  ws: Workspace,
+  documentId: string,
+  frames: CanvasFrame[] | undefined,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  return replaceDocument(ws, {
+    ...doc,
+    frames: frames?.length ? frames.map((frame) => ({ ...frame, memberIds: [...frame.memberIds] })) : undefined,
+  })
+}
+/**
+ * 把某个位置分配到目标分类区（纯函数，返回新 Workspace）：
+ * - `frameId` 非空：把 `placementId` 从其它 frame 移除并加入目标 `frame.memberIds`（去重）；
+ *   被拖出的旧 frame 若有 `anchor` 则保持空区不删。
+ * - `frameId === null`：把 `placementId` 从其所属 frame 移除（有 `anchor` 时保留空区）。
+ *
+ * 注意：本函数只处理成员归属，绝不改写碎片正文或卡片 Markdown tags。
+ */
+export function assignPlacementToFrame(
+  ws: Workspace,
+  documentId: string,
+  placementId: string,
+  frameId: string | null,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  if (!doc.frames?.length) return ws
+  if (!doc.items.some((p) => p.id === placementId)) return ws
+  let changed = false
+  const frames = doc.frames
+    .map((frame) => {
+      const has = frame.memberIds.includes(placementId)
+      if (frameId && frame.id === frameId) {
+        if (has) return frame
+        changed = true
+        return { ...frame, memberIds: [...frame.memberIds, placementId] }
+      }
+      if (has) {
+        changed = true
+        const memberIds = frame.memberIds.filter((id) => id !== placementId)
+        return Boolean(frame.anchor) || memberIds.length > 0
+          ? { ...frame, memberIds }
+          : null
+      }
+      return frame
+    })
+    .filter((frame): frame is CanvasFrame => frame !== null)
+  if (!changed) return ws
+  return replaceDocument(ws, { ...doc, frames: frames.length ? frames : undefined })
+}
+
+/** 分类区左上角 / 尺寸的几何矩形。非空区按成员卡片外扩 24/44；空区按锚点 + minSize。 */
+export interface FrameRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  width: number
+  height: number
+}
+const DEFAULT_FRAME_MIN_SIZE = { width: 320, height: 220 }
+/**
+ * 纯几何：依据成员卡片坐标与高度计算分类区矩形。
+ * - 非空区：left = min(x) - 24、top = min(y) - 44、right = max(x + cardWidth) + 24、bottom = max(y + h) + 24；
+ * - 空区（含 anchor）：以 anchor 为左上角、minSize ?? { width: 320, height: 220 } 为宽高。
+ */
+export function computeFrameRect(
+  frame: CanvasFrame,
+  items: Placement[],
+  heights: Record<string, number>,
+  cardWidth: number,
+): FrameRect {
+  const members = items.filter((p) => frame.memberIds.includes(p.id))
+  if (!members.length) {
+    const anchor = frame.anchor ?? { x: 0, y: 0 }
+    const size = frame.minSize ?? DEFAULT_FRAME_MIN_SIZE
+    return {
+      left: anchor.x,
+      top: anchor.y,
+      right: anchor.x + size.width,
+      bottom: anchor.y + size.height,
+      width: size.width,
+      height: size.height,
+    }
+  }
+  const left = Math.min(...members.map((p) => p.x)) - 24
+  const top = Math.min(...members.map((p) => p.y)) - 44
+  const right = Math.max(...members.map((p) => p.x + cardWidth)) + 24
+  const bottom = Math.max(...members.map((p) => p.y + (heights[p.id] || 174))) + 24
+  return { left, top, right, bottom, width: right - left, height: bottom - top }
+}
+const FRAME_DROP_MARGIN = 24
+/** 卡片中心点是否落在矩形内（含滞后外缘判定）。 */
+function centerInside(cardRect: FrameRect, rect: FrameRect, margin: number): boolean {
+  const cx = (cardRect.left + cardRect.right) / 2
+  const cy = (cardRect.top + cardRect.bottom) / 2
+  return cx >= rect.left - margin && cx <= rect.right + margin && cy >= rect.top - margin && cy <= rect.bottom + margin
+}
+/** 卡片中心是否超出当前所在区域外缘 `margin` 以上（用于拖出滞后判定）。 */
+function centerOutside(cardRect: FrameRect, rect: FrameRect, margin: number): boolean {
+  const cx = (cardRect.left + cardRect.right) / 2
+  const cy = (cardRect.top + cardRect.bottom) / 2
+  return cx < rect.left - margin || cx > rect.right + margin || cy < rect.top - margin || cy > rect.bottom + margin
+}
+/**
+ * 纯判定：拖拽卡片时实时解析目标分类区，带回滞防边缘抖动。
+ * - 拖入新区域需卡片中心落入其矩形内；
+ * - 拖出当前所属区域需卡片中心超出当前区域外缘 24px 以上才脱离（返回 null）；
+ * - 否则维持原区域。
+ */
+export function resolveDropFrameId(
+  frames: CanvasFrame[],
+  currentFrameId: string | null,
+  cardRect: { x: number; y: number; width: number; height: number },
+  frameRects: Record<string, FrameRect>,
+): string | null {
+  const card: FrameRect = {
+    left: cardRect.x,
+    top: cardRect.y,
+    right: cardRect.x + cardRect.width,
+    bottom: cardRect.y + cardRect.height,
+    width: cardRect.width,
+    height: cardRect.height,
+  }
+  for (const frame of frames) {
+    if (frame.id === currentFrameId) continue
+    const rect = frameRects[frame.id]
+    if (!rect) continue
+    if (centerInside(card, rect, 0)) return frame.id
+  }
+  if (currentFrameId) {
+    const current = frameRects[currentFrameId]
+    if (current && !centerOutside(card, current, FRAME_DROP_MARGIN)) return currentFrameId
+    return null
+  }
+  return null
 }
 /** 折叠 / 展开某张卡片下方的纵深子树。 */
 export function togglePlacementCollapse(ws: Workspace, documentId: string, placementId: string): Workspace {
@@ -831,6 +1191,67 @@ export function applyCanvasPositions(
       return next ? { ...item, x: next.x, y: next.y } : item
     }),
   })
+}
+
+// —— v0.7.0 碎片画布「散点整理 / 知识梳理」双子模式 + 左侧待选框 ——
+
+/**
+ * 批量更新散点整理模式下的独立坐标 `scatterPos`。
+ * 绝不触碰知识梳理坐标 `x, y` 与其它元数据；仅存 `.chenxi/index.json`，零 Markdown 污染。
+ */
+export function updatePlacementScatterPositions(
+  ws: Workspace,
+  documentId: string,
+  positions: ReadonlyMap<string, Position>,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  let changed = false
+  const items = doc.items.map((item) => {
+    const next = positions.get(item.id)
+    if (!next || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return item
+    const current = item.scatterPos
+    if (current && current.x === next.x && current.y === next.y) return item
+    changed = true
+    return { ...item, scatterPos: { x: next.x, y: next.y } }
+  })
+  if (!changed) return ws
+  return replaceDocument(ws, { ...doc, items })
+}
+
+/**
+ * 把卡片收进「知识梳理」左侧待选框（`staged: true`），或从待选框拖上知识梳理画布。
+ * 放上画布时（`staged: false`）可选 `dropPos` 落位到知识梳理坐标 `{ x, y }`。
+ * 仅存索引，绝不改写碎片正文或关联 Markdown。
+ */
+export function setPlacementKnowledgeStaged(
+  ws: Workspace,
+  documentId: string,
+  placementIds: string[],
+  staged: boolean,
+  dropPos?: Position,
+): Workspace {
+  const doc = getDocument(ws, documentId)
+  const ids = new Set(placementIds)
+  if (!ids.size) return ws
+  let changed = false
+  const items = doc.items.map((item) => {
+    if (!ids.has(item.id)) return item
+    if (staged) {
+      if (item.knowledgeStaged) return item
+      changed = true
+      return { ...item, knowledgeStaged: true }
+    }
+    const next = { ...item, knowledgeStaged: false }
+    if (dropPos && Number.isFinite(dropPos.x) && Number.isFinite(dropPos.y)) {
+      next.x = dropPos.x
+      next.y = dropPos.y
+    }
+    if (!item.knowledgeStaged && item.x === next.x && item.y === next.y) return item
+    changed = true
+    return next
+  })
+  if (!changed) return ws
+  return replaceDocument(ws, { ...doc, items })
 }
 
 // —— v0.4.0 连续磁吸摘录 + 图码一体公式附件 ——

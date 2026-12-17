@@ -1,9 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 
 const require = createRequire(import.meta.url)
+const { DEFAULT_KEEP_LOCALES, pruneElectronLocales, pruneOnnxRuntimeBinaries } = require('../scripts/after-pack.cjs') as {
+  DEFAULT_KEEP_LOCALES: string[]
+  pruneElectronLocales: (localesDir: string, keepLocales: string[]) => Promise<string[]>
+  pruneOnnxRuntimeBinaries: (rootDir: string, input: { platform: string; arch: string | number }) => Promise<string[]>
+}
 const {
   resolveDesktopChannel,
   channelMetadata,
@@ -318,6 +326,8 @@ test('updater errors map No published versions on GitHub to a friendly Chinese m
 test('electron-builder config keeps Windows updater and packaging invariants', () => {
   const yaml = readFileSync(new URL('../electron-builder.yml', import.meta.url), 'utf8')
   assert.match(yaml, /appId:\s*cn\.folio\.notes/)
+  assert.match(yaml, /afterPack:\s*scripts\/after-pack\.cjs/)
+  assert.match(yaml, /electronLanguages:\s*[\s\S]*zh-CN[\s\S]*en-US/)
   assert.match(yaml, /onnxruntime-node/)
   assert.match(yaml, /deleteAppDataOnUninstall:\s*false/)
   assert.match(yaml, /extraResources:/)
@@ -325,4 +335,59 @@ test('electron-builder config keeps Windows updater and packaging invariants', (
   assert.doesNotMatch(yaml, /fileAssociations\s*:/)
   assert.match(yaml, /!electron\/\*\*\/\*\.d\.ts/)
   assert.doesNotMatch(yaml, /\.agent-collab\//)
+})
+
+test('package.json keeps only Electron runtime dependencies in dependencies', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+    dependencies: Record<string, string>
+    devDependencies: Record<string, string>
+  }
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['electron-updater', 'onnxruntime-node'])
+  for (const name of ['@cortex-js/compute-engine', 'katex', 'lucide-react', 'pdfjs-dist', 'react', 'react-dom']) {
+    assert.equal(typeof pkg.devDependencies[name], 'string')
+    assert.equal(name in pkg.dependencies, false)
+  }
+})
+
+test('after-pack pruning helpers keep only target onnx binaries and selected locales', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'folio-after-pack-'))
+  try {
+    const onnxRoot = path.join(tempDir, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6')
+    await fs.mkdir(path.join(onnxRoot, 'win32', 'x64'), { recursive: true })
+    await fs.mkdir(path.join(onnxRoot, 'win32', 'arm64'), { recursive: true })
+    await fs.mkdir(path.join(onnxRoot, 'linux', 'x64'), { recursive: true })
+    await fs.mkdir(path.join(onnxRoot, 'darwin', 'arm64'), { recursive: true })
+    for (const file of ['onnxruntime.dll', 'DirectML.dll', 'dxcompiler.dll', 'onnxruntime_binding.node']) {
+      await fs.writeFile(path.join(onnxRoot, 'win32', 'x64', file), file)
+    }
+    await fs.writeFile(path.join(onnxRoot, 'win32', 'arm64', 'onnxruntime_binding.node'), 'arm64')
+    await fs.writeFile(path.join(onnxRoot, 'linux', 'x64', 'onnxruntime_binding.node'), 'linux')
+    await fs.writeFile(path.join(onnxRoot, 'darwin', 'arm64', 'onnxruntime_binding.node'), 'darwin')
+
+    const localesDir = path.join(tempDir, 'locales')
+    await fs.mkdir(localesDir, { recursive: true })
+    await fs.writeFile(path.join(localesDir, 'zh-CN.pak'), 'zh')
+    await fs.writeFile(path.join(localesDir, 'en-US.pak'), 'en')
+    await fs.writeFile(path.join(localesDir, 'fr.pak'), 'fr')
+    await fs.writeFile(path.join(localesDir, 'ja.pak'), 'ja')
+    const chromiumLicense = path.join(tempDir, 'LICENSES.chromium.html')
+    await fs.writeFile(chromiumLicense, 'license')
+
+    await pruneOnnxRuntimeBinaries(tempDir, { platform: 'win32', arch: 'x64' })
+    await pruneElectronLocales(localesDir, DEFAULT_KEEP_LOCALES)
+
+    for (const file of ['onnxruntime.dll', 'DirectML.dll', 'dxcompiler.dll', 'onnxruntime_binding.node']) {
+      assert.equal(existsSync(path.join(onnxRoot, 'win32', 'x64', file)), true)
+    }
+    assert.equal(existsSync(path.join(onnxRoot, 'win32', 'arm64')), false)
+    assert.equal(existsSync(path.join(onnxRoot, 'linux')), false)
+    assert.equal(existsSync(path.join(onnxRoot, 'darwin')), false)
+    assert.equal(existsSync(path.join(localesDir, 'zh-CN.pak')), true)
+    assert.equal(existsSync(path.join(localesDir, 'en-US.pak')), true)
+    assert.equal(existsSync(path.join(localesDir, 'fr.pak')), false)
+    assert.equal(existsSync(path.join(localesDir, 'ja.pak')), false)
+    assert.equal(existsSync(chromiumLicense), true)
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true })
+  }
 })

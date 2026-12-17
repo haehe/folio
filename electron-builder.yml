@@ -1,6 +1,10 @@
 appId: cn.folio.notes
 productName: 拾序
 asar: true
+afterPack: scripts/after-pack.cjs
+electronLanguages:
+  - zh-CN
+  - en-US
 asarUnpack:
   - '**/node_modules/onnxruntime-node/**'
   - 'electron/ocr-*.cjs'

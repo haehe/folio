@@ -23,6 +23,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   buildReadingPlan,
   conceptEntries,
+  conceptSheetEntries,
+  conceptSheets,
   DEFAULT_ROW_REF_CONTEXT_LINES,
   plugins,
   referenceCount,
@@ -39,7 +41,7 @@ import {
   type Source,
   type Workspace,
 } from '../core'
-import { MarkdownContent, type FormulaRenderProps } from '../editor'
+import { MarkdownContent, type ConceptPreviewResolver, type FormulaRenderProps } from '../editor'
 import { IconButton, RelationLinks, types } from './common'
 
 export function SearchPanel({
@@ -357,6 +359,7 @@ export function Reading({
   onOpenRowRef,
   rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES,
   formula,
+  resolveConceptPreview,
 }: {
   showSource: (src?: Source) => void
   starred: boolean
@@ -374,6 +377,7 @@ export function Reading({
   onOpenRowRef?: (segmentId: string, line?: number) => void
   rowRefContextLines?: number
   formula?: FormulaRenderProps
+  resolveConceptPreview?: ConceptPreviewResolver
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const plan = useMemo(() => buildReadingPlan(doc, links ?? ws.links, items), [doc, links, items])
@@ -417,6 +421,7 @@ export function Reading({
                 rowRefContextLines={rowRefContextLines}
                 formula={formula}
                 segmentId={s.id}
+                resolveConceptPreview={resolveConceptPreview}
               />
               {p.context && <blockquote>{p.context}</blockquote>}
             </>
@@ -559,7 +564,9 @@ export function Concepts({
       </label>
       <div className="concept-grid">
         {concepts.map((d, i) => {
+          const sheets = conceptSheets(ws, d.id)
           const entries = conceptEntries(ws, d.title)
+          const sheetCount = sheets.length
           return (
             <div className={'concept-tile tint-' + (i % 4)} key={d.id}>
               <button className="concept-open" onClick={() => select(d.title)}>
@@ -569,13 +576,25 @@ export function Concepts({
               <button className="concept-title" onClick={() => select(d.title)}>
                 {d.title}
               </button>
-              <small>{entries.length} 个关联碎片</small>
-              {entries.slice(0, 2).map((s) => (
-                <button key={s.id} className="concept-entry" onClick={() => openSegment(s)}>
-                  <FileText />
-                  {s.title}
-                </button>
-              ))}
+              <small>
+                {sheetCount > 1 ? `${sheetCount} 个义项 · ` : ''}
+                {entries.length} 处关联
+              </small>
+              {sheets.length > 1 ? (
+                sheets.slice(0, 3).map((s) => (
+                  <button key={s.id} className="concept-entry" onClick={() => select(`${d.title}#${s.title}`)}>
+                    <FileText />
+                    {s.title}
+                  </button>
+                ))
+              ) : (
+                entries.slice(0, 2).map((s) => (
+                  <button key={s.id} className="concept-entry" onClick={() => openSegment(s)}>
+                    <FileText />
+                    {s.title}
+                  </button>
+                ))
+              )}
             </div>
           )
         })}
@@ -593,7 +612,7 @@ export function ConceptSources({
   doc: NoteDocument
   onInspect: (s: Segment) => void
 }) {
-  const sources = conceptEntries(ws, doc.title).filter((s) => s.documentId !== doc.id)
+  const sources = conceptSheetEntries(ws, doc.title).filter((s) => s.documentId !== doc.id)
   return (
     <div className="concept-sources">
       <h3>

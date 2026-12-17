@@ -76,6 +76,76 @@
 .en-inline-math .katex { font-size:1.08em }
 .en-concept { border:0; padding:0; font:inherit; color:var(--en-accent); background:transparent }
 button.en-concept { cursor:pointer; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px }
+.en-concept-sheet {
+  display:inline-block; margin-left:4px; padding:0 5px;
+  font-size:.72em; line-height:1.5; vertical-align:middle;
+  color:color-mix(in srgb, #5b8aa6 82%, var(--en-accent));
+  background:color-mix(in srgb, #5b8aa6 14%, transparent);
+  border-radius:4px;
+}
+/* —— `[[概念]]` 纯指针悬停预览窗（视口级 portal，严格不留存） ——
+   pointer-events: none 是核心约束：预览窗绝不拦截鼠标，鼠标离开词条即立即消失。 */
+.concept-hover-popover {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 20px));
+  max-height: min(240px, calc(100vh - 20px));
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(16, 21, 25, 0.2);
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink);
+  text-align: left;
+}
+.concept-hover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.concept-hover-title {
+  font-family: var(--serif);
+  font-weight: 650;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.concept-hover-sheet {
+  flex: none;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: color-mix(in srgb, #5b8aa6 82%, var(--en-accent));
+  background: color-mix(in srgb, #5b8aa6 14%, transparent);
+  border-radius: 4px;
+}
+.concept-hover-body {
+  padding: 5px 0;
+  overflow: hidden;
+}
+.concept-hover-line {
+  padding: 2px 12px;
+  overflow-wrap: anywhere;
+}
+.concept-hover-line .katex-display {
+  margin: 0;
+  text-align: left;
+  display: inline-block;
+}
+.concept-hover-empty {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
 .en-markdown code { background:color-mix(in srgb, var(--en-muted) 16%, transparent); padding:1px 4px; border-radius:3px; font-size:.9em }
 .en-shortened>div { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .en-md-text>div:empty { height:.45em }

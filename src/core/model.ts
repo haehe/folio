@@ -62,6 +62,10 @@ export interface Placement extends Position {
   collapsed?: boolean
   /** 自由推导块（按行指纹定位，仅存于索引，不写入 Markdown）。 */
   derivationBlocks?: DerivationBlock[]
+  /** 散点整理模式下的独立坐标（未设置时回退到 `{ x, y }`；仅存索引，绝不写入 Markdown）。 */
+  scatterPos?: Position
+  /** 是否暂存在「知识梳理」左侧待选框（为 `true` 时在知识梳理画布中不渲染；仅存索引，绝不写入 Markdown）。 */
+  knowledgeStaged?: boolean
 }
 /** 连续摘录会话（PDF 侧栏按文档记忆，持久化于 index.json 的 documents[docId].pdfStreamSession）。 */
 export interface PdfStreamSession {
@@ -113,6 +117,13 @@ export interface CanvasFrame {
   memberIds: string[]
   collapsed?: boolean
   color?: BubbleColor
+  /**
+   * 空分类区锚点 / 最后位置（仅存索引，绝不写入 Markdown）。
+   * 当 frame 无成员但仍需保留时（如用户拖走最后一张卡），以它为左上角呈现。
+   */
+  anchor?: Position
+  /** 空分类区最小尺寸；默认 `{ width: 320, height: 220 }`。 */
+  minSize?: { width: number; height: number }
 }
 export type HistoryAction = 'create' | 'reference' | 'magnetize' | 'detach' | 'remove'
 export interface HistoryEntry {

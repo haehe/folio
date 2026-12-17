@@ -3,6 +3,7 @@ const DEFAULT_ORB_STATE = { side: 'left', topRatio: 1, hidden: false };
 const MENU_ID = 'folio-save-selection';
 const captureSessions = new Map();
 let lastFeedback = '';
+let ensureContextMenuPromise = null;
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -104,14 +105,60 @@ async function bridgeFetch(path, options = {}) {
   return data;
 }
 
-function ensureContextMenu() {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_ID,
-      title: '存入拾序笔记',
-      contexts: ['selection'],
+function consumeRuntimeLastError() {
+  const lastError = chrome?.runtime?.lastError;
+  if (!lastError) return '';
+  const message = typeof lastError.message === 'string' ? lastError.message : String(lastError);
+  void chrome.runtime.lastError;
+  return message;
+}
+
+function updateContextMenu(id, properties) {
+  return new Promise((resolve) => {
+    chrome.contextMenus.update(id, properties, () => {
+      resolve(!consumeRuntimeLastError());
     });
   });
+}
+
+function removeAllContextMenus() {
+  return new Promise((resolve) => {
+    chrome.contextMenus.removeAll(() => {
+      consumeRuntimeLastError();
+      resolve();
+    });
+  });
+}
+
+function createContextMenu(properties) {
+  return new Promise((resolve, reject) => {
+    chrome.contextMenus.create(properties, () => {
+      const error = consumeRuntimeLastError();
+      if (error) {
+        reject(new Error(error));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function ensureContextMenuOnce() {
+  const properties = {
+    title: '存入拾序笔记',
+    contexts: ['selection'],
+  };
+  if (await updateContextMenu(MENU_ID, properties)) return;
+  await removeAllContextMenus();
+  await createContextMenu({ id: MENU_ID, ...properties });
+}
+
+function ensureContextMenu() {
+  if (ensureContextMenuPromise) return ensureContextMenuPromise;
+  ensureContextMenuPromise = ensureContextMenuOnce().finally(() => {
+    ensureContextMenuPromise = null;
+  });
+  return ensureContextMenuPromise;
 }
 
 async function activeTab() {
@@ -347,6 +394,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     DEFAULT_CONFIG,
     deliveryMessage,
+    ensureContextMenu,
     getOrbState,
     parseBridgeConfigInput,
     sanitizeOrbState,

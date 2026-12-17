@@ -669,6 +669,80 @@ p {
   padding: 0 32px 15px;
   border-bottom: 1px solid var(--line);
 }
+.workspace-compact-bar {
+  height: 50px;
+  min-height: 50px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  position: relative;
+  z-index: 20;
+}
+.compact-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.compact-doc-title {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: min(260px, 28vw);
+  flex-shrink: 1;
+}
+.compact-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.compact-add {
+  min-height: 30px;
+  padding: 5px 11px;
+  font-size: 12px;
+}
+.workspace-compact-bar .page-menu summary {
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  width: 30px;
+  height: 30px;
+  color: var(--muted);
+  padding: 0;
+}
+.workspace-compact-bar .page-menu summary:hover,
+.workspace-compact-bar .page-menu[open] summary {
+  background: var(--soft);
+  color: var(--ink);
+}
+.workspace-compact-bar .page-options button {
+  display: flex;
+  align-items: center;
+}
+.workspace-compact-bar .save-state:empty,
+.workspace-compact-bar .save-state:not(.saving):not(.error) {
+  gap: 0;
+}
+.concept-bar .compact-doc-title {
+  max-width: min(360px, 42vw);
+  opacity: 0.72;
+  font-weight: 500;
+}
+.concept-bar .back-to-reading {
+  flex-shrink: 0;
+}
 .main.header-collapsed .workspace-tools {
   padding: 10px 32px;
 }

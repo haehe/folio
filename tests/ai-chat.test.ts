@@ -1,12 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
-import { formatAiPdfPrompt, isOpenableSourceUrl } from '../src/services/aiChat'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import vm from 'node:vm'
+import { isOpenableSourceUrl } from '../src/services/aiChat'
 
 const require = createRequire(import.meta.url)
-const { parseBridgeConfigInput } = require('../extensions/folio-chrome-companion/background.js') as {
+const { createBridgeConfigStore, resolveSafeVaultAssetPath } = require('../electron/ai-chat-bridge.cjs') as {
+  createBridgeConfigStore: (filePath: string) => {
+    getBridgeConfig: () => Promise<{ port: number; token: string }>
+    regenerateBridgeToken: () => Promise<{ port: number; token: string }>
+  }
+  resolveSafeVaultAssetPath: (vaultRoot: string, relativePath: string) => string | null
+}
+const { ensureContextMenu, parseBridgeConfigInput, startCapture } = require('../extensions/folio-chrome-companion/background.js') as {
+  ensureContextMenu: () => Promise<void>
   parseBridgeConfigInput: (value: string) => { port: number; token: string }
+  startCapture: (mode: 'formula' | 'chart', tabId?: number) => Promise<Record<string, unknown>>
 }
 const { parsePageFromUrl, computeCropSpec, clampOrbPosition, normalizeOrbState } = require('../extensions/folio-chrome-companion/capture-utils.js') as {
   parsePageFromUrl: (value: string) => number | null
@@ -39,111 +51,6 @@ const { dataUrlToPngFile, createFloatingOrbController } = require('../extensions
   dataUrlToPngFile: (value: string) => { blob: Blob; file: File } | null
   createFloatingOrbController: (input: Record<string, unknown>) => { init: () => Promise<Record<string, unknown>>; getHost: () => any }
 }
-const { startCapture } = require('../extensions/folio-chrome-companion/background.js') as {
-  startCapture: (mode: 'formula' | 'chart', tabId?: number) => Promise<Record<string, unknown>>
-}
-const { findChromiumExecutable, openChromeAppWindow } = require('../electron/ai-chat-chrome.cjs') as {
-  findChromiumExecutable: (env?: Record<string, string | undefined>, existsSync?: (path: string) => boolean) => string | null
-  openChromeAppWindow: (input: {
-    url: string
-    shell: { openExternal: (url: string) => Promise<void> }
-    execPath?: string | null
-    spawnImpl?: (command: string, args: string[], options: Record<string, unknown>) => { unref: () => void }
-  }) => Promise<{ ok: boolean; mode: string; launched: boolean }>
-}
-const {
-  sanitizeAiChatConfig,
-  buildChromeUserAgent,
-  isAllowedAuthPopupUrl,
-  resolveSafeVaultAssetPath,
-  normalizeScreenBounds,
-  createAiChatManager,
-} = require('../electron/ai-chat.cjs') as {
-  sanitizeAiChatConfig: (value: unknown) => { providerId: string; promptTemplate: string; panelWidth: number; bridgePort: number; bridgeToken: string }
-  buildChromeUserAgent: (chromeVersion: string) => string
-  isAllowedAuthPopupUrl: (value: string) => boolean
-  resolveSafeVaultAssetPath: (vaultRoot: string, relativePath: string) => string | null
-  normalizeScreenBounds: (bounds: { x: number; y: number; width: number; height: number }) => { x: number; y: number; width: number; height: number }
-  createAiChatManager: (options: Record<string, unknown>) => {
-    open: (input: { target: 'app'; providerId?: string; bounds?: { x: number; y: number; width: number; height: number } }) => Promise<boolean>
-    action: (input: { target: 'app'; action: string }) => Promise<boolean>
-    close: (input: { target: 'app' }) => Promise<boolean>
-    getConfig: () => Promise<{ bridgePort: number; bridgeToken: string }>
-    getBridgeConfig: () => Promise<{ port: number; token: string }>
-    regenerateBridgeToken: () => Promise<{ port: number; token: string }>
-  }
-}
-
-function createManagerHarness() {
-  const addedViews: unknown[] = []
-  const removedViews: unknown[] = []
-  const setBoundsCalls: Array<{ x: number; y: number; width: number; height: number }> = []
-  const setVisibleCalls: boolean[] = []
-  const loadURLCalls: string[] = []
-  const chromeLaunches: string[] = []
-
-  class MockWebContentsView {
-    webContents = {
-      loadURL: async (url: string) => {
-        loadURLCalls.push(url)
-      },
-      setUserAgent: () => undefined,
-      focus: () => undefined,
-      setWindowOpenHandler: () => undefined,
-      on: () => undefined,
-      isDestroyed: () => false,
-      close: () => undefined,
-      getURL: () => 'https://chat.deepseek.com',
-      reload: () => undefined,
-      canGoBack: () => false,
-      goBack: () => undefined,
-    }
-
-    setBounds(bounds: { x: number; y: number; width: number; height: number }) {
-      setBoundsCalls.push(bounds)
-    }
-
-    setVisible(visible: boolean) {
-      setVisibleCalls.push(visible)
-    }
-  }
-
-  class MockBrowserWindow {
-    webContents = { setUserAgent: () => undefined }
-    once() { return this }
-    on() { return this }
-    show() { return this }
-    close() { return this }
-    isDestroyed() { return false }
-    loadURL() { return Promise.resolve() }
-  }
-
-  const hostWindow = {
-    isDestroyed: () => false,
-    contentView: {
-      addChildView: (view: unknown) => addedViews.push(view),
-      removeChildView: (view: unknown) => removedViews.push(view),
-    },
-  }
-
-  const writes: unknown[] = []
-  const manager = createAiChatManager({
-    BrowserWindow: MockBrowserWindow,
-    WebContentsView: MockWebContentsView,
-    shell: { openExternal: async () => undefined },
-    openChromeApp: async ({ url }: { url: string }) => {
-      chromeLaunches.push(url)
-      return { ok: true, mode: 'chrome-app', launched: true }
-    },
-    getHostWindow: () => hostWindow,
-    readConfig: async () => ({ providerId: 'gemini', panelWidth: 440, bridgePort: 9, bridgeToken: '' }),
-    writeConfig: async (next: unknown) => {
-      writes.push(next)
-    },
-  })
-
-  return { manager, addedViews, removedViews, setBoundsCalls, setVisibleCalls, loadURLCalls, chromeLaunches, writes }
-}
 
 class FakeElement {
   tagName: string
@@ -155,10 +62,13 @@ class FakeElement {
   type = ''
   value = ''
   checked = false
+  selected = false
   disabled = false
   textContent = ''
+  offsetWidth = 280
+  offsetHeight = 240
   shadowRoot: FakeElement | null = null
-  listeners = new Map<string, Array<(event: any) => void>>()
+  listeners = new Map<string, Array<(event: any) => unknown>>()
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase()
@@ -174,18 +84,40 @@ class FakeElement {
     return node
   }
 
-  addEventListener(type: string, handler: (event: any) => void) {
+  addEventListener(type: string, handler: (event: any) => unknown) {
     const bucket = this.listeners.get(type) || []
     bucket.push(handler)
     this.listeners.set(type, bucket)
   }
 
-  removeEventListener(type: string, handler: (event: any) => void) {
+  removeEventListener(type: string, handler: (event: any) => unknown) {
     const bucket = this.listeners.get(type) || []
     this.listeners.set(
       type,
       bucket.filter((item) => item !== handler),
     )
+  }
+
+  async dispatch(type: string, eventInit: Record<string, unknown> = {}) {
+    let stopped = false
+    const event = {
+      type,
+      stopped: false,
+      stopPropagation() {
+        stopped = true
+        event.stopped = true
+      },
+      preventDefault() {
+        event.defaultPrevented = true
+      },
+      defaultPrevented: false,
+      ...eventInit,
+    }
+    const bucket = this.listeners.get(type) || []
+    for (const handler of bucket) {
+      await handler(event)
+    }
+    return { stopped, event }
   }
 
   attachShadow() {
@@ -268,96 +200,60 @@ function createFakeWindow() {
   }
 }
 
-test('findChromiumExecutable prefers installed Chrome before Edge and falls back to null', () => {
-  const env = {
-    ProgramFiles: 'C:\\Program Files',
-    'ProgramFiles(x86)': 'C:\\Program Files (x86)',
-    LocalAppData: 'C:\\Users\\demo\\AppData\\Local',
-  }
-  const existing = new Set([
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  ])
-  assert.equal(findChromiumExecutable(env, (value) => existing.has(value)), 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe')
-  assert.equal(findChromiumExecutable(env, () => false), null)
-})
-
-test('openChromeAppWindow launches app mode without user-data-dir and falls back to shell when missing', async () => {
-  const launches: Array<{ command: string; args: string[] }> = []
-  const external: string[] = []
-  const result = await openChromeAppWindow({
-    url: 'https://gemini.google.com/app',
-    execPath: 'C:\\Chrome\\chrome.exe',
-    shell: { openExternal: async (url: string) => external.push(url) },
-    spawnImpl: (command, args) => {
-      launches.push({ command, args })
-      return { unref: () => undefined }
+function createChromeRuntimeHarness() {
+  let currentError: { message: string } | null = null
+  let lastErrorRead = false
+  let uncheckedLastErrorCount = 0
+  const runtime = {}
+  Object.defineProperty(runtime, 'lastError', {
+    configurable: true,
+    get() {
+      lastErrorRead = true
+      return currentError ?? undefined
     },
   })
-  assert.deepEqual(result, { ok: true, mode: 'chrome-app', launched: true })
-  assert.deepEqual(launches, [{ command: 'C:\\Chrome\\chrome.exe', args: ['--app=https://gemini.google.com/app', '--new-window'] }])
-  assert.equal(launches[0]?.args.some((arg) => arg.startsWith('--user-data-dir')), false)
-  assert.deepEqual(external, [])
+  const withLastError = (message: string | null, callback: () => void) => {
+    currentError = message ? { message } : null
+    lastErrorRead = false
+    callback()
+    if (!lastErrorRead) uncheckedLastErrorCount += 1
+    currentError = null
+  }
+  return {
+    runtime,
+    withLastError,
+    getUncheckedLastErrorCount: () => uncheckedLastErrorCount,
+  }
+}
 
-  const fallback = await openChromeAppWindow({
-    url: 'https://gemini.google.com/app',
-    execPath: null,
-    shell: { openExternal: async (url: string) => external.push(url) },
-  })
-  assert.deepEqual(fallback, { ok: true, mode: 'external', launched: true })
-  assert.equal(external.at(-1), 'https://gemini.google.com/app')
+test('createBridgeConfigStore persists initial token and regenerates cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'folio-bridge-cfg-'))
+  try {
+    const store = createBridgeConfigStore({ userDataDir: dir })
+    const first = await store.getBridgeConfig()
+    assert.equal(first.port, 17369)
+    assert.match(first.token, /^folio_ext_[0-9a-f]{24}$/)
+
+    const reloaded = await createBridgeConfigStore({ userDataDir: dir }).getBridgeConfig()
+    assert.equal(reloaded.token, first.token)
+
+    const regenerated = await store.regenerateBridgeToken()
+    assert.equal(regenerated.port, 17369)
+    assert.match(regenerated.token, /^folio_ext_[0-9a-f]{24}$/)
+    assert.notEqual(regenerated.token, first.token)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
-test('sanitizeAiChatConfig normalizes provider, prompt template, width bounds, and bridge fields', () => {
-  assert.deepEqual(sanitizeAiChatConfig({}), {
-    providerId: 'gemini',
-    promptTemplate: '请结合上下文解释以下来自《{doc}》第 {page} 页的内容，给出关键推导与直观理解：\n\n{text}',
-    panelWidth: 440,
-    bridgePort: 17369,
-    bridgeToken: '',
-  })
-  assert.deepEqual(sanitizeAiChatConfig({ providerId: 'chatgpt', promptTemplate: 'hi\r\n{text}', panelWidth: 900, bridgePort: 70000, bridgeToken: ' token ' }), {
-    providerId: 'chatgpt',
-    promptTemplate: 'hi\n{text}',
-    panelWidth: 760,
-    bridgePort: 65535,
-    bridgeToken: 'token',
-  })
-})
-
-test('buildChromeUserAgent strips Electron tokens and keeps a clean Chrome UA', () => {
-  const ua = buildChromeUserAgent('138.0.7204.35')
-  assert.match(ua, /Chrome\/138\.0\.7204\.35/)
-  assert.match(ua, /Safari\/537\.36/)
-  assert.doesNotMatch(ua, /Electron\//)
-  assert.doesNotMatch(ua, /Folio|拾序/)
-})
-
-test('isAllowedAuthPopupUrl allows known OAuth hosts and rejects unsafe schemes', () => {
-  assert.equal(isAllowedAuthPopupUrl('https://accounts.google.com/o/oauth2/auth'), true)
-  assert.equal(isAllowedAuthPopupUrl('https://auth.openai.com/login'), true)
-  assert.equal(isAllowedAuthPopupUrl('https://chat.deepseek.com/sign/in'), true)
-  assert.equal(isAllowedAuthPopupUrl('http://accounts.google.com/o/oauth2/auth'), false)
-  assert.equal(isAllowedAuthPopupUrl('javascript:alert(1)'), false)
-})
-
-test('resolveSafeVaultAssetPath keeps paths inside the vault and blocks traversal', () => {
-  const root = 'C:\\vault'
-  assert.equal(resolveSafeVaultAssetPath(root, 'assets/paper.pdf'), 'C:\\vault\\assets\\paper.pdf')
-  assert.equal(resolveSafeVaultAssetPath(root, '../outside.txt'), null)
-  assert.equal(resolveSafeVaultAssetPath(root, 'assets/hi\0.png'), null)
-})
-
-test('formatAiPdfPrompt injects document, page, and selected text placeholders', () => {
-  assert.equal(
-    formatAiPdfPrompt({
-      template: '《{doc}》第 {page} 页\n\n{text}',
-      docTitle: '注意力机制',
-      page: 7,
-      selectedText: 'Scaled dot-product attention',
-    }),
-    '《注意力机制》第 7 页\n\nScaled dot-product attention',
-  )
+test('capture-utils.js can be injected repeatedly into the same page global context without SyntaxError', () => {
+  const source = readFileSync(new URL('../extensions/folio-chrome-companion/capture-utils.js', import.meta.url), 'utf8')
+  const context = vm.createContext({ URL, URLSearchParams, globalThis: {} as any })
+  context.globalThis = context
+  vm.runInContext(source, context)
+  vm.runInContext(source, context)
+  assert.equal(typeof context.FolioCaptureUtils.parsePageFromUrl, 'function')
+  assert.equal(context.FolioCaptureUtils.parsePageFromUrl('https://example.com/a.pdf#page=4'), 4)
 })
 
 test('parseBridgeConfigInput extracts port and raw token from pasted companion config text', () => {
@@ -369,6 +265,47 @@ test('parseBridgeConfigInput extracts port and raw token from pasted companion c
     port: 18456,
     token: 'folio_ext_demoToken',
   })
+})
+
+test('ensureContextMenu coalesces concurrent calls and always consumes runtime.lastError', async () => {
+  const originalChrome = (globalThis as any).chrome
+  const runtimeHarness = createChromeRuntimeHarness()
+  const menus = new Set<string>()
+  const calls: string[] = []
+  ;(globalThis as any).chrome = {
+    runtime: runtimeHarness.runtime,
+    contextMenus: {
+      update: (_id: string, _props: { title: string; contexts: string[] }, callback: () => void) => {
+        calls.push('update')
+        runtimeHarness.withLastError(menus.has('folio-save-selection') ? null : 'Cannot find menu item', callback)
+      },
+      removeAll: (callback: () => void) => {
+        calls.push('removeAll')
+        menus.clear()
+        runtimeHarness.withLastError(null, callback)
+      },
+      create: (props: { id: string }, callback: () => void) => {
+        calls.push(`create:${props.id}`)
+        const duplicate = menus.has(props.id)
+        if (!duplicate) menus.add(props.id)
+        runtimeHarness.withLastError(duplicate ? `Cannot create item with duplicate id ${props.id}` : null, callback)
+      },
+    },
+  }
+
+  try {
+    await Promise.all([ensureContextMenu(), ensureContextMenu(), ensureContextMenu()])
+    assert.deepEqual(calls, ['update', 'removeAll', 'create:folio-save-selection'])
+    assert.deepEqual([...menus], ['folio-save-selection'])
+    assert.equal(runtimeHarness.getUncheckedLastErrorCount(), 0)
+
+    calls.length = 0
+    await Promise.all([ensureContextMenu(), ensureContextMenu()])
+    assert.deepEqual(calls, ['update'])
+    assert.equal(runtimeHarness.getUncheckedLastErrorCount(), 0)
+  } finally {
+    ;(globalThis as any).chrome = originalChrome
+  }
 })
 
 test('parsePageFromUrl reads page hints from hash or query', () => {
@@ -444,28 +381,74 @@ test('dataUrlToPngFile decodes base64 image data without fetch(dataUrl) or clipb
   assert.doesNotMatch(contentSource, /Object\.defineProperty\(event, 'clipboardData'/)
 })
 
-test('content floating orb renders inside shadow DOM and defaults to the left edge', async () => {
+test('floating orb buttons trigger capture, update bridge state, isolate host events, and hide immediately', async () => {
   const fakeDocument = new FakeDocument()
   const fakeWindow = createFakeWindow()
+  const captureModes: string[] = []
+  const bridgeCalls: Array<{ path: string; body: unknown }> = []
+  const persistedStates: Array<Record<string, unknown>> = []
+  let failCapture = false
+
   const controller = createFloatingOrbController({
     document: fakeDocument,
     window: fakeWindow,
-    bridge: async () => ({ documents: [], streamEnabled: false }),
+    bridge: async (path: string, opts?: { method?: string; body?: unknown }) => {
+      bridgeCalls.push({ path, body: opts?.body ?? null })
+      return { documents: [{ id: 'doc-1', title: 'Doc 1' }, { id: 'doc-2', title: 'Doc 2' }], activeDocumentId: 'doc-1', streamEnabled: false }
+    },
     requestState: async () => ({ side: 'left', topRatio: 0.9565217391304348, hidden: false }),
-    persistState: async () => ({ side: 'left', topRatio: 0.9565217391304348, hidden: false }),
-    startCapture: async () => ({ ok: true }),
+    persistState: async (next: Record<string, unknown>) => {
+      persistedStates.push(next)
+      return { side: 'left', topRatio: 0.9565217391304348, ...next }
+    },
+    startCapture: async (mode: string) => {
+      if (failCapture) throw new Error('Extension context invalidated.')
+      captureModes.push(mode)
+      return { ok: true }
+    },
     onDockChange: () => undefined,
   })
 
   await controller.init()
 
   const host = controller.getHost()
-  assert.ok(host)
-  assert.equal(host.style.zIndex, '2147483646')
-  assert.ok(host.shadowRoot)
-  const orb = host.shadowRoot?.querySelector('.folio-orb-button')
-  assert.ok(orb)
-  assert.equal(orb?.style.left, '18px')
+  assert.ok(host?.shadowRoot)
+  const orb = host.shadowRoot.querySelector('.folio-orb-button') as FakeElement
+  const menu = host.shadowRoot.querySelector('.folio-orb-menu') as FakeElement
+  const formulaBtn = host.shadowRoot.querySelector('.folio-orb-primary') as FakeElement
+  const secondaryBtns = menu.children
+    .flatMap((c) => (c.className.includes('folio-orb-actions') || c.className.includes('folio-orb-meta') ? c.children : [c]))
+    .filter((n) => n.tagName === 'BUTTON' && n.className === 'folio-orb-secondary')
+  const chartBtn = secondaryBtns[0]
+  const hideBtn = secondaryBtns[1]
+  const selectEl = host.shadowRoot.querySelector('.folio-orb-select') as FakeElement
+  const toggleEl = host.shadowRoot.querySelector('input') as FakeElement
+  const statusEl = host.shadowRoot.querySelector('.folio-orb-status') as FakeElement
+
+  const ptr = await menu.dispatch('pointerdown')
+  assert.equal(ptr.stopped, true)
+
+  // Open orb menu via tap (pointerdown + pointerup without drag)
+  await orb.dispatch('pointerdown', { pointerId: 1, clientX: 20, clientY: 20 })
+  for (const fn of fakeWindow.addEventListener ? [] : []) void fn
+  await formulaBtn.dispatch('click')
+  await chartBtn.dispatch('click')
+  assert.deepEqual(captureModes, ['formula', 'chart'])
+
+  selectEl.value = 'doc-2'
+  await selectEl.dispatch('change')
+  toggleEl.checked = true
+  await toggleEl.dispatch('change')
+  assert.ok(bridgeCalls.some((c) => c.path === '/v1/state' && (c.body as any)?.activeDocumentId === 'doc-2'))
+  assert.ok(bridgeCalls.some((c) => c.path === '/v1/state' && (c.body as any)?.streamEnabled === true))
+
+  failCapture = true
+  await formulaBtn.dispatch('click')
+  assert.match(statusEl.textContent, /扩展已更新，请刷新当前页面/)
+
+  await hideBtn.dispatch('click')
+  assert.equal(host.style.display, 'none')
+  assert.deepEqual(persistedStates.at(-1), { hidden: true })
 })
 
 test('background hides the floating orb before captureVisibleTab and restores it afterwards', async () => {
@@ -499,16 +482,16 @@ test('background hides the floating orb before captureVisibleTab and restores it
   assert.deepEqual(calls.slice(0, 3), ['hidden:on', 'capture', 'hidden:off'])
 })
 
-test('AI chat UI source no longer contains stale 贴边 copy', () => {
-  for (const relative of [
-    '../src/App.tsx',
-    '../src/pdf/PdfPopoutApp.tsx',
-    '../src/pdf/AiChatSidebar.tsx',
-    '../src/ui/SettingsModal.tsx',
-  ]) {
-    const source = readFileSync(new URL(relative, import.meta.url), 'utf8')
-    assert.doesNotMatch(source, /Gemini · 贴边|贴边伴读|已聚焦右侧 Chrome Gemini/)
-  }
+test('App UI removes internal capture, internal AI companion, bulk formula promote, and top auto-layout while keeping tablist semantics', () => {
+  const appSource = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const settingsSource = readFileSync(new URL('../src/ui/SettingsModal.tsx', import.meta.url), 'utf8')
+  const popoutSource = readFileSync(new URL('../src/pdf/PdfPopoutApp.tsx', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(appSource, /批量转正公式|自动排布|屏幕截取|AI 伴读|Gemini · 贴边|贴边伴读/)
+  assert.doesNotMatch(settingsSource, /AI 伴读默认站点|屏幕截取快捷键|SCREEN_CAPTURE_SHORTCUT/)
+  assert.doesNotMatch(popoutSource, /AI 伴读|ScreenCapture/)
+  assert.match(appSource, /className="mode-switch"\s+role="tablist"/)
+  assert.match(appSource, /role="tab"/)
 })
 
 test('saveAiBridgeClip routes non-stream Chrome clips through clipboard helpers instead of creating new cards', () => {
@@ -525,45 +508,25 @@ test('saveAiBridgeClip routes non-stream Chrome clips through clipboard helpers 
   assert.doesNotMatch(body, /addSegment\(/)
 })
 
-test('normalizeScreenBounds preserves negative screen coordinates', () => {
-  assert.deepEqual(normalizeScreenBounds({ x: -1440.4, y: -20.2, width: 800.8, height: 600.1 }), {
-    x: -1440,
-    y: -20,
-    width: 801,
-    height: 600,
-  })
+test('resolveSafeVaultAssetPath keeps relative paths inside vault and blocks traversal or absolute paths', () => {
+  const root = join(tmpdir(), 'folio-vault-demo')
+  assert.equal(resolveSafeVaultAssetPath(root, 'assets/paper.png'), join(root, 'assets', 'paper.png'))
+  assert.equal(resolveSafeVaultAssetPath(root, '../secret.txt'), null)
+  assert.equal(resolveSafeVaultAssetPath(root, 'assets/bad\0.png'), null)
+  assert.equal(resolveSafeVaultAssetPath(root, 'C:\\Windows\\win.ini'), null)
+  assert.equal(resolveSafeVaultAssetPath('', 'assets/paper.png'), null)
 })
 
-test('createAiChatManager keeps embedded providers in WebContentsView and launches Gemini via Chrome app mode', async () => {
-  const harness = createManagerHarness()
-
-  const config = await harness.manager.getConfig()
-  assert.equal(config.bridgePort, 1024)
-  assert.match(config.bridgeToken, /^folio_ext_[0-9a-f]{24}$/)
-  assert.equal(harness.writes.length, 1)
-
-  await harness.manager.open({
-    target: 'app',
-    providerId: 'deepseek',
-    bounds: { x: 100, y: 50, width: 440, height: 700 },
-  })
-  assert.equal(harness.addedViews.length, 1)
-  assert.deepEqual(harness.setBoundsCalls[0], { x: 100, y: 50, width: 440, height: 700 })
-  assert.deepEqual(harness.setVisibleCalls.slice(-1), [true])
-  assert.deepEqual(harness.chromeLaunches, [])
-
-  await harness.manager.open({ target: 'app', providerId: 'gemini' })
-  assert.deepEqual(harness.chromeLaunches, ['https://gemini.google.com/app'])
-  assert.equal(harness.removedViews.length, 1)
-
-  await harness.manager.action({ target: 'app', action: 'focus' })
-  assert.deepEqual(harness.chromeLaunches, ['https://gemini.google.com/app', 'https://gemini.google.com/app'])
-
-  const bridgeConfig = await harness.manager.getBridgeConfig()
-  const nextBridgeConfig = await harness.manager.regenerateBridgeToken()
-  assert.equal(bridgeConfig.port, 1024)
-  assert.match(bridgeConfig.token, /^folio_ext_[0-9a-f]{24}$/)
-  assert.match(nextBridgeConfig.token, /^folio_ext_[0-9a-f]{24}$/)
-  assert.notEqual(nextBridgeConfig.token, bridgeConfig.token)
-  assert.equal(await harness.manager.close({ target: 'app' }), true)
+test('all relative Electron .cjs require targets exist on disk', () => {
+  const electronDir = new URL('../electron/', import.meta.url)
+  const files = readdirSync(electronDir).filter((name) => name.endsWith('.cjs'))
+  assert.ok(files.length > 0)
+  for (const file of files) {
+    const source = readFileSync(new URL(file, electronDir), 'utf8')
+    for (const match of source.matchAll(/require\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)) {
+      const target = match[1]
+      const targetUrl = new URL(target, electronDir)
+      assert.equal(existsSync(targetUrl), true, `${file} requires missing module ${target}`)
+    }
+  }
 })

@@ -18,7 +18,10 @@ import { buildReadingPlan } from './canvasGraph'
 import { getDocument, namedConcepts, rowRefsFor } from './workspace'
 
 type SegmentMeta = Pick<Segment, 'color' | 'kind' | 'source' | 'createdAt' | 'updatedAt'>
-type PlacementMeta = Pick<Placement, 'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed' | 'derivationBlocks'>
+type PlacementMeta = Pick<
+  Placement,
+  'x' | 'y' | 'capture' | 'groupId' | 'sliceAnchor' | 'slice' | 'origin' | 'collapsed' | 'derivationBlocks' | 'scatterPos' | 'knowledgeStaged'
+>
 interface Index {
   version: 1
   order: string[]
@@ -388,13 +391,13 @@ export function parseWorkspace(files: Record<string, string>): Workspace {
         throw new Error(`《${doc.title}》引用的原始块缺失：${item.segmentId}`)
   for (const doc of ws.documents)
     doc.items = doc.items.map((item) => reanchor(item, ws.segments[item.segmentId]))
-  // 组框成员必须指向真实存在的位置；解析时清理失效成员与空组框。
+  // 组框成员必须指向真实存在的位置；解析时清理失效成员与空组框（带锚点的空分类区保留）。
   for (const doc of ws.documents) {
     if (!doc.frames?.length) continue
     const ids = new Set(doc.items.map((item) => item.id))
     const frames = doc.frames
       .map((frame) => ({ ...frame, memberIds: frame.memberIds.filter((id) => ids.has(id)) }))
-      .filter((frame) => frame.memberIds.length > 0)
+      .filter((frame) => frame.memberIds.length > 0 || Boolean(frame.anchor))
     if (frames.length) doc.frames = frames
     else delete doc.frames
   }

@@ -1,11 +1,86 @@
+const fs = require('node:fs/promises');
 const http = require('node:http');
-const { createHash, timingSafeEqual, randomUUID } = require('node:crypto');
+const path = require('node:path');
+const { createHash, timingSafeEqual, randomUUID, randomBytes } = require('node:crypto');
+const { replaceFile } = require('./vault.cjs');
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_ACK_BODY_BYTES = 256 * 1024;
 const MAX_QUEUE_ITEMS = 10;
+const DEFAULT_BRIDGE_PORT = 17369;
 const LOOPBACK_HOST = '127.0.0.1';
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+function clampBridgePort(value) {
+  const port = Number(value);
+  if (!Number.isFinite(port)) return DEFAULT_BRIDGE_PORT;
+  return Math.max(1024, Math.min(65535, Math.round(port)));
+}
+
+function sanitizeBridgeToken(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveSafeVaultAssetPath(vaultRoot, relativePath) {
+  if (typeof vaultRoot !== 'string' || !vaultRoot) return null;
+  if (typeof relativePath !== 'string' || !relativePath.trim() || relativePath.includes('\0')) return null;
+  if (path.isAbsolute(relativePath)) return null;
+  const normalizedRoot = path.resolve(vaultRoot);
+  const fullPath = path.resolve(normalizedRoot, relativePath);
+  const rel = path.relative(normalizedRoot, fullPath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return fullPath;
+}
+
+function generateBridgeToken() {
+  return `folio_ext_${randomBytes(12).toString('hex')}`;
+}
+
+function normalizePersistedBridgeConfig(raw) {
+  const port = clampBridgePort(raw?.bridgePort ?? raw?.port);
+  const token = sanitizeBridgeToken(raw?.bridgeToken ?? raw?.token) || generateBridgeToken();
+  return { port, token };
+}
+
+function createBridgeConfigStore({ userDataDir }) {
+  const configFile = path.join(String(userDataDir || ''), 'ai-chat-config.json');
+
+  async function readConfigFile() {
+    try {
+      return JSON.parse(await fs.readFile(configFile, 'utf8'));
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return {};
+      throw error;
+    }
+  }
+
+  async function writeConfigFile(config) {
+    await fs.mkdir(path.dirname(configFile), { recursive: true });
+    await replaceFile(configFile, JSON.stringify({ bridgePort: config.port, bridgeToken: config.token }, null, 2));
+  }
+
+  async function getBridgeConfig() {
+    const raw = await readConfigFile();
+    const config = normalizePersistedBridgeConfig(raw);
+    if (raw?.bridgePort !== config.port || raw?.bridgeToken !== config.token || Object.keys(raw || {}).length !== 2) {
+      await writeConfigFile(config);
+    }
+    return config;
+  }
+
+  async function regenerateBridgeToken() {
+    const current = await getBridgeConfig();
+    const next = { port: current.port, token: generateBridgeToken() };
+    await writeConfigFile(next);
+    return next;
+  }
+
+  return {
+    configFile,
+    getBridgeConfig,
+    regenerateBridgeToken,
+  };
+}
 
 function sha256(value) {
   return createHash('sha256').update(String(value || ''), 'utf8').digest();
@@ -205,6 +280,7 @@ function createAiChatBridge({
   extensionDir = '',
   onClip = async () => undefined,
   onStateCommand = async () => undefined,
+  onConceptRequest = async () => ({ statusCode: 503, body: { ok: false, error: 'Concept API unavailable' } }),
 } = {}) {
   const state = {
     server: null,
@@ -333,6 +409,85 @@ function createAiChatBridge({
       return;
     }
 
+    if (req.method === 'GET' && url.pathname === '/v1/concepts') {
+      try {
+        const result = await onConceptRequest({ action: 'list', query: url.searchParams.get('q') || '' });
+        writeJson(res, result?.statusCode || 200, result?.body || { ok: false, error: 'Empty response' });
+      } catch (error) {
+        writeJson(res, error.statusCode || 500, { ok: false, error: error.message || 'Request failed' });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/v1/concepts') {
+      try {
+        const body = await readJsonBody(req, MAX_ACK_BODY_BYTES);
+        const result = await onConceptRequest({
+          action: 'create',
+          title: body?.title,
+          description: body?.description,
+          initialSheetTitle: body?.initialSheetTitle,
+          body: body?.body,
+        });
+        writeJson(res, result?.statusCode || 200, result?.body || { ok: false, error: 'Empty response' });
+      } catch (error) {
+        writeJson(res, error.statusCode || 500, { ok: false, error: error.message || 'Request failed' });
+      }
+      return;
+    }
+
+    const conceptSheetMatch = /^\/v1\/concepts\/([^/]+)\/sheets$/.exec(url.pathname);
+    if (req.method === 'POST' && conceptSheetMatch) {
+      try {
+        const id = decodeURIComponent(conceptSheetMatch[1]);
+        const body = await readJsonBody(req, MAX_ACK_BODY_BYTES);
+        const result = await onConceptRequest({
+          action: 'upsertSheet',
+          id,
+          title: body?.title,
+          body: body?.body,
+          mode: body?.mode,
+        });
+        writeJson(res, result?.statusCode || 200, result?.body || { ok: false, error: 'Empty response' });
+      } catch (error) {
+        writeJson(res, error instanceof URIError ? 400 : error.statusCode || 500, {
+          ok: false,
+          error: error.message || 'Request failed',
+        });
+      }
+      return;
+    }
+
+    const conceptGetMatch = /^\/v1\/concepts\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && conceptGetMatch) {
+      try {
+        const id = decodeURIComponent(conceptGetMatch[1]);
+        const result = await onConceptRequest({ action: 'get', id });
+        writeJson(res, result?.statusCode || 200, result?.body || { ok: false, error: 'Empty response' });
+      } catch (error) {
+        writeJson(res, error instanceof URIError ? 400 : error.statusCode || 500, {
+          ok: false,
+          error: error.message || 'Request failed',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/v1/search') {
+      try {
+        const limitRaw = url.searchParams.get('limit');
+        const result = await onConceptRequest({
+          action: 'search',
+          query: url.searchParams.get('q') || '',
+          limit: limitRaw === null ? 20 : Number(limitRaw),
+        });
+        writeJson(res, result?.statusCode || 200, result?.body || { ok: false, error: 'Empty response' });
+      } catch (error) {
+        writeJson(res, error.statusCode || 500, { ok: false, error: error.message || 'Request failed' });
+      }
+      return;
+    }
+
     writeJson(res, 404, { ok: false, error: 'Not found' });
   }
 
@@ -354,7 +509,7 @@ function createAiChatBridge({
   async function start() {
     if (state.server) return getStatus();
     const candidates = [];
-    const base = Number.isFinite(Number(preferredPort)) ? Math.max(0, Math.round(Number(preferredPort))) : 17369;
+    const base = Number.isFinite(Number(preferredPort)) ? Math.max(0, Math.round(Number(preferredPort))) : DEFAULT_BRIDGE_PORT;
     for (let port = base; port <= base + 10; port += 1) candidates.push(port);
     candidates.push(0);
     for (const port of candidates) {
@@ -436,11 +591,16 @@ module.exports = {
   MAX_BODY_BYTES,
   MAX_ACK_BODY_BYTES,
   MAX_QUEUE_ITEMS,
+  DEFAULT_BRIDGE_PORT,
   buildQueueItem,
   buildClipItem,
+  generateBridgeToken,
   normalizeImageBytes,
   normalizeImageDataUrl,
   normalizeRoughBox,
   normalizeWorkspaceState,
+  normalizePersistedBridgeConfig,
+  resolveSafeVaultAssetPath,
+  createBridgeConfigStore,
   createAiChatBridge,
 };

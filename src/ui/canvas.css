@@ -686,11 +686,70 @@
 }
 .frame-box {
   position: absolute;
-  border: 1.5px dashed color-mix(in srgb, var(--kind) 55%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--frame-ink, var(--kind)) 55%, transparent);
   border-radius: 13px;
-  background: color-mix(in srgb, var(--surface) 40%, transparent);
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--frame-ink, var(--line)) 12%, transparent) inset;
   z-index: 0;
   pointer-events: none;
+  transition:
+    left 220ms ease,
+    top 220ms ease,
+    width 220ms ease,
+    height 220ms ease,
+    background 220ms ease,
+    border-color 220ms ease,
+    box-shadow 220ms ease;
+}
+.frame-box.frame-color-mint {
+  --frame-ink: var(--custom-mint, #a9b89a);
+}
+.frame-box.frame-color-sand {
+  --frame-ink: var(--custom-sand, #c9bb92);
+}
+.frame-box.frame-color-lavender {
+  --frame-ink: var(--custom-lavender, #b0a5bd);
+}
+.frame-box.frame-color-blue {
+  --frame-ink: var(--custom-blue, #93aebd);
+}
+.frame-box.frame-color-rose {
+  --frame-ink: var(--custom-rose, #c9a294);
+}
+.frame-box.frame-color-peach {
+  --frame-ink: var(--custom-peach, #c2a483);
+}
+.frame-box.is-empty {
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 6%, transparent);
+}
+.frame-box.is-ink-target {
+  border-color: color-mix(in srgb, var(--frame-ink, var(--accent)) 75%, transparent);
+  background: color-mix(in srgb, var(--frame-ink, var(--accent)) 18%, transparent);
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--frame-ink, var(--accent)) 14%, transparent),
+    0 0 22px color-mix(in srgb, var(--frame-ink, var(--accent)) 30%, transparent);
+}
+.canvas.dragging-card .frame-box {
+  transition: none;
+}
+.frame-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 44px;
+  color: color-mix(in srgb, var(--frame-ink, var(--muted)) 68%, transparent);
+  font-size: 13px;
+  font-family: var(--serif);
+  letter-spacing: 0.5px;
+  pointer-events: none;
+}
+[data-theme='dark'] .frame-box {
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 12%, transparent);
+}
+[data-theme='dark'] .frame-box.is-ink-target {
+  background: color-mix(in srgb, var(--frame-ink, var(--accent)) 24%, transparent);
 }
 .frame-box.collapsed {
   height: auto !important;
@@ -729,6 +788,57 @@
   color: var(--muted);
   cursor: pointer;
   padding: 1px;
+}
+.frame-palette {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 2px;
+}
+.frame-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, #000 14%, transparent);
+  padding: 0 !important;
+  cursor: pointer;
+  opacity: 0.62;
+  transition: transform 120ms ease, opacity 120ms ease, box-shadow 120ms ease;
+}
+.frame-dot:hover {
+  opacity: 1;
+  transform: scale(1.12);
+}
+.frame-dot.on {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent);
+}
+.frame-dot.dot-mint {
+  background: var(--custom-mint, #a9b89a);
+}
+.frame-dot.dot-sand {
+  background: var(--custom-sand, #c9bb92);
+}
+.frame-dot.dot-lavender {
+  background: var(--custom-lavender, #b0a5bd);
+}
+.frame-dot.dot-blue {
+  background: var(--custom-blue, #93aebd);
+}
+.frame-dot.dot-rose {
+  background: var(--custom-rose, #c9a294);
+}
+.frame-dot.dot-peach {
+  background: var(--custom-peach, #c2a483);
+}
+.frame-color-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.frame-color-row .frame-dot {
+  width: 18px;
+  height: 18px;
 }
 .frame-count {
   opacity: 0.7;
@@ -1095,3 +1205,329 @@
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
+
+/* —— v0.7.0 分类区视觉：宣纸水彩极简 + 整框 60fps 跟手拖动 —— */
+.frame-box {
+  border: 1px solid color-mix(in srgb, var(--frame-ink, var(--kind)) 42%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 7%, transparent);
+  box-shadow: none;
+}
+.frame-box.is-empty {
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 5%, transparent);
+}
+.frame-box.is-ink-target {
+  border-color: color-mix(in srgb, var(--frame-ink, var(--accent)) 78%, transparent);
+  background: color-mix(in srgb, var(--frame-ink, var(--accent)) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--frame-ink, var(--accent)) 22%, transparent) inset;
+}
+.frame-box.is-dragging-frame {
+  transition: none !important;
+  will-change: transform;
+}
+[data-theme='dark'] .frame-box {
+  background: color-mix(in srgb, var(--frame-ink, var(--surface)) 11%, transparent);
+}
+/* 顶栏：整条 38px 均可拖拽；眉签融入区域内部左上角，色板与按钮悬停柔和浮现。 */
+.frame-head {
+  pointer-events: auto;
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  background: transparent;
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  color: color-mix(in srgb, var(--frame-ink, var(--muted)) 84%, var(--card-ink));
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: grab;
+}
+.frame-box.collapsed .frame-head {
+  position: relative;
+  height: auto;
+  padding: 8px 14px;
+}
+.frame-head:active {
+  cursor: grabbing;
+}
+.frame-head input {
+  border: none;
+  background: transparent;
+  color: color-mix(in srgb, var(--frame-ink, var(--card-ink)) 86%, var(--card-ink));
+  font-family: var(--serif);
+  font-weight: 620;
+  font-size: 13px;
+  width: 120px;
+  outline: none;
+}
+.frame-head .frame-palette,
+.frame-head > button,
+.frame-head .frame-count {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+.frame-box:hover .frame-head .frame-palette,
+.frame-box:hover .frame-head > button,
+.frame-box:hover .frame-head .frame-count,
+.frame-head:focus-within .frame-palette,
+.frame-head:focus-within > button,
+.frame-head:focus-within .frame-count {
+  opacity: 1;
+  pointer-events: auto;
+}
+.frame-empty-hint {
+  padding-bottom: 0;
+  margin-top: 30px;
+}
+
+/* —— 碎片画布双子模式胶囊开关 —— */
+.canvas-mode-switch {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(10px) saturate(1.05);
+  -webkit-backdrop-filter: blur(10px) saturate(1.05);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  box-shadow: 0 2px 10px #10151a12;
+}
+.canvas-mode-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.canvas-mode-switch button.on {
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+/* —— 知识梳理左侧待选框 —— */
+.knowledge-tray {
+  position: absolute;
+  z-index: 6;
+  top: 60px;
+  left: 16px;
+  bottom: 68px;
+  width: 234px;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--surface) 9%, transparent);
+  background-color: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px) saturate(1.05);
+  -webkit-backdrop-filter: blur(12px) saturate(1.05);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px #10151a14;
+  overflow: hidden;
+  transition: width 0.16s ease, height 0.16s ease;
+}
+.knowledge-tray.collapsed {
+  width: 46px;
+  bottom: auto;
+  height: 42px;
+}
+.knowledge-tray-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.knowledge-tray.collapsed .knowledge-tray-head {
+  border-bottom: 0;
+}
+.tray-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 6px;
+}
+.tray-toggle:hover {
+  color: var(--accent);
+}
+.tray-title {
+  font-family: var(--serif);
+  font-weight: 620;
+  font-size: 13px;
+  color: var(--card-ink);
+}
+.tray-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tray-actions {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+}
+.tray-btn {
+  flex: 1;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--card-ink);
+  border-radius: 7px;
+  padding: 5px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.tray-btn.primary {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+}
+.tray-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tray-empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 16px 6px;
+  text-align: center;
+}
+.tray-card {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  cursor: grab;
+}
+.tray-card:active {
+  cursor: grabbing;
+}
+.tray-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 4px;
+}
+.tray-dot.dot-mint { background: var(--custom-mint, #a9b89a); }
+.tray-dot.dot-sand { background: var(--custom-sand, #c9bb92); }
+.tray-dot.dot-lavender { background: var(--custom-lavender, #b0a5bd); }
+.tray-dot.dot-blue { background: var(--custom-blue, #93aebd); }
+.tray-dot.dot-rose { background: var(--custom-rose, #c9a294); }
+.tray-dot.dot-peach { background: var(--custom-peach, #c2a483); }
+.tray-card-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.tray-frame-tag {
+  flex: none;
+  align-self: center;
+  max-width: 84px;
+  padding: 1px 6px;
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-card-title {
+  font-family: var(--serif);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--card-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tray-card-summary {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* —— 知识梳理模式：卡片上的分类区软标签 + 单卡收回待选框入口 —— */
+.card-frame-label {
+  position: absolute;
+  top: 7px;
+  right: 12px;
+  z-index: 2;
+  max-width: calc(100% - 24px);
+  padding: 1px 8px;
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--frame-ink, var(--tag)) 16%, transparent);
+  color: color-mix(in srgb, var(--frame-ink, var(--kind)) 84%, var(--kind));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.card-frame-label.frame-label-mint { --frame-ink: var(--custom-mint, #a9b89a); }
+.card-frame-label.frame-label-sand { --frame-ink: var(--custom-sand, #c9bb92); }
+.card-frame-label.frame-label-lavender { --frame-ink: var(--custom-lavender, #b0a5bd); }
+.card-frame-label.frame-label-blue { --frame-ink: var(--custom-blue, #93aebd); }
+.card-frame-label.frame-label-rose { --frame-ink: var(--custom-rose, #c9a294); }
+.card-frame-label.frame-label-peach { --frame-ink: var(--custom-peach, #c2a483); }
+.card-stage-tab {
+  position: absolute;
+  left: -30px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  z-index: 5;
+}
+.card:hover .card-stage-tab,
+.card-stage-tab:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.card-stage-tab:hover {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+

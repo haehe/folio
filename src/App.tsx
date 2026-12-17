@@ -2,37 +2,23 @@ import { useFormulaOcr } from './services/useFormulaOcr'
 import { Icon, Brand } from './folio/Icon'
 import { PageBar } from './ui/PageBar'
 import { readOption as stored, remember as keep, readTheme, saveTheme } from './services/preferences'
-import { AiChatSidebar } from './pdf/AiChatSidebar'
 import {
-  configureAiChat,
-  DEFAULT_AI_PROMPT_TEMPLATE,
-  enqueueAiBridgeAsk,
-  formatAiPdfPrompt,
-  getAiChatConfig,
-  getAiChatProvider,
   isOpenableSourceUrl,
   onAiBridgeClip,
+  onAiBridgeConceptRequest,
   onAiBridgeStateCommand,
-  openExternalSource,
-  openAiChat,
+  respondAiBridgeConceptRequest,
   setAiBridgeState,
-  setAiBridgeContext,
-  type AiChatConfig,
   type AiBridgeClipPayload,
 } from './services/aiChat'
-import { writeClipboardText } from './utils/clipboard'
 import {
   ArrowLeft,
-  BookOpen,
   Check,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   Download,
   FileText,
   FolderOpen,
   GitBranch,
-  Grip,
   HardDrive,
   Keyboard,
   Layers2,
@@ -42,15 +28,10 @@ import {
   Moon,
   PanelLeft,
   PanelLeftOpen,
-  PanelRightOpen,
-  Pencil,
   Plus,
   Settings,
-  Sigma,
   Sparkles,
-  Star,
   Sun,
-  Timer,
   Trash2,
   X,
 } from 'lucide-react'
@@ -63,15 +44,19 @@ import {
   alignParallelBlockPositions,
   appendStreamClip,
   applyCanvasPositions,
+  assignPlacementToFrame,
   clampRowRefContextLines,
+  conceptSheets,
   createCanvasFrame,
   DEFAULT_ROW_REF_CONTEXT_LINES,
   detach,
   documentDeleteImpact,
   editDocument,
   editSegment,
+  ensureConceptSheet,
   exportMarkdown,
   getDocument,
+  handleConceptApiRequest,
   exportWorkspaceBundleWithAssets,
   collectWorkspaceAssetPaths,
   findLineIndex,
@@ -81,27 +66,36 @@ import {
   mergeWorkspaces,
   moveGroup,
   namedConcepts,
+  parseConceptLink,
   parseWorkspaceBundle,
   plugins,
-  promoteAllReadyFormulas,
   promoteFormulaAttachment,
   referenceConcept,
   referenceSegment,
+  renameConceptDocument,
+  searchConceptCandidates,
+  setPlacementKnowledgeStaged,
   removeCanvasFrame,
   removeCanvasLink,
+  removeConceptSheet,
   removeDocument,
   removePlacement,
   removeRowLink,
   remapWorkspaceAssetPaths,
+  renameConceptSheet,
   revertFormulaAttachment,
+  restoreCanvasFrames,
   slicePatch,
   togglePlacementCollapse,
   togglePlacementDerivationBlock,
   updateCanvasFrame,
   updateCanvasLink,
   updatePlacement,
+  updatePlacementScatterPositions,
   upsertCanvasLink,
+  type ConceptApiRequest,
   type DocumentKind,
+  type CanvasFrame,
   type FormulaAttachmentSource,
   type NoteDocument,
   type Placement,
@@ -112,11 +106,15 @@ import {
   type Workspace,
   type WorkspaceBundle,
 } from './core'
-import { WritingDrawer, MarkdownContent, type FormulaRenderProps } from './editor'
+import {
+  WritingDrawer,
+  MarkdownContent,
+  type ConceptPreviewResolver,
+  type FormulaRenderProps,
+} from './editor'
 import { DerivationSettingsModal } from './editor/DerivationSettingsModal'
 import { PdfReader, type PdfPopoutState, type PdfViewMode, type StreamClipMeta } from './pdf/PdfReader'
-import { ScreenCaptureOverlay, type ScreenCaptureResult } from './pdf/ScreenCaptureOverlay'
-import { archiveScreenCapture, captureScreenFrame, processCapturedImageDataUrl, screenClip } from './services/screenCapture'
+import { processCapturedImageDataUrl } from './services/screenCapture'
 import { change, download, downloadFile, flush, openVault, reload, useVault } from './services/vault'
 import {
   cancelFormulaModelDownload,
@@ -129,9 +127,11 @@ import {
   type FormulaOcrStatus,
 } from './services/formulaOcr'
 import { importAsset, notifyAssetsChanged, readAsset } from './services/assets'
-import { Canvas } from './ui/Canvas'
+import { Canvas, type CanvasMode } from './ui/Canvas'
+import { ConceptPage } from './ui/ConceptPage'
 import { Concepts, ConceptSources, PluginPanel, Reading, SearchPanel, Timeline } from './ui/Panels'
 import { Companion, CompanionSettingsPanel, PairingBanner } from './ui/Companion'
+import { PageMenu } from './ui/Manuscript'
 import { Dialog, IconButton, types } from './ui/common'
 import { SettingsModal, type CategoryId } from './ui/SettingsModal'
 import { APP_VERSION, CHANGELOG, unseenChangelog, type ChangelogEntry } from './core/changelog'
@@ -404,6 +404,14 @@ function Workbench({
         ? 'canvas'
         : stored('mode.' + path + doc?.id, doc?.id === 'transformer' ? 'canvas' : 'read'),
   )
+  const [canvasMode, setCanvasMode] = useState<CanvasMode>(() =>
+    (stored('canvasMode.' + path + doc?.id, 'knowledge') as CanvasMode) === 'scatter' ? 'scatter' : 'knowledge',
+  )
+  useEffect(() => {
+    setCanvasMode(
+      (stored('canvasMode.' + path + doc?.id, 'knowledge') as CanvasMode) === 'scatter' ? 'scatter' : 'knowledge',
+    )
+  }, [doc?.id, path])
   const [hub, setHub] = useState(entry.panel === 'concepts'),
     [collapsed, setCollapsed] = useState(() => localStorage.getItem('folio.sidebarCollapsed') === '1'),
     [pdf, setPdf] = useState(false)
@@ -412,30 +420,12 @@ function Workbench({
   const [pdfViewMode, setPdfViewMode] = useState<PdfViewMode>(() => stored('pdfViewMode', 'continuous'))
   const [cropInsetEnabled, setCropInsetEnabled] = useState(() => stored('cropInsetEnabled', true))
   const pdfStateRef = useRef<PdfPopoutState>({})
-  const [capture, setCapture] = useState<{ canvas: HTMLCanvasElement } | null>(null)
-  const [aiChatOpen, setAiChatOpen] = useState(false)
-  const [aiChatHint, setAiChatHint] = useState('')
-  const [aiChatFocusKey, setAiChatFocusKey] = useState(0)
-  const [aiChatContext, setAiChatContext] = useState<Source>()
-  const [aiChatConfig, setAiChatConfig] = useState<AiChatConfig>({
-    providerId: 'gemini',
-    promptTemplate: DEFAULT_AI_PROMPT_TEMPLATE,
-    panelWidth: 440,
-    bridgePort: 17369,
-    bridgeToken: '',
-  })
-  const [headerCollapsed, setHeaderCollapsed] = useState(
-    () => localStorage.getItem('folio.headerCollapsed') === '1',
-  )
-  useEffect(() => {
-    localStorage.setItem('folio.headerCollapsed', headerCollapsed ? '1' : '0')
-  }, [headerCollapsed])
   useEffect(() => {
     localStorage.setItem('folio.sidebarCollapsed', collapsed ? '1' : '0')
   }, [collapsed])
-  const manuscript = !hub && mode === 'read'
+  const isConcept = !hub && doc.kind === 'concept'
+  const manuscript = !hub && !isConcept && mode === 'read'
   const quiet = manuscript && focusPage
-  const hideChrome = !hub && headerCollapsed && !manuscript
   const [drawer, setDrawer] = useState<Drawer | undefined>(() => {
       if (entry.panel === 'companion')
         return {
@@ -456,6 +446,7 @@ function Workbench({
     [query, setQuery] = useState('')
   const [tag, setTag] = useState(''),
     [kind, setKind] = useState(''),
+    [frameFilter, setFrameFilter] = useState(''),
     [filterOpen, setFilterOpen] = useState(false)
   const [modal, setModal] = useState<
     | 'settings'
@@ -513,8 +504,8 @@ function Workbench({
     isDesktop: Boolean(window.desktop?.updater),
     runtime: window.desktop?.updater ? 'portable' : 'web',
   })
-  const [layoutRequest, setLayoutRequest] = useState(0)
   const [historyStep, setHistoryStep] = useState<string>()
+  const [conceptSheet, setConceptSheet] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<NoteDocument>()
   const [bundlePreview, setBundlePreview] = useState<{
     bundle: WorkspaceBundle
@@ -532,6 +523,9 @@ function Workbench({
   }>()
   const bundleInput = useRef<HTMLInputElement>(null)
   const pop = useRef<HTMLDivElement>(null)
+  const frameUndoRef = useRef<
+    Array<{ documentId: string; mode: CanvasMode; positions: Map<string, Position>; scatterPositions: Map<string, Position>; frames?: CanvasFrame[] }>
+  >([])
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const notify = useCallback((text: string) => {
     setNotice(text)
@@ -633,25 +627,6 @@ function Workbench({
     }
   }, [modal])
   useEffect(() => onFormulaDownloadProgress((p) => setOcrDownload(p)), [])
-  const aiProvider = getAiChatProvider(aiChatConfig.providerId)
-  useEffect(() => {
-    let disposed = false
-    void getAiChatConfig().then((config) => {
-      if (!disposed) setAiChatConfig(config)
-    })
-    return () => {
-      disposed = true
-    }
-  }, [])
-  useEffect(() => {
-    const currentPdfContext = getCurrentPdfContext()
-    if (!currentPdfContext?.path || currentPdfContext.type !== 'pdf') return
-    void setAiBridgeContext({
-      docTitle: currentPdfContext.label || currentPdfContext.path.split('/').pop() || '论文原文',
-      page: currentPdfContext.page,
-      pdfPath: currentPdfContext.path,
-    })
-  }, [aiChatContext, jumpSource, doc.pdfSource, doc.items, ws])
   useEffect(() => {
     void setAiBridgeState({
       documents: ws.documents.filter((item) => item.kind === 'document').map((item) => ({ id: item.id, title: item.title })),
@@ -664,7 +639,7 @@ function Workbench({
       onAiBridgeClip((clip) => {
         void saveAiBridgeClip(clip).catch((error) => notify(error instanceof Error ? error.message : '保存 Chrome 伴读摘录失败'))
       }),
-    [cropInsetEnabled, doc.id, doc.pdfStreamSession?.enabled, aiChatContext, jumpSource, doc.pdfSource, doc.items, ws, notify],
+    [cropInsetEnabled, doc.id, doc.pdfStreamSession?.enabled, jumpSource, doc.pdfSource, doc.items, ws, notify],
   )
   useEffect(
     () =>
@@ -691,7 +666,35 @@ function Workbench({
           )
         }
       }),
-    [doc.id, path, ws.documents],
+      [doc.id, path, ws.documents],
+  )
+  const wsRef = useRef(ws)
+  wsRef.current = ws
+  useEffect(
+    () =>
+      onAiBridgeConceptRequest((payload) => {
+        const requestId = typeof payload?.requestId === 'string' ? payload.requestId : ''
+        if (!requestId) return
+        try {
+          const result = handleConceptApiRequest(wsRef.current, payload as unknown as ConceptApiRequest)
+          if (result.nextWorkspace) {
+            const nextWs = result.nextWorkspace
+            change(() => nextWs)
+          }
+          void respondAiBridgeConceptRequest({
+            requestId,
+            statusCode: result.statusCode,
+            body: result.body,
+          })
+        } catch (error) {
+          void respondAiBridgeConceptRequest({
+            requestId,
+            statusCode: 500,
+            body: { ok: false, error: error instanceof Error ? error.message : 'Concept API error' },
+          })
+        }
+      }),
+    [],
   )
   useEffect(() => {
     let disposed = false
@@ -722,8 +725,33 @@ function Workbench({
       notify(e instanceof Error ? e.message : '操作失败')
     }
   }
+  /** 分类区成员 / 位置变动：记录撤销快照后再提交，供 Ctrl+Z 撤销。 */
+  function frameChange(work: (w: Workspace) => Workspace) {
+    frameUndoRef.current.push({
+      documentId: doc.id,
+      mode: canvasMode,
+      positions: new Map(doc.items.map((item) => [item.id, { x: item.x, y: item.y }])),
+      scatterPositions: new Map(doc.items.map((item) => [item.id, item.scatterPos ?? { x: item.x, y: item.y }])),
+      frames: doc.frames?.map((frame) => ({ ...frame, memberIds: [...frame.memberIds] })),
+    })
+    if (frameUndoRef.current.length > 40) frameUndoRef.current.shift()
+    change(work)
+  }
+  function undoFrame(): boolean {
+    const prev = frameUndoRef.current.pop()
+    if (!prev) return false
+    change((w) => {
+      const restored = restoreCanvasFrames(w, prev.documentId, prev.frames)
+      return prev.mode === 'scatter'
+        ? updatePlacementScatterPositions(restored, prev.documentId, prev.scatterPositions)
+        : applyCanvasPositions(restored, prev.documentId, prev.positions)
+    })
+    notify('已撤销分类区操作')
+    return true
+  }
   function selectDoc(id: string) {
     setHistoryStep(undefined)
+    setConceptSheet('')
     setCurrent(id)
     if (matchMedia('(max-width:650px)').matches) setCollapsed(false)
     keep('current.' + path, id)
@@ -849,16 +877,40 @@ function Workbench({
     const positions = localReflow(ndoc, w.links, cardHeights, anchorId, canvasSpacing)
     return applyCanvasPositions(w, doc.id, positions)
   }
-  function moveCard(id: string, x: number, y: number, altKey: boolean) {
-    change((w) => {
-      if (altKey) return moveGroup(w, doc.id, id, x, y)
-      const moved = moveGroup(w, doc.id, id, x, y)
-      const ndoc = moved.documents.find((d) => d.id === doc.id)
-      if (!ndoc) return moved
-      const current = new Map(ndoc.items.map((item) => [item.id, { x: item.x, y: item.y }]))
-      const aligned = alignParallelBlockPositions(ndoc, moved.links, current, id)
-      return applyCanvasPositions(moved, doc.id, aligned)
+  // 拖动卡片本体只做自由移位：不再自动贴卡 / 不再联动左右平行块（对齐仅在显式理序时发生）。
+  function moveCard(id: string, x: number, y: number, _altKey: boolean) {
+    change((w) => moveGroup(w, doc.id, id, x, y))
+  }
+  function changeCanvasMode(next: CanvasMode) {
+    setCanvasMode(next)
+    keep('canvasMode.' + path + doc.id, next)
+  }
+  function moveCardScatter(positions: Map<string, Position>) {
+    change((w) => updatePlacementScatterPositions(w, doc.id, positions))
+  }
+  function applyScatterPositions(positions: Map<string, Position>) {
+    change((w) => updatePlacementScatterPositions(w, doc.id, positions))
+  }
+  function assignScatterFrame(placementIds: string[], positions: Map<string, Position>, frameId: string | null) {
+    frameChange((w) => {
+      let next = positions.size ? updatePlacementScatterPositions(w, doc.id, positions) : w
+      for (const placementId of placementIds) next = assignPlacementToFrame(next, doc.id, placementId, frameId)
+      return next
     })
+  }
+  function stagePlacements(placementIds: string[]) {
+    change((w) => setPlacementKnowledgeStaged(w, doc.id, placementIds, true))
+  }
+  function stageAllCards() {
+    change((w) => setPlacementKnowledgeStaged(w, doc.id, doc.items.map((p) => p.id), true))
+  }
+  function releaseAllCards() {
+    change((w) =>
+      setPlacementKnowledgeStaged(w, doc.id, doc.items.filter((p) => p.knowledgeStaged).map((p) => p.id), false),
+    )
+  }
+  function dropStagedCard(placementId: string, pos: Position) {
+    change((w) => setPlacementKnowledgeStaged(w, doc.id, [placementId], false, pos))
   }
   function handleRowDrop(source: Placement, targetSegmentId: string, targetLine: number, targetText: string) {
     setRowDrop({ source, targetSegmentId, targetLine, targetText })
@@ -884,16 +936,48 @@ function Workbench({
     setRowDrop(undefined)
     notify('已建立行级溯源')
   }
-  function goConcept(name: string) {
+  const conceptPreviewResolver: ConceptPreviewResolver = useCallback(
+    (raw) => {
+      const { concept, sheet } = parseConceptLink(raw.trim())
+      const norm = (t: string) => t.trim().normalize('NFC').toLocaleLowerCase()
+      const target = ws.documents.find((d) => d.kind === 'concept' && norm(d.title) === norm(concept))
+      if (!target) return null
+      const sheets = conceptSheets(ws, target.id)
+      const wanted = sheet ?? target.title
+      const sheetSeg = sheets.find((s) => norm(s.title) === norm(wanted))
+      const body = sheetSeg?.body ?? (sheet ? '' : target.description)
+      const lines = body
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(0, 4)
+      return {
+        conceptTitle: target.title,
+        ...(sheet ? { sheetTitle: sheet } : {}),
+        lines,
+        empty: lines.length === 0,
+      }
+    },
+    [ws],
+  )
+  const conceptCandidatesFor = useCallback((query: string) => searchConceptCandidates(ws, query), [ws])
+  function goConcept(raw: string) {
+    const { concept: name, sheet } = parseConceptLink(raw.trim())
     const d = ws.documents.find((d) => d.kind === 'concept' && d.title === name)
     if (d) {
+      if (sheet) change((w) => ensureConceptSheet(w, d.id, sheet).workspace)
       selectDoc(d.id)
+      setConceptSheet(sheet ?? '')
       setMode('read')
       return
     }
     change((w) => {
-      const next = addDocument(w, name, 'concept')
-      selectDoc(next.documents.at(-1)!.id)
+      let next = addDocument(w, name, 'concept')
+      const createdId = next.documents.at(-1)!.id
+      if (sheet) next = ensureConceptSheet(next, createdId, sheet).workspace
+      selectDoc(createdId)
+      setConceptSheet(sheet ?? '')
       return next
     })
   }
@@ -906,94 +990,8 @@ function Workbench({
   }
   const enqueueFormulaOcr = useFormulaOcr(ws, path, autoPromoteFormula, notify)
   const { bindPendingClipboardFormulas, handleInstantPdfClip } = usePdfClipboard(path, autoPromoteFormula, notify)
-  const useCompactAiBar = Boolean(window.desktop?.aiChat) && aiProvider.mode === 'chrome-app'
-  function defaultAiHint() {
-    return useCompactAiBar
-      ? 'Chrome 伴读扩展已就绪，可继续把提示词或截图发往 Gemini'
-      : '已复制到剪贴板，在下方输入框按 Ctrl+V 即可提问'
-  }
-  function copiedAiHint() {
-    return useCompactAiBar ? '已发往 Chrome 伴读扩展，可直接点击填入提示词' : '已复制选区，按 Ctrl+V 提问'
-  }
   function getCurrentPdfContext() {
-    return aiChatContext ?? pdfStateRef.current.source ?? jumpSource ?? src
-  }
-  async function handleAiChatConfigure(patch: Partial<AiChatConfig>) {
-    const next = await configureAiChat(patch)
-    setAiChatConfig(next)
-    return next
-  }
-  async function focusAiChat(hint: string, context: Source, promptText?: string) {
-    setAiChatContext(context)
-    setAiChatHint(hint)
-    if (!window.desktop?.aiChat) {
-      await openAiChat({ target: 'app', providerId: aiChatConfig.providerId, promptText })
-      setAiChatOpen(true)
-      return
-    }
-    setAiChatOpen(true)
-    setAiChatFocusKey((value) => value + 1)
-  }
-  async function askAiAboutText(payload: { page: number; source: Source; selectedText: string }) {
-    const docTitle = payload.source.label || payload.source.path.split('/').pop() || '论文原文'
-    const prompt = formatAiPdfPrompt({
-      template: aiChatConfig.promptTemplate,
-      docTitle,
-      page: payload.page,
-      selectedText: payload.selectedText,
-    })
-    await writeClipboardText(prompt)
-    await setAiBridgeContext({ docTitle, page: payload.page, pdfPath: payload.source.path })
-    await enqueueAiBridgeAsk({
-      kind: 'text',
-      prompt,
-      text: payload.selectedText,
-      docTitle,
-      page: payload.page,
-      pdfPath: payload.source.path,
-    })
-    await focusAiChat(copiedAiHint(), { ...payload.source, page: payload.page, rect: undefined }, prompt)
-  }
-  async function askAiAboutRegion(payload: { page: number; source: Source; copied: boolean; imageBytes?: Uint8Array; imageDataUrl?: string }) {
-    const docTitle = payload.source.label || payload.source.path.split('/').pop() || '论文原文'
-    const prompt = `请结合《${docTitle}》第 ${payload.page} 页这张截图，解释其中的公式或图表，并给出关键结论。`
-    await setAiBridgeContext({ docTitle, page: payload.page, pdfPath: payload.source.path })
-    await enqueueAiBridgeAsk({
-      kind: 'image',
-      prompt,
-      imageBytes: payload.imageBytes,
-      imageDataUrl: payload.imageDataUrl,
-      docTitle,
-      page: payload.page,
-      pdfPath: payload.source.path,
-    })
-    await focusAiChat(
-      payload.copied
-        ? useCompactAiBar
-          ? '已发往 Chrome 伴读扩展并复制截图到剪贴板'
-          : '已复制高清截图，按 Ctrl+V 粘贴提问'
-        : useCompactAiBar
-          ? '已发往 Chrome 伴读扩展；若图片未自动挂载，请按 Ctrl+V 粘贴截图'
-          : '截图已准备好，请手动上传或粘贴后再提问',
-      { ...payload.source, page: payload.page },
-    )
-  }
-  function saveAiClipboardNote(text: string, source = getCurrentPdfContext()) {
-    const body = text.trim()
-    if (!body) return
-    const draft: SegmentDraft = {
-      title: aiNoteTitle(body),
-      body,
-      kind: 'text',
-      ...(source ? { source: { ...source, rect: undefined } } : {}),
-    }
-    if (doc.pdfStreamSession?.enabled) {
-      change((w) => appendStreamClip(w, doc.id, draft))
-      notify('已将 AI 回答写入草稿柱')
-      return
-    }
-    change((w) => addSegment(w, doc.id, draft))
-    notify('已将 AI 回答保存为笔记卡片')
+    return pdfStateRef.current.source ?? jumpSource ?? src
   }
   async function saveAiBridgeClip(clip: AiBridgeClipPayload) {
     const webUrl = parseWebSourceUrl(clip.sourceUrl)
@@ -1053,11 +1051,6 @@ function Workbench({
     } else {
       await handleInstantPdfClip(draft)
     }
-  }
-  function toggleAiChat() {
-    setAiChatOpen((value) => !value)
-    setAiChatHint(defaultAiHint())
-    setAiChatFocusKey((value) => value + 1)
   }
   function retryFormulaOcr(attachmentId: string) {
     const attachment = ws.formulaAttachments?.[attachmentId]
@@ -1139,30 +1132,6 @@ function Workbench({
         notify('已磁吸摘录到草稿柱')
       }
     })
-  }
-  function handleScreenCaptureClip(draft: SegmentDraft, meta: StreamClipMeta) {
-    if (doc.pdfStreamSession?.enabled) handleStreamClip(draft, meta)
-    else {
-      void handleInstantPdfClip(draft, meta).catch((e) =>
-        notify(e instanceof Error ? e.message : '复制到剪贴板失败'),
-      )
-    }
-  }
-  async function startScreenCapture() {
-    if (window.desktop) {
-      try {
-        await window.desktop.screenCapture.start()
-      } catch (e) {
-        notify(e instanceof Error ? e.message : '屏幕截取失败')
-      }
-    } else {
-      const canvas = await captureScreenFrame()
-      if (!canvas) {
-        notify('当前浏览器不支持屏幕截取，或已取消')
-        return
-      }
-      setCapture({ canvas })
-    }
   }
   function popoutPdf() {
     const state: PdfPopoutState = {
@@ -1250,7 +1219,7 @@ function Workbench({
     },
     onOpenFormulaSource: (attachment) => {
       if (!attachment.source.pdfPath) {
-        notify('此公式来自屏幕截取，无 PDF 来源')
+        notify('此公式来自网页或截图，无 PDF 来源')
         return
       }
       setHub(false)
@@ -1415,18 +1384,6 @@ function Workbench({
     return () => window.removeEventListener('keydown', key)
   }, [modal, doc?.id])
   useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.altKey && e.shiftKey && (e.key === 'S' || e.key === 's')) {
-        const active = (e.target as HTMLElement)?.closest('input,textarea,select,[contenteditable=true]')
-        if (active) return
-        e.preventDefault()
-        void startScreenCapture()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
-  useEffect(() => {
     const pdfWin = window.desktop?.pdfWindow
     if (!pdfWin) return
     const offClip = pdfWin.onClip((payload) => {
@@ -1474,18 +1431,6 @@ function Workbench({
       offState()
     }
   }, [doc?.id])
-  useEffect(() => {
-    const sc = window.desktop?.screenCapture
-    if (!sc) return
-    return sc.onClip((clip) => {
-      const { draft, meta } = screenClip({
-        assetPath: clip.assetPath,
-        mode: clip.mode,
-        estimatedHeight: clip.estimatedHeight,
-      })
-      handleScreenCaptureClip(draft, meta)
-    })
-  }, [doc?.id, doc?.pdfStreamSession?.enabled])
   if (!doc)
     return (
       <div className="boot" role="status">
@@ -1521,18 +1466,20 @@ function Workbench({
     : ws.links
   const visible = stepItems.filter((p) => {
     const s = ws.segments[p.segmentId]
+    const frameMatch =
+      !frameFilter || (doc.frames ?? []).some((frame) => frame.id === frameFilter && frame.memberIds.includes(p.id))
     return (
       s &&
+      frameMatch &&
       (!tag || conceptsOf(s).some((name) => name === tag || name.startsWith(tag + '/'))) &&
       (!kind || s.kind === kind)
     )
   })
+  // 知识梳理模式：`knowledgeStaged` 卡片不进画布，改由左侧待选框呈现；散点整理模式全部上图。
+  const stagedForCanvas = visible.filter((p) => p.knowledgeStaged)
+  const canvasItems = canvasMode === 'knowledge' ? visible.filter((p) => !p.knowledgeStaged) : visible
   const ids = new Set(doc.items.map((p) => p.segmentId)),
     linkCount = ws.links.filter((l) => ids.has(l.a) && ids.has(l.b)).length
-  const readyFormulaCount = Object.values(ws.formulaAttachments ?? {}).filter(
-    (a) =>
-      a.ocrStatus === 'ready' && a.displayMode === 'image' && ws.segments[a.cardId]?.documentId === doc.id,
-  ).length
   const inspecting = drawer?.kind === 'inspect' ? ws.segments[drawer.segmentId] : undefined
   const activeP = drawer?.kind === 'inspect' ? doc.items.find((p) => p.id === drawer.placementId) : undefined
   const src =
@@ -1544,6 +1491,7 @@ function Workbench({
   const cleanFilters = () => {
     setTag('')
     setKind('')
+    setFrameFilter('')
     setTitlesOnly(false)
   }
   const openSettings = (initialCategory?: CategoryId) => {
@@ -1588,7 +1536,7 @@ function Workbench({
   const filterControl = (
     <div className="filter-root" ref={pop}>
       <button
-        className={'tool-text ' + (tag || kind ? 'accent-text' : '')}
+        className={'tool-text ' + (tag || kind || frameFilter ? 'accent-text' : '')}
         title="筛选碎片"
         aria-label="筛选碎片"
         aria-expanded={filterOpen}
@@ -1602,7 +1550,7 @@ function Workbench({
             筛选
           </>
         )}
-        {(tag || kind) && <i />}
+        {(tag || kind || frameFilter) && <i />}
       </button>
       {filterOpen && (
         <div className="filter-pop" role="group" aria-label="筛选条件">
@@ -1630,6 +1578,19 @@ function Workbench({
               ))}
             </select>
           </label>
+          {(doc.frames ?? []).length > 0 && (
+            <label>
+              画布分类区
+              <select value={frameFilter} onChange={(e) => setFrameFilter(e.target.value)}>
+                <option value="">全部分类区</option>
+                {(doc.frames ?? []).map((frame) => (
+                  <option key={frame.id} value={frame.id}>
+                    {frame.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="check-label" hidden={manuscript}>
             <input type="checkbox" checked={titlesOnly} onChange={(e) => setTitlesOnly(e.target.checked)} />
             复习时仅显示标题
@@ -1706,11 +1667,6 @@ function Workbench({
             <Icon name="pdf" />
             阅读 PDF
           </button>
-          <button className="side-nav" onClick={() => void startScreenCapture()}>
-            <Icon name="crop" />
-            屏幕截取
-            <kbd className="side-kbd">Alt+Shift+S</kbd>
-          </button>
           <button
             className={'side-nav ' + (drawer?.kind === 'companion' ? 'active' : '')}
             onClick={() => {
@@ -1720,10 +1676,6 @@ function Workbench({
           >
             <Icon name="clock" />
             学习伴侣
-          </button>
-          <button className={'side-nav ' + (aiChatOpen ? 'active' : '')} onClick={toggleAiChat}>
-            <Icon name="sparkles" />
-            AI 伴读
           </button>
           <div className="side-divider" />
           <div className="side-heading">
@@ -1839,8 +1791,8 @@ function Workbench({
           </div>
         </div>
       </aside>
-      <main className={'main' + (hideChrome ? ' header-collapsed' : '')}>
-        {!manuscript && !hideChrome && (
+      <main className="main">
+        {hub && (
           <header className="topbar">
             <IconButton
               label={collapsed ? '展开左侧栏' : '收起左侧栏'}
@@ -1853,7 +1805,7 @@ function Workbench({
             <span className="breadcrumb">
               个人空间
               <ChevronRight />
-              {hub ? '知识库' : '我的文档'}
+              知识库
             </span>
             <div className="top-actions">
               <span className={'save-state ' + status}>
@@ -1867,12 +1819,6 @@ function Workbench({
               <IconButton label="切换明暗主题" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
                 {theme === 'dark' ? <Sun /> : <Moon />}
               </IconButton>
-              {!hub && (
-                <button className="top-export" onClick={exportDoc}>
-                  <Download />
-                  导出
-                </button>
-              )}
             </div>
           </header>
         )}
@@ -1966,12 +1912,6 @@ function Workbench({
                       <Keyboard />
                       快捷键帮助
                     </button>
-                    {readyFormulaCount > 0 && (
-                      <button onClick={() => change((w) => promoteAllReadyFormulas(w, doc.id))}>
-                        <Icon name="sigma" />
-                        批量转正公式 ({readyFormulaCount})
-                      </button>
-                    )}
                     {plugins.actions('toolbar').map((a) => (
                       <button key={a.id} onClick={() => a.run({ workspace: ws, documentId: doc.id })}>
                         {a.title}
@@ -1993,65 +1933,84 @@ function Workbench({
                   </>
                 }
               />
-            ) : (
-              <>
-                {!hideChrome && (
-                  <div className="doc-header">
-                    <div className="doc-intro">
-                      <div className="doc-label">
-                        <span className="label-accent" />
-                        {doc.kind === 'concept' ? '概念页面' : '研究文档'}
-                      </div>
-                      <div className="title-line">
-                        <h1>{doc.title}</h1>
-                        <IconButton
-                          label={fav.includes(doc.id) ? '取消星标' : '添加星标'}
-                          onClick={toggleStar}
-                        >
-                          <Star className={fav.includes(doc.id) ? 'filled' : ''} />
-                        </IconButton>
-                        {ws.documents.length > 1 && (
-                          <IconButton
-                            label="删除当前文档"
-                            onClick={() => {
-                              setDeleteTarget(doc)
-                              setModal('delete-doc')
-                            }}
-                          >
-                            <Trash2 />
-                          </IconButton>
-                        )}
-                      </div>
-                      <div className="doc-subtitle">
-                        <BookOpen size={14} />
-                        <span>{doc.description || '本地 Markdown 文档'}</span>
-                        <IconButton label="编辑文档信息" onClick={() => setModal('rename')}>
-                          <Pencil />
-                        </IconButton>
-                      </div>
-                    </div>
-                    <div className="hero-actions">
-                      {companionOnline() && (
-                        <button
-                          className="btn"
-                          onClick={() => {
-                            sendCurrentSnippet()
-                            notify('已把当前文档摘要交给辉夜')
-                          }}
-                        >
-                          <Sparkles size={14} />
-                          交给辉夜看看
-                        </button>
-                      )}
-                      <button className="btn primary" onClick={() => add()}>
-                        <Plus />
-                        新建碎片
-                      </button>
-                    </div>
-                  </div>
+        ) : isConcept ? (
+          <header className="workspace-compact-bar concept-bar">
+            <div className="compact-bar-left">
+              <IconButton
+                label={collapsed ? '展开左侧栏' : '收起左侧栏'}
+                onClick={() => setCollapsed(!collapsed)}
+              >
+                {collapsed ? <PanelLeftOpen /> : <PanelLeft />}
+              </IconButton>
+              <button
+                type="button"
+                className="back-to-reading"
+                title="返回概念索引"
+                aria-label="返回概念索引"
+                onClick={() => {
+                  setHub(true)
+                  setDrawer(undefined)
+                  setPdf(false)
+                }}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                <span>概念索引</span>
+              </button>
+              <h1 className="compact-doc-title" title={doc.title}>
+                {doc.title}
+              </h1>
+            </div>
+            <div className="compact-bar-right">
+              <span
+                className={'save-state ' + status}
+                title={status === 'error' ? '保存异常' : status === 'saving' ? '正在保存' : '已保存到本地'}
+              >
+                <i />
+                {status === 'error' ? '保存异常' : status === 'saving' ? '保存中' : ''}
+              </span>
+              <PageMenu>
+                <div className="page-options-title">{doc.title}</div>
+                <button onClick={() => setModal('rename')}>
+                  <Icon name="pencil" />
+                  重命名概念
+                </button>
+                <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+                  {theme === 'dark' ? <Sun /> : <Moon />}
+                  切换明暗主题
+                </button>
+                <button onClick={() => openSettings()}>
+                  <Settings />
+                  偏好设置
+                </button>
+                {ws.documents.length > 1 && <hr />}
+                {ws.documents.length > 1 && (
+                  <button
+                    className="danger-item"
+                    onClick={() => {
+                      setDeleteTarget(doc)
+                      setModal('delete-doc')
+                    }}
+                  >
+                    <Trash2 />
+                    删除概念
+                  </button>
                 )}
-                <div className="workspace-tools">
-                  {hideChrome && backToReading}
+              </PageMenu>
+            </div>
+          </header>
+        ) : (
+          <header className="workspace-compact-bar">
+                <div className="compact-bar-left">
+                  <IconButton
+                    label={collapsed ? '展开左侧栏' : '收起左侧栏'}
+                    onClick={() => setCollapsed(!collapsed)}
+                  >
+                    {collapsed ? <PanelLeftOpen /> : <PanelLeft />}
+                  </IconButton>
+                  {backToReading}
+                  <h1 className="compact-doc-title" title={doc.title}>
+                    {doc.title}
+                  </h1>
                   <div className="mode-switch" role="tablist" aria-label="工作区视图">
                     {modeInfo.map((m) => (
                       <button
@@ -2066,59 +2025,91 @@ function Workbench({
                       </button>
                     ))}
                   </div>
-                  <div className="tools-right">
-                    {filterControl}
-                    {mode === 'canvas' && (
+                </div>
+                <div className="compact-bar-right">
+                  <button className="btn primary compact-add" onClick={() => add()} title="新建碎片 (N)">
+                    <Plus />
+                    新建碎片
+                  </button>
+                  {filterControl}
+                  <span
+                    className={'save-state ' + status}
+                    title={status === 'error' ? '保存异常' : status === 'saving' ? '正在保存' : '已保存到本地'}
+                  >
+                    <i />
+                    {status === 'error' ? '保存异常' : status === 'saving' ? '保存中' : ''}
+                  </span>
+                  <PageMenu>
+                    <div className="page-options-title">{doc.title}</div>
+                    <button onClick={() => setModal('rename')}>
+                      <Icon name="pencil" />
+                      编辑文档信息
+                    </button>
+                    <button onClick={toggleStar}>
+                      <Icon name="star" />
+                      {fav.includes(doc.id) ? '取消星标' : '添加星标'}
+                    </button>
+                    <button onClick={search}>
+                      <Icon name="search" />
+                      检索并引用碎片
+                    </button>
+                    {companionOnline() && (
                       <button
-                        className="tool-text"
                         onClick={() => {
-                          setLayoutRequest((value) => value + 1)
-                          notify('已按组重新排布碎片')
+                          sendCurrentSnippet()
+                          notify('已把当前文档摘要交给辉夜')
                         }}
                       >
-                        <Grip />
-                        自动排布
+                        <Sparkles />
+                        交给辉夜看看
                       </button>
                     )}
-                    {readyFormulaCount > 0 && (
-                      <button
-                        className="tool-text accent-text"
-                        onClick={() => {
-                          change((w) => promoteAllReadyFormulas(w, doc.id))
-                          notify('已批量转正 ' + readyFormulaCount + ' 个公式')
-                        }}
-                      >
-                        <Sigma />
-                        批量转正公式 ({readyFormulaCount})
-                      </button>
-                    )}
-                    <span className="crumb-divider" />
-                    <button
-                      className={'tool-text ' + (drawer?.kind === 'companion' ? 'accent-text' : '')}
-                      onClick={() =>
-                        setDrawer(drawer?.kind === 'companion' ? undefined : { kind: 'companion' })
-                      }
-                    >
-                      <Timer />
+                    <button onClick={() => setDrawer(drawer?.kind === 'companion' ? undefined : { kind: 'companion' })}>
+                      <Icon name="clock" />
                       学习伴侣
                     </button>
-                    <IconButton label="检索并引用碎片" onClick={search}>
-                      <PanelRightOpen />
-                    </IconButton>
-                    <IconButton
-                      label={headerCollapsed ? '展开顶部栏' : '收起顶部栏'}
-                      onClick={() => setHeaderCollapsed((v) => !v)}
-                    >
-                      {headerCollapsed ? <ChevronDown /> : <ChevronUp />}
-                    </IconButton>
+                    <hr />
+                    <button onClick={() => setModal('derivation')}>
+                      <Icon name="sigma" />
+                      公式推导键位与扩展
+                    </button>
+                    <button onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+                      {theme === 'dark' ? <Sun /> : <Moon />}
+                      切换明暗主题
+                    </button>
+                    <button onClick={() => openSettings()}>
+                      <Settings />
+                      偏好设置
+                    </button>
+                    <button onClick={exportDoc}>
+                      <Download />
+                      导出当前文档
+                    </button>
+                    <button onClick={() => setModal('shortcuts')}>
+                      <Keyboard />
+                      快捷键帮助
+                    </button>
                     {plugins.actions('toolbar').map((a) => (
                       <button key={a.id} onClick={() => a.run({ workspace: ws, documentId: doc.id })}>
                         {a.title}
                       </button>
                     ))}
-                  </div>
+                    {ws.documents.length > 1 && <hr />}
+                    {ws.documents.length > 1 && (
+                      <button
+                        className="danger-item"
+                        onClick={() => {
+                          setDeleteTarget(doc)
+                          setModal('delete-doc')
+                        }}
+                      >
+                        <Trash2 />
+                        删除当前文档
+                      </button>
+                    )}
+                  </PageMenu>
                 </div>
-              </>
+              </header>
             )}
             <div className={'work-area ' + (pdf ? 'pdf-open' : '')}>
               {pdf && (
@@ -2159,7 +2150,40 @@ function Workbench({
                 />
               )}
               <div className="work-center">
-                {mode === 'read' ? (
+                {isConcept ? (
+                  <ConceptPage
+                    ws={ws}
+                    doc={doc}
+                    initialSheet={conceptSheet}
+                    editTitle={(title) => safe(() => change((w) => renameConceptDocument(w, doc.id, title)))}
+                    editBody={(sheetSegmentId, body) => change((w) => editSegment(w, sheetSegmentId, { body }))}
+                    createSheet={(title) =>
+                      safe(() => {
+                        change((w) => ensureConceptSheet(w, doc.id, title).workspace)
+                        setConceptSheet(title)
+                      })
+                    }
+                    ensureMainSheet={() =>
+                      safe(() => change((w) => ensureConceptSheet(w, doc.id).workspace))
+                    }
+                    renameSheet={(sheetSegmentId, title) =>
+                      safe(() => change((w) => renameConceptSheet(w, doc.id, sheetSegmentId, title)))
+                    }
+                    removeSheet={(sheetSegmentId) =>
+                      safe(() => {
+                        change((w) => removeConceptSheet(w, doc.id, sheetSegmentId))
+                        setConceptSheet('')
+                      })
+                    }
+                    updateSheetPlacement={(placementId, patch) =>
+                      change((w) => updatePlacement(w, doc.id, placementId, patch))
+                    }
+                    onConcept={goConcept}
+                    onInspect={inspectS}
+                    conceptCandidates={conceptCandidatesFor}
+                    resolveConceptPreview={conceptPreviewResolver}
+                  />
+                ) : mode === 'read' ? (
                   <div className="scroll-column">
                     <Reading
                       showSource={showPdf}
@@ -2167,7 +2191,7 @@ function Workbench({
                       starred={fav.includes(doc.id)}
                       rename={() => setModal('rename')}
                       linkCount={linkCount}
-                      onClearFilters={tag || kind ? cleanFilters : undefined}
+                      onClearFilters={tag || kind || frameFilter ? cleanFilters : undefined}
                       ws={ws}
                       doc={doc}
                       items={visible}
@@ -2181,6 +2205,7 @@ function Workbench({
                         const source = ws.segments[segmentId]
                         if (source) openSegmentWithLine(source, line)
                       }}
+                      resolveConceptPreview={conceptPreviewResolver}
                     />
                     {doc.kind === 'concept' && <ConceptSources ws={ws} doc={doc} onInspect={inspectS} />}
                   </div>
@@ -2192,27 +2217,44 @@ function Workbench({
                     key={doc.id}
                     ws={ws}
                     doc={doc}
-                    items={visible}
+                    items={canvasItems}
+                    stagedItems={stagedForCanvas}
+                    canvasMode={canvasMode}
+                    onChangeCanvasMode={changeCanvasMode}
                     exploded={mode === 'history'}
-                    layoutRequest={layoutRequest}
                     spacingScale={canvasSpacing}
                     onInspect={inspect}
                     onContext={inspect}
                     onNew={add}
                     onMove={moveCard}
+                    onScatterMove={moveCardScatter}
+                    onScatterApply={applyScatterPositions}
+                    onScatterAssign={assignScatterFrame}
+                    onStagePlacements={mode === 'history' ? undefined : stagePlacements}
+                    onStageAll={mode === 'history' ? undefined : stageAllCards}
+                    onReleaseAll={mode === 'history' ? undefined : releaseAllCards}
+                    onDropStaged={mode === 'history' ? undefined : dropStagedCard}
                     onRelate={relate}
                     onLink={(a, b, kind, label) =>
                       change((w) => upsertCanvasLink(w, doc.id, a, b, kind, label))
                     }
                     onUpdateLink={(a, b, patch) => change((w) => updateCanvasLink(w, a, b, patch))}
                     onRemoveLink={(a, b) => change((w) => removeCanvasLink(w, a, b))}
-                    onCreateFrame={(title, memberIds) =>
-                      change((w) => createCanvasFrame(w, doc.id, title, memberIds))
+                    onCreateFrame={(title, memberIds, options) =>
+                      frameChange((w) => createCanvasFrame(w, doc.id, title, memberIds, options))
                     }
                     onUpdateFrame={(frameId, patch) =>
-                      change((w) => updateCanvasFrame(w, doc.id, frameId, patch))
+                      patch.anchor ? frameChange((w) => updateCanvasFrame(w, doc.id, frameId, patch)) : change((w) => updateCanvasFrame(w, doc.id, frameId, patch))
                     }
-                    onRemoveFrame={(frameId) => change((w) => removeCanvasFrame(w, doc.id, frameId))}
+                    onRemoveFrame={(frameId) => frameChange((w) => removeCanvasFrame(w, doc.id, frameId))}
+                    onAssignFrame={(placementIds, positions, frameId) =>
+                      frameChange((w) => {
+                        let next = positions.size ? applyCanvasPositions(w, doc.id, positions) : w
+                        for (const placementId of placementIds) next = assignPlacementToFrame(next, doc.id, placementId, frameId)
+                        return next
+                      })
+                    }
+                    onUndoFrame={undoFrame}
                     onToggleCollapse={(placementId) =>
                       change((w) => togglePlacementCollapse(w, doc.id, placementId))
                     }
@@ -2342,6 +2384,9 @@ function Workbench({
                           createdSegmentId = lastItem.segmentId
                           createdPlacementId = lastItem.id
                           next = bindPendingClipboardFormulas(next, lastItem.segmentId)
+                          // 散点整理模式新建卡片：标记为待选，切到知识梳理时自动排在左侧待选框。
+                          if (canvasMode === 'scatter')
+                            next = setPlacementKnowledgeStaged(next, doc.id, [lastItem.id], true)
                           for (const block of derivationLines ?? []) {
                             next = togglePlacementDerivationBlock(
                               next,
@@ -2385,6 +2430,8 @@ function Workbench({
                     setPdfKey((i) => i + 1)
                   }}
                   onConcept={goConcept}
+                  conceptCandidates={conceptCandidatesFor}
+                  resolveConceptPreview={conceptPreviewResolver}
                   onUpdatePlacement={(patch) => {
                     if (activeP) change((w) => updatePlacement(w, doc.id, activeP.id, patch))
                   }}
@@ -2427,7 +2474,7 @@ function Workbench({
                 />
               )}
             </div>
-            {!manuscript && (
+            {!manuscript && !isConcept && (
               <footer className="statusbar">
                 <span>
                   <Layers2 />
@@ -2439,7 +2486,7 @@ function Workbench({
                   <Link2 />
                   {linkCount} 条双链
                 </span>
-                {(tag || kind) && (
+                {(tag || kind || frameFilter) && (
                   <button onClick={cleanFilters}>
                     清除筛选 <X size={12} />
                   </button>
@@ -2515,8 +2562,6 @@ function Workbench({
           setPdfViewMode={setPdfViewMode}
           cropInsetEnabled={cropInsetEnabled}
           setCropInsetEnabled={setCropInsetEnabled}
-          aiChatConfig={aiChatConfig}
-          onAiChatConfigure={(patch) => void handleAiChatConfigure(patch)}
           autoPromoteFormula={autoPromoteFormula}
           setAutoPromoteFormula={setAutoPromoteFormula}
           ocrStatus={ocrStatus}
@@ -2835,24 +2880,6 @@ function Workbench({
             }}
           />
         </PdfFloatingPanel>
-      )}
-      {capture && (
-        <ScreenCaptureOverlay
-          canvas={capture.canvas}
-          cropInsetEnabled={cropInsetEnabled}
-          onCancel={() => setCapture(null)}
-          onCommit={(result: ScreenCaptureResult) => {
-            setCapture(null)
-            void (async () => {
-              try {
-                const { draft, meta } = await archiveScreenCapture(result)
-                handleScreenCaptureClip(draft, meta)
-              } catch (e) {
-                notify(e instanceof Error ? e.message : '屏幕截取失败')
-              }
-            })()
-          }}
-        />
       )}
       <PairingBanner />
       {notice && (

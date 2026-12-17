@@ -1,14 +1,17 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { plugins, type RowRefResolution, DEFAULT_ROW_REF_CONTEXT_LINES } from '../core'
+import { plugins, type ConceptCandidate, type RowRefResolution, DEFAULT_ROW_REF_CONTEXT_LINES } from '../core'
 import {
   assignBodyLines,
   expandSnippet,
   indentSubtree,
   isInsideUnclosedDisplayMath,
+  isTargetInSelectedSubtrees,
   latexSnippets,
   mathEnvironment,
+  moveBlockGroup,
   moveSubtree,
   newRow,
   parseLogseqBlocks,
@@ -17,7 +20,7 @@ import {
 } from './outline'
 import type { OutlineRow, TabStop } from './outline'
 import { applyEmbeddedBody, embeddedSubtreeBody } from './derivationEmbed'
-import { InlineContent, MarkdownContent, RowRefSubitem, type FormulaRenderProps } from './MarkdownContent'
+import { InlineContent, MarkdownContent, RowRefSubitem, type ConceptPreviewResolver, type FormulaRenderProps } from './MarkdownContent'
 import { buildCollapsedDerivationLatex, buildContinuationLatex, checkDerivationEquivalence } from './derivation'
 import type { DerivationEquivalenceStatus } from './derivation'
 import { completionFor, detectLatexCommand, filterLatexCandidates, nextLatexSlot } from './latexIme'
@@ -36,6 +39,10 @@ export interface LogseqOutlinerProps {
   onChange: (body: string) => void
   suggestions?: string[]
   onConcept?: (name: string) => void
+  /** `[[` 全局概念检索：返回匹配的概念与义项候选（由工作台注入，纯只读索引）。 */
+  conceptCandidates?: (query: string) => ConceptCandidate[]
+  /** `[[概念]]` 词条悬停预览解析器（严格不留存，视口层 portal）。 */
+  resolveConceptPreview?: ConceptPreviewResolver
   placeholder?: string
   /** 所属碎片 ID，用于跨画布拖卡碰行的行级溯源。 */
   segmentId?: string
@@ -113,7 +120,7 @@ function CustomExtensionBlock({ render, text }: { render: (text: string) => HTML
 }
 
 export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerProps>(function LogseqOutliner(
-  { initial, onChange, suggestions = [], onConcept, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, openDerivation, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
+  { initial, onChange, suggestions = [], onConcept, conceptCandidates, resolveConceptPreview, placeholder = '开始书写想法、大纲或公式…', segmentId, rowRefs = [], onOpenRowRef, onRemoveRowRef, flashLineIndex, rowRefContextLines = DEFAULT_ROW_REF_CONTEXT_LINES, formula, openDerivation, derivationLines = [], onToggleDerivationBlock, onEnableDerivationBlock, onSetDerivationMode, renderDerivationBlock },
   ref,
 ) {
   const [rows, setRows] = useState<OutlineRow[]>(() => parseLogseqBlocks(initial))
@@ -124,6 +131,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const [cursor, setCursor] = useState(0)
   const [suggestIdx, setSuggestIdx] = useState(0)
   const [rowDragging, setRowDragging] = useState(false)
+  const [draggedIds, setDraggedIds] = useState<string[]>([])
   const [rowDrop, setRowDrop] = useState<{ targetId: string; placement: 'before' | 'child' | 'after' } | null>(null)
   const [flashRowId, setFlashRowId] = useState<string>()
   // —— `\` LaTeX 实时候选状态 ——
@@ -157,7 +165,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
 
   const textareaMap = useRef(new Map<string, HTMLTextAreaElement>())
   const rootRef = useRef<HTMLDivElement>(null)
-  const rowDragRef = useRef<{ sourceIdx: number } | null>(null)
+  const rowDragRef = useRef<{ sourceIds: string[]; primaryIdx: number } | null>(null)
   const stopsRef = useRef<{ row: string; stops: TabStop[] }>({ row: '', stops: [] })
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -384,6 +392,19 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const selectRow = (rowId: string, shift: boolean) => {
     if (shift && selectedIdRef.current) extendSelection(selectedIdRef.current, rowId)
     else setSingleSelection(rowId)
+  }
+
+  const toggleBulletSelection = (rowId: string) => {
+    setActiveId('')
+    const current = selectedRowIdsRef.current
+    const order = new Map(rowsRef.current.map((r, index) => [r.id, index]))
+    const nextSet = new Set(current)
+    if (nextSet.has(rowId)) nextSet.delete(rowId)
+    else nextSet.add(rowId)
+    const next = [...nextSet].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
+    setSelectedRowIds(next)
+    setSelectedId(next[0] ?? '')
+    focusRowIdRef.current = next.includes(rowId) ? rowId : (next[next.length - 1] ?? '')
   }
 
   const deleteSelectedRows = () => {
@@ -642,17 +663,53 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
   const beforeCursor = activeRow ? activeRow.text.slice(0, cursor) : ''
   const linkMatch = /(?:\[\[([^\]\[]*)|(?:^|\s)#([\p{L}\p{N}_\-/]*))$/u.exec(beforeCursor)
   const linkQuery = linkMatch?.[1] ?? linkMatch?.[2] ?? ''
-  const matches = linkMatch
+  const isWikiQuery = linkMatch?.[1] !== undefined && Boolean(conceptCandidates)
+  // 全局概念检索候选（含义项角标与上下文摘要）；无精确同名词条时附加「+ 新建概念」。
+  const wikiItems: {
+    key: string
+    label: string
+    sheet?: string
+    insertText: string
+    previewLines: string[]
+    create?: boolean
+  }[] = isWikiQuery
+    ? (() => {
+        const items: typeof wikiItems = conceptCandidates!(linkQuery)
+          .slice(0, 8)
+          .map((c) => ({
+            key: 'c:' + c.conceptId + ':' + c.insertText,
+            label: c.conceptTitle,
+            ...(c.sheetTitle ? { sheet: c.sheetTitle } : {}),
+            insertText: c.insertText,
+            previewLines: c.previewLines,
+            create: false,
+          }))
+        const typed = linkQuery.trim()
+        if (typed && !items.some((i) => !i.sheet && i.label === typed))
+          items.push({ key: 'new', label: typed, insertText: typed, previewLines: [], create: true })
+        return items
+      })()
+    : []
+  const matches = linkMatch && !isWikiQuery
     ? [...new Set(suggestions)]
         .filter((item) => item.toLocaleLowerCase().includes(linkQuery.toLocaleLowerCase()))
         .slice(0, 6)
     : []
+  const suggestCount = isWikiQuery ? wikiItems.length : matches.length
+  // 渐进上下文展开：候选 ≤5 条时逐条展开 2~3 行上下文，>5 条时仅展开当前高亮项。
+  const showAllContext = wikiItems.length <= 5
 
   const applySuggestion = (rowIndex: number, choice: string) => {
     const isWiki = linkMatch?.[1] !== undefined
     const from = cursor - linkQuery.length
     const to = isWiki && rows[rowIndex].text.slice(cursor, cursor + 2) === ']]' ? cursor + 2 : cursor
     replaceText(rowIndex, from, to, isWiki ? choice + ']]' : choice + ' ')
+    setSuggestIdx(0)
+  }
+  const applyWikiItem = (rowIndex: number, item: (typeof wikiItems)[number]) => {
+    const from = cursor - linkQuery.length
+    const to = rows[rowIndex].text.slice(cursor, cursor + 2) === ']]' ? cursor + 2 : cursor
+    replaceText(rowIndex, from, to, '[[' + item.insertText + ']]')
     setSuggestIdx(0)
   }
 
@@ -809,15 +866,16 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
       return
     }
 
-    if (matches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    if (suggestCount && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
-      setSuggestIdx((suggestIdx + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length)
+      setSuggestIdx((suggestIdx + (event.key === 'ArrowDown' ? 1 : suggestCount - 1)) % suggestCount)
       return
     }
-    if (matches.length && !event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) {
+    if (suggestCount && !event.shiftKey && (event.key === 'Enter' || event.key === 'Tab')) {
       event.preventDefault()
       event.stopPropagation()
-      applySuggestion(rowIndex, matches[suggestIdx % matches.length])
+      if (isWikiQuery) applyWikiItem(rowIndex, wikiItems[suggestIdx % suggestCount])
+      else applySuggestion(rowIndex, matches[suggestIdx % suggestCount])
       return
     }
 
@@ -1115,6 +1173,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
               'wp-block' +
               (isActive ? ' is-active' : '') +
               (isSelected ? ' is-selected' : '') +
+              (draggedIds.includes(row.id) ? ' is-group-dragging' : '') +
               (isFolded ? ' is-folded' : '') +
               (deriv ? ' is-derivation' : '') +
               (derivRootIdx >= 0 ? ' is-in-derivation' : '') +
@@ -1123,26 +1182,44 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
             }
             style={{ '--depth': Math.min(row.depth, 12) } as React.CSSProperties}
             onDragOver={(ev) => {
-              if (!rowDragRef.current) return
+              const drag = rowDragRef.current
+              if (!drag) return
               ev.preventDefault()
               ev.dataTransfer.dropEffect = 'move'
+              if (isTargetInSelectedSubtrees(rowsRef.current, drag.sourceIds, row.id)) {
+                setRowDrop(null)
+                return
+              }
               const rect = ev.currentTarget.getBoundingClientRect()
               const y = ev.clientY - rect.top
               const placement = y < rect.height * 0.25 ? 'before' : y < rect.height * 0.75 ? 'child' : 'after'
-              setRowDrop(rowDragRef.current.sourceIdx === rowIndex ? null : { targetId: row.id, placement })
+              setRowDrop({ targetId: row.id, placement })
             }}
             onDrop={(ev) => {
-              if (!rowDragRef.current) return
+              const drag = rowDragRef.current
+              if (!drag) return
               ev.preventDefault()
               ev.stopPropagation()
-              const src = rowDragRef.current.sourceIdx
               const list = rowsRef.current
-              const targetIdx = list.findIndex((r) => r.id === row.id)
-              if (targetIdx >= 0 && targetIdx !== src) {
+              if (!isTargetInSelectedSubtrees(list, drag.sourceIds, row.id)) {
                 const rect = ev.currentTarget.getBoundingClientRect()
                 const y = ev.clientY - rect.top
                 const placement = y < rect.height * 0.25 ? 'before' : y < rect.height * 0.75 ? 'child' : 'after'
-                commit(moveSubtree(list, src, targetIdx, placement))
+                if (drag.sourceIds.length > 1) {
+                  const next = moveBlockGroup(list, drag.sourceIds, row.id, placement)
+                  if (next !== list) {
+                    commit(next)
+                    setSelectedRowIds(drag.sourceIds)
+                    setSelectedId(drag.sourceIds[0] ?? '')
+                    focusRowIdRef.current = drag.sourceIds[drag.sourceIds.length - 1] ?? ''
+                  }
+                } else {
+                  const src = list.findIndex((r) => r.id === drag.sourceIds[0])
+                  const targetIdx = list.findIndex((r) => r.id === row.id)
+                  if (src >= 0 && targetIdx >= 0 && targetIdx !== src) {
+                    commit(moveSubtree(list, src, targetIdx, placement))
+                  }
+                }
                 if (placement === 'child') {
                   setFolded((prev) => {
                     const next = new Set(prev)
@@ -1152,6 +1229,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                 }
               }
               setRowDragging(false)
+              setDraggedIds([])
               setRowDrop(null)
               rowDragRef.current = null
             }}
@@ -1189,22 +1267,36 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                 type="button"
                 className={'wp-bullet' + (hasChildren && isFolded ? ' folded-dot' : '')}
                 tabIndex={-1}
-                aria-label="拖拽移动此块"
+                aria-label="拖拽移动此块（按住 Shift 点击圆点多选后可整体拖动）"
+                title="拖拽移动此块；按住 Shift 点击圆点可多选后整体拖动"
                 draggable
                 onDragStart={(ev) => {
-                  rowDragRef.current = { sourceIdx: rowIndex }
-                  ev.dataTransfer.setData('text/plain', row.text)
+                  const curSel = selectedRowIdsRef.current
+                  const groupIds = curSel.length > 1 && curSel.includes(row.id) ? [...curSel] : [row.id]
+                  rowDragRef.current = { sourceIds: groupIds, primaryIdx: rowIndex }
+                  setDraggedIds(groupIds)
+                  const dragText = rowsRef.current
+                    .filter((r) => groupIds.includes(r.id))
+                    .map((r) => r.text)
+                    .join('\n')
+                  ev.dataTransfer.setData('text/plain', dragText)
                   ev.dataTransfer.effectAllowed = 'move'
                   setRowDragging(true)
                 }}
                 onDragEnd={() => {
                   setRowDragging(false)
+                  setDraggedIds([])
                   setRowDrop(null)
                   rowDragRef.current = null
                 }}
                 onClick={(ev) => {
-                  if (ev.shiftKey) selectRow(row.id, true)
-                  else focusRow(row.id, row.text.length)
+                  ev.stopPropagation()
+                  if (ev.shiftKey) {
+                    ev.preventDefault()
+                    toggleBulletSelection(row.id)
+                  } else {
+                    focusRow(row.id, row.text.length)
+                  }
                 }}
               >
                 <i />
@@ -1267,13 +1359,58 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                     }}
                     onKeyDown={(ev) => handleKeyDown(ev, rowIndex)}
                   />
-                  {matches.length > 0 && (
+                  {isWikiQuery &&
+                    wikiItems.length > 0 &&
+                    (() => {
+                      // 视口级浮层：在当前编辑容器左侧弹出；左侧空间不足自动安全折返至视口内。
+                      const width = Math.min(360, window.innerWidth - 24)
+                      const container = rootRef.current?.getBoundingClientRect()
+                      let left = container ? container.left - width - 12 : 12
+                      if (left < 12) left = container ? Math.min(container.right + 12, window.innerWidth - width - 12) : 12
+                      left = Math.max(12, left)
+                      const top = Math.max(12, container ? container.top + 8 : 80)
+                      return createPortal(
+                        <div className="en-complete wp-complete wiki-pop" role="listbox" aria-label="概念检索" style={{ left, top, width }}>
+                          {wikiItems.map((item, idx) => (
+                            <button
+                              key={item.key}
+                              role="option"
+                              aria-selected={idx === suggestIdx % suggestCount}
+                              type="button"
+                              onMouseDown={(ev) => ev.preventDefault()}
+                              onClick={() => applyWikiItem(rowIndex, item)}
+                            >
+                              <span className="wp-suggest-title">
+                                {item.create ? '+ 新建概念 “' + item.label + '”' : item.label}
+                                {item.sheet && !item.create && <small className="en-concept-sheet">{item.sheet}</small>}
+                              </span>
+                              {!item.create &&
+                                item.previewLines.length > 0 &&
+                                (showAllContext || idx === suggestIdx % suggestCount) && (
+                                  <span className="wp-suggest-context">
+                                    {item.previewLines.slice(0, 3).map((line, li) => (
+                                      <span key={li} className="wp-suggest-line">
+                                        <InlineContent text={line} displayInlineMath />
+                                      </span>
+                                    ))}
+                                  </span>
+                                )}
+                              {item.create && (
+                                <span className="wp-suggest-context">按下 Enter 在正文写入 [[{item.label}]]</span>
+                              )}
+                            </button>
+                          ))}
+                        </div>,
+                        document.body,
+                      )
+                    })()}
+                  {!isWikiQuery && matches.length > 0 && (
                     <div className="en-complete wp-complete" role="listbox" aria-label="概念联想">
                       {matches.map((choice, idx) => (
                         <button
                           key={choice}
                           role="option"
-                          aria-selected={idx === suggestIdx % matches.length}
+                          aria-selected={idx === suggestIdx % suggestCount}
                           type="button"
                           onMouseDown={(ev) => ev.preventDefault()}
                           onClick={() => applySuggestion(rowIndex, choice)}
@@ -1285,7 +1422,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                   )}
                   {hasMath && (
                     <div className="wp-math-live">
-                      <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
+                      <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview} />
                     </div>
                   )}
                   {derivCheckNode}
@@ -1361,7 +1498,7 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                 >
                   {derivCollapsed ? (
                     <div className="wp-md-deriv-collapsed">
-                      <InlineContent text={'$$' + derivCollapsed + '$$'} onConcept={onConcept} formula={formula} segmentId={segmentId} />
+                      <InlineContent text={'$$' + derivCollapsed + '$$'} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview} />
                     </div>
                   ) : !row.text.trim() ? (
                     <span className="wp-placeholder">{rowIndex === 0 ? placeholder : '点击书写…'}</span>
@@ -1369,12 +1506,12 @@ export const LogseqOutliner = forwardRef<LogseqOutlinerHandle, LogseqOutlinerPro
                     <CustomExtensionBlock text={row.text} render={customRenderer.render} />
                   ) : headingMatch ? (
                     <div className={'wp-md-heading h' + headingMatch[1].length}>
-                      <InlineContent text={headingMatch[2]} onConcept={onConcept} formula={formula} segmentId={segmentId} />
+                      <InlineContent text={headingMatch[2]} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview} />
                     </div>
                   ) : row.text.includes('\n') ? (
-                    <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
+                    <MarkdownContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview} />
                   ) : (
-                    <InlineContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} />
+                    <InlineContent text={row.text} onConcept={onConcept} formula={formula} segmentId={segmentId} resolveConceptPreview={resolveConceptPreview} />
                   )}
                   {derivCheckNode}
                   {!deriv && derivRootIdx < 0 && onToggleDerivationBlock && containsFormula(row.text) && (

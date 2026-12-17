@@ -61,6 +61,9 @@ export function PageBar({
           <Icon name="side" />
         </IconButton>
         {back}
+        <span className="page-bar-title" title={viewTitle}>
+          {viewTitle}
+        </span>
         {position}
       </div>
       <nav className="page-views" aria-label="工作区视图">

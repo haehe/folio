@@ -1,6 +1,3 @@
-let latestItem = null
-let latestItemId = ''
-let pill = null
 let selectionPill = null
 let selectionTimer = null
 let orbController = null
@@ -128,6 +125,14 @@ function insertText(target, text) {
 
 function wait(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+function formatOrbError(error) {
+  const message = error instanceof Error ? error.message.trim() : String(error || '').trim()
+  if (!message || /Extension context invalidated|Receiving end does not exist|message port closed/i.test(message)) {
+    return '扩展已更新，请刷新当前页面'
+  }
+  return message
 }
 
 function uniqueNodes(nodes) {
@@ -411,18 +416,22 @@ function createFloatingOrbController(options) {
     formulaButton.className = 'folio-orb-primary'
     formulaButton.textContent = '框选公式（自动适应 + OCR）'
     formulaButton.addEventListener('click', async () => {
-      state.menuOpen = false
-      render()
-      await options.startCapture('formula')
+      await runAction(async () => {
+        state.menuOpen = false
+        render()
+        await options.startCapture('formula')
+      }, { reopenMenuOnError: true })
     })
     const chartButton = doc.createElement('button')
     chartButton.type = 'button'
     chartButton.className = 'folio-orb-secondary'
     chartButton.textContent = '框选图表（原彩）'
     chartButton.addEventListener('click', async () => {
-      state.menuOpen = false
-      render()
-      await options.startCapture('chart')
+      await runAction(async () => {
+        state.menuOpen = false
+        render()
+        await options.startCapture('chart')
+      }, { reopenMenuOnError: true })
     })
     actions.append(formulaButton, chartButton)
 
@@ -432,9 +441,11 @@ function createFloatingOrbController(options) {
     const documentSelect = doc.createElement('select')
     documentSelect.className = 'folio-orb-select'
     documentSelect.addEventListener('change', async () => {
-      if (!documentSelect.value) return
-      await options.bridge('/v1/state', { method: 'POST', body: { activeDocumentId: documentSelect.value } })
-      await refreshWorkspaceState()
+      await runAction(async () => {
+        if (!documentSelect.value) return
+        await options.bridge('/v1/state', { method: 'POST', body: { activeDocumentId: documentSelect.value } })
+        await refreshWorkspaceState()
+      })
     })
     documentLabel.appendChild(documentSelect)
 
@@ -443,8 +454,10 @@ function createFloatingOrbController(options) {
     const streamToggle = doc.createElement('input')
     streamToggle.type = 'checkbox'
     streamToggle.addEventListener('change', async () => {
-      await options.bridge('/v1/state', { method: 'POST', body: { streamEnabled: Boolean(streamToggle.checked) } })
-      await refreshWorkspaceState()
+      await runAction(async () => {
+        await options.bridge('/v1/state', { method: 'POST', body: { streamEnabled: Boolean(streamToggle.checked) } })
+        await refreshWorkspaceState()
+      })
     })
     const toggleText = doc.createElement('span')
     toggleText.textContent = '连续摘录'
@@ -464,8 +477,18 @@ function createFloatingOrbController(options) {
     hideButton.className = 'folio-orb-secondary'
     hideButton.textContent = '隐藏悬浮球'
     hideButton.addEventListener('click', async () => {
-      state.menuOpen = false
-      await options.persistState({ hidden: true })
+      await runAction(async () => {
+        state.dock.hidden = true
+        state.menuOpen = false
+        render()
+        await options.persistState({ hidden: true })
+      }, {
+        onError: () => {
+          state.dock.hidden = false
+          state.menuOpen = true
+          render()
+        },
+      })
     })
     meta.append(status, hideButton)
 
@@ -482,8 +505,32 @@ function createFloatingOrbController(options) {
     refs.documentSelect = documentSelect
     refs.streamToggle = streamToggle
 
+    const stopHostInterception = (event) => {
+      if (typeof event.stopPropagation === 'function') event.stopPropagation()
+    }
+    orb.addEventListener('pointerdown', stopHostInterception)
+    orb.addEventListener('mousedown', stopHostInterception)
+    menu.addEventListener('pointerdown', stopHostInterception)
+    menu.addEventListener('mousedown', stopHostInterception)
     orb.addEventListener('pointerdown', onPointerDown)
     return host
+  }
+
+  function setStatus(message) {
+    if (refs.status) refs.status.textContent = message
+  }
+
+  async function runAction(action, options = {}) {
+    try {
+      await action()
+    } catch (error) {
+      options.onError?.(error)
+      if (options.reopenMenuOnError) {
+        state.menuOpen = true
+        render()
+      }
+      setStatus(formatOrbError(error))
+    }
   }
 
   function effectiveVisible() {
@@ -665,134 +712,6 @@ function createFloatingOrbController(options) {
   }
 }
 
-async function ackItem(id) {
-  await bridge('/v1/queue/ack', { method: 'POST', body: { id } })
-}
-
-async function fillItem(item) {
-  const composer = findComposer()
-  if (!composer) return
-  if (item.kind === 'image' && item.imageDataUrl) {
-    const image = dataUrlToPngFile(item.imageDataUrl)
-    if (!image) return
-    composer.focus()
-    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ [image.blob.type || 'image/png']: image.blob })])
-      } catch {
-        /* clipboard write is best-effort */
-      }
-    }
-    const attached = await attachImageToPage(composer, image.file, image.blob)
-    if (item.prompt) insertText(composer, item.prompt)
-    await ackItem(item.id)
-    latestItemId = item.id
-    latestItem = null
-    renderQueuePill(attached ? '已填入截图与提示词 ✓' : '提示词已填入 · 图片未自动挂载，请直接按 Ctrl+V 粘贴截图')
-  } else {
-    insertText(composer, item.prompt || item.text || '')
-    await ackItem(item.id)
-    latestItemId = item.id
-    latestItem = null
-    renderQueuePill('已填入提示词 ✓')
-  }
-}
-
-function lastAssistantText() {
-  const selectors = ['model-response', '.ds-markdown', '[data-message-author-role="assistant"]', '.markdown', '.assistant']
-  for (const selector of selectors) {
-    const nodes = Array.from(document.querySelectorAll(selector))
-    for (let index = nodes.length - 1; index >= 0; index -= 1) {
-      const text = nodes[index]?.textContent?.trim()
-      if (text) return text
-    }
-  }
-  return ''
-}
-
-async function saveLatestAnswer() {
-  const text = lastAssistantText()
-  if (!text) return
-  const result = await bridge('/v1/clips', {
-    method: 'POST',
-    body: {
-      kind: 'text',
-      text,
-      markdown: text,
-      title: document.title,
-      sourceUrl: location.href,
-      provider: location.hostname,
-      mode: 'card',
-    },
-  })
-  renderQueuePill(deliveryMessage('text', result?.delivery))
-}
-
-function syncQueuePillPosition() {
-  if (!pill) return
-  const dock = orbController?.getDockPosition?.() || null
-  pill.style.left = 'auto'
-  pill.style.right = '20px'
-  pill.style.bottom = '20px'
-  if (!dock) return
-  if (dock.side === 'left') {
-    pill.style.left = `${dock.x + ORB_SIZE + 12}px`
-    pill.style.right = 'auto'
-    return
-  }
-  pill.style.left = 'auto'
-  pill.style.right = `${Math.max(20, window.innerWidth - dock.x + 12)}px`
-}
-
-function renderQueuePill(message) {
-  if (!pill) {
-    pill = document.createElement('div')
-    pill.className = 'folio-ink-pill'
-    document.documentElement.appendChild(pill)
-  }
-  if (!latestItem && !message) {
-    pill.style.display = 'none'
-    return
-  }
-  pill.style.display = 'flex'
-  syncQueuePillPosition()
-  const label = message || `拾序发来${latestItem?.kind === 'image' ? '公式' : '摘录'} · 点击填入`
-  pill.innerHTML = ''
-  const text = document.createElement('strong')
-  text.textContent = label
-  const fillButton = document.createElement('button')
-  fillButton.textContent = '点击填入'
-  fillButton.onclick = () => {
-    if (latestItem) void fillItem(latestItem)
-  }
-  const saveButton = document.createElement('button')
-  saveButton.className = 'folio-ghost'
-  saveButton.textContent = '存最新回答'
-  saveButton.onclick = () => {
-    void saveLatestAnswer()
-  }
-  const dismissButton = document.createElement('button')
-  dismissButton.className = 'folio-ghost'
-  dismissButton.textContent = '×'
-  dismissButton.onclick = () => {
-    latestItem = null
-    renderQueuePill()
-  }
-  pill.append(text, fillButton, saveButton, dismissButton)
-}
-
-async function pollQueue() {
-  if (document.visibilityState !== 'visible') return
-  try {
-    const result = await bridge(`/v1/queue/next?after=${encodeURIComponent(latestItemId)}`)
-    latestItem = result?.item || null
-    if (latestItem?.id) latestItemId = latestItem.id
-    renderQueuePill()
-  } catch {
-    renderQueuePill()
-  }
-}
-
 function renderSelectionPill(selection, rect) {
   if (!selection || !rect) {
     if (selectionPill) selectionPill.style.display = 'none'
@@ -850,26 +769,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     requestState: () => sendMessage({ type: 'folio:get-orb-state' }),
     persistState: (payload) => sendMessage({ type: 'folio:set-orb-state', payload }),
     startCapture: (mode) => sendMessage({ type: 'folio:start-capture', mode }),
-    onDockChange: () => syncQueuePillPosition(),
   })
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.type === 'folio:fill-latest') {
-      void (async () => {
-        try {
-          if (!latestItem) {
-            const result = await bridge('/v1/queue/next')
-            latestItem = result?.item || null
-          }
-          if (latestItem) await fillItem(latestItem)
-          sendResponse({ ok: true })
-        } catch (error) {
-          sendResponse({ ok: false, error: error?.message || 'Fill failed' })
-        }
-      })()
-      return true
-    }
-
     if (message?.type === 'folio:set-orb-capture-hidden') {
       orbController?.setCaptureHidden(Boolean(message.hidden))
       sendResponse({ ok: true })
@@ -887,20 +789,8 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 
   document.addEventListener('mouseup', () => window.setTimeout(updateSelectionPill, 10))
   document.addEventListener('selectionchange', () => window.setTimeout(updateSelectionPill, 10))
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      syncQueuePillPosition()
-      void pollQueue()
-    }
-  })
-  window.addEventListener('resize', () => syncQueuePillPosition())
-
-  window.setInterval(() => {
-    void pollQueue()
-  }, 1800)
 
   void orbController.init()
-  void pollQueue()
 }
 
 if (typeof module !== 'undefined' && module.exports) {

@@ -66,22 +66,6 @@ export interface PdfWindowBridge {
   onClosed(callback: () => void): () => void
   onState(callback: (patch: PdfPopoutState) => void): () => void
 }
-export type AiChatProviderId = 'gemini' | 'deepseek' | 'chatgpt'
-export type AiChatProviderMode = 'chrome-app' | 'embedded'
-export type AiChatAction = 'reload' | 'back' | 'focus' | 'open-external' | 'realign'
-export interface AiChatBounds {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-export interface AiChatConfig {
-  providerId: AiChatProviderId
-  promptTemplate: string
-  panelWidth: number
-  bridgePort: number
-  bridgeToken: string
-}
 export interface AiBridgeStatus {
   running: boolean
   host: '127.0.0.1'
@@ -133,31 +117,17 @@ export type AiImageInput =
       imageBytes?: Uint8Array | ArrayBuffer | number[]
       imageDataUrl?: string
     }
-export interface AiChatBridge {
-  config(): Promise<AiChatConfig>
-  configure(patch: Partial<AiChatConfig>): Promise<AiChatConfig>
-  open(options: { target: 'app' | 'pdf'; providerId?: AiChatProviderId; bounds?: AiChatBounds }): Promise<boolean>
-  setBounds(options: { target: 'app' | 'pdf'; bounds: AiChatBounds }): Promise<boolean>
-  setVisible(options: { target: 'app' | 'pdf'; visible: boolean }): Promise<boolean>
-  close(options: { target: 'app' | 'pdf' }): Promise<boolean>
-  action(options: { target: 'app' | 'pdf'; action: AiChatAction }): Promise<boolean>
+export interface AiBridgeDesktopBridge {
   bridgeStatus(): Promise<AiBridgeStatus>
   setBridgeState(payload: AiBridgeWorkspaceState): Promise<AiBridgeWorkspaceState>
   regenerateBridgeToken(): Promise<AiBridgeStatus>
   revealExtensionDir(): Promise<boolean>
   enqueueBridgeAsk(payload: AiBridgeAskPayload): Promise<{ id: string; kind: 'text' | 'image'; prompt: string; text: string; imageDataUrl: string; docTitle: string; page: number | null; createdAt: string } | null>
   setBridgeContext(payload: { docTitle?: string; page?: number; pdfPath?: string }): Promise<boolean>
-  openExternalSource(value: string): Promise<boolean>
   onBridgeClip(callback: (payload: AiBridgeClipPayload) => void): () => void
   onBridgeStateCommand(callback: (payload: AiBridgeStateCommand) => void): () => void
-}
-export interface ScreenCaptureBridge {
-  start(): Promise<boolean>
-  image(): Promise<Uint8Array>
-  commit(payload: { png: Uint8Array; mode: 'formula' | 'chart'; estimatedHeight?: number }): Promise<boolean>
-  cancel(): Promise<boolean>
-  onImage(callback: (png: Uint8Array) => void): () => void
-  onClip(callback: (clip: { assetPath: string; mode: 'formula' | 'chart'; estimatedHeight?: number }) => void): () => void
+  onConceptRequest(callback: (payload: Record<string, unknown>) => void): () => void
+  respondConceptRequest(payload: { requestId: string; statusCode: number; body: Record<string, unknown> }): Promise<boolean>
 }
 export interface UpdaterConfig {
   mode: 'unset' | 'auto' | 'manual'
@@ -280,11 +250,10 @@ export interface DesktopBridge {
   revealAsset(relativePath: string): Promise<boolean>
   onVaultChange(callback: () => void): () => void
   onBeforeClose(callback: () => Promise<void>): () => void
-  aiChat: AiChatBridge
+  aiBridge: AiBridgeDesktopBridge
   ocr: DesktopOcrBridge
   updater: UpdaterBridge
   pdfWindow: PdfWindowBridge
-  screenCapture: ScreenCaptureBridge
   companion: CompanionBridge
 }
 declare global {

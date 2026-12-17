@@ -25,6 +25,7 @@ import {
   rowRefsFor,
   slicePatch,
   type BubbleColor,
+  type ConceptCandidate,
   type DerivationBlock,
   type NoteDocument,
   type Placement,
@@ -36,7 +37,7 @@ import {
 import { IconButton, RelationLinks, types } from '../ui/common'
 import { archiveAsset, imageMarkdown } from './assets'
 import { LogseqOutliner, type LogseqOutlinerHandle } from './LogseqOutliner'
-import type { FormulaRenderProps } from './MarkdownContent'
+import type { ConceptPreviewResolver, FormulaRenderProps } from './MarkdownContent'
 import { DerivationOutliner } from './DerivationOutliner'
 import { anchorForLine, liveBodySegment, resolveDerivationLines, type DerivationLine } from './derivationEmbed'
 import { DerivationSettingsModal } from './DerivationSettingsModal'
@@ -88,6 +89,10 @@ export interface WritingDrawerProps {
   ) => void
   onSource?: (source: Source) => void
   onConcept?: (name: string) => void
+  /** `[[` 全局概念检索候选（含义项与上下文），由工作台注入。 */
+  conceptCandidates?: (query: string) => ConceptCandidate[]
+  /** `[[概念]]` 词条悬停预览解析器。 */
+  resolveConceptPreview?: ConceptPreviewResolver
   onUpdatePlacement?: (patch: Partial<Placement>) => void
   onDetach?: () => void
   onRemove?: () => void
@@ -143,6 +148,8 @@ export function WritingDrawer({
   onCreate,
   onSource,
   onConcept,
+  conceptCandidates,
+  resolveConceptPreview,
   onUpdatePlacement,
   onDetach,
   onRemove,
@@ -866,6 +873,8 @@ export function WritingDrawer({
               initial={draft.body || ''}
               suggestions={suggestions}
               onConcept={onConcept}
+              conceptCandidates={conceptCandidates}
+              resolveConceptPreview={resolveConceptPreview}
               segmentId={segment?.id}
               rowRefs={rowRefs}
               onOpenRowRef={(segmentId, line) => {

@@ -19,13 +19,10 @@ import { plugins } from '../core'
 import type { FormulaOcrDownloadProgress, FormulaOcrStatus } from '../services/formulaOcr'
 import type { PdfViewMode } from '../pdf/PdfReader'
 import {
-  AI_CHAT_PROVIDERS,
-  DEFAULT_AI_PROMPT_TEMPLATE,
   getAiBridgeStatus,
   regenerateAiBridgeToken,
   revealAiExtensionDir,
   type AiBridgeStatus,
-  type AiChatConfig,
 } from '../services/aiChat'
 import type { UpdaterState } from '../services/updater'
 import { IconButton } from './common'
@@ -46,8 +43,6 @@ interface SettingsModalProps {
   setPdfViewMode: (m: PdfViewMode) => void
   cropInsetEnabled: boolean
   setCropInsetEnabled: (b: boolean) => void
-  aiChatConfig: AiChatConfig
-  onAiChatConfigure: (patch: Partial<AiChatConfig>) => void
   autoPromoteFormula: boolean
   setAutoPromoteFormula: (b: boolean) => void
   ocrStatus?: FormulaOcrStatus
@@ -288,38 +283,8 @@ export function SettingsModal(props: SettingsModalProps) {
       </label>
       <div className="update-card">
         <div className="font-size-head">
-          <span className="font-size-label">AI 伴读默认站点</span>
-          <span className="font-size-value">{AI_CHAT_PROVIDERS.find((provider) => provider.id === props.aiChatConfig.providerId)?.label ?? 'Gemini'}</span>
-        </div>
-        <label>
-          默认站点
-          <select value={props.aiChatConfig.providerId} onChange={(e) => props.onAiChatConfigure({ providerId: e.target.value as AiChatConfig['providerId'] })}>
-            {AI_CHAT_PROVIDERS.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="muted">Gemini 会在本地 Chrome 中打开，并通过伴读扩展复用你的 Chrome 登录态；DeepSeek / ChatGPT 仍直接内嵌在 Folio 内。</p>
-        <label>
-          默认提示词模板
-          <textarea
-            value={props.aiChatConfig.promptTemplate}
-            onChange={(e) => props.onAiChatConfigure({ promptTemplate: e.target.value })}
-            placeholder={DEFAULT_AI_PROMPT_TEMPLATE}
-          />
-        </label>
-        <div className="actions">
-          <button className="btn" type="button" onClick={() => props.onAiChatConfigure({ promptTemplate: DEFAULT_AI_PROMPT_TEMPLATE })}>
-            恢复默认
-          </button>
-        </div>
-      </div>
-      <div className="update-card">
-        <div className="font-size-head">
           <span className="font-size-label">Chrome 伴读扩展与本地网关</span>
-          <span className="font-size-value">{bridgeStatus ? `${bridgeStatus.host}:${bridgeStatus.port ?? props.aiChatConfig.bridgePort}` : `127.0.0.1:${props.aiChatConfig.bridgePort}`}</span>
+          <span className="font-size-value">{bridgeStatus ? `${bridgeStatus.host}:${bridgeStatus.port ?? 17369}` : '127.0.0.1:17369'}</span>
         </div>
         <p className="muted">chrome://extensions → 开发者模式 → 加载已解压的扩展程序</p>
         <label>
@@ -362,7 +327,6 @@ export function SettingsModal(props: SettingsModalProps) {
         {bridgeStatus && <p className="muted">运行状态：{bridgeStatus.running ? `已启动，待处理 ${bridgeStatus.pendingCount} 条` : '未启动'}</p>}
         {bridgeMessage && <p className="muted">{bridgeMessage}</p>}
       </div>
-      <p className="muted">屏幕截取快捷键：<kbd className="kbd">Alt + Shift + S</kbd>，截取屏幕上任意软件/网页/视频中的公式或图表。</p>
     </>
   )
 
@@ -637,7 +601,6 @@ export function SettingsModal(props: SettingsModalProps) {
 
 /** 供测试使用的分类配置纯数据（允许来源/分类名等纯逻辑校验）。 */
 export const SETTINGS_CATEGORIES = CATEGORIES.map((c) => c.id)
-export const SCREEN_CAPTURE_SHORTCUT = 'Alt+Shift+S'
 export function isPdfViewMode(value: unknown): value is PdfViewMode {
   return value === 'paged' || value === 'continuous'
 }

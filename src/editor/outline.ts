@@ -110,6 +110,66 @@ export function moveSubtree(
   return next
 }
 
+/** 计算选中行 ID 对应的不重叠顶层子树区间（若父子同时被选中，自动去重只保留祖先区间）。 */
+export function selectedSubtreeRanges(rows: OutlineRow[], sourceIds: string[]): Array<{ start: number; end: number }> {
+  if (!sourceIds.length) return []
+  const idSet = new Set(sourceIds)
+  const ranges: Array<{ start: number; end: number }> = []
+  for (let i = 0; i < rows.length; i++) {
+    if (!idSet.has(rows[i].id)) continue
+    const end = subtreeEnd(rows, i)
+    ranges.push({ start: i, end })
+    i = end - 1
+  }
+  return ranges
+}
+
+/** 判断目标行是否落入任意被拖动子树内部（含根行自身及其后代）。 */
+export function isTargetInSelectedSubtrees(rows: OutlineRow[], sourceIds: string[], targetId: string): boolean {
+  const targetIdx = rows.findIndex((r) => r.id === targetId)
+  if (targetIdx < 0) return true
+  return selectedSubtreeRanges(rows, sourceIds).some(({ start, end }) => targetIdx >= start && targetIdx < end)
+}
+
+/**
+ * 按原始文档顺序整体移动多行及其各自子树到目标位置，保持各块内部相对缩进。
+ */
+export function moveBlockGroup(
+  rows: OutlineRow[],
+  sourceIds: string[],
+  targetId: string,
+  placement: 'before' | 'after' | 'child',
+): OutlineRow[] {
+  const ranges = selectedSubtreeRanges(rows, sourceIds)
+  if (!ranges.length) return rows
+  if (isTargetInSelectedSubtrees(rows, sourceIds, targetId)) return rows
+
+  const extracted = ranges.map(({ start, end }) => rows.slice(start, end))
+  const rest: OutlineRow[] = []
+  let cursor = 0
+  for (const { start, end } of ranges) {
+    if (start > cursor) rest.push(...rows.slice(cursor, start))
+    cursor = end
+  }
+  if (cursor < rows.length) rest.push(...rows.slice(cursor))
+
+  const targetIdx = rest.findIndex((r) => r.id === targetId)
+  if (targetIdx < 0) return rows
+
+  const targetDepth = rest[targetIdx].depth
+  const insertAt =
+    placement === 'before' ? targetIdx : placement === 'after' ? subtreeEnd(rest, targetIdx) : targetIdx + 1
+  const baseDepth = placement === 'child' ? targetDepth + 1 : targetDepth
+
+  const moved = extracted.flatMap((subtree) => {
+    const delta = baseDepth - subtree[0].depth
+    return subtree.map((r) => ({ ...r, depth: Math.max(0, r.depth + delta) }))
+  })
+  const next = rest.slice()
+  next.splice(insertAt, 0, ...moved)
+  return next
+}
+
 export interface LatexSnippet { trigger: string; expansion: string }
 export const latexSnippets: LatexSnippet[] = [
   { trigger: 'frac', expansion: '\\frac{${1}}{${2}}$0' },

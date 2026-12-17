@@ -246,6 +246,18 @@
   .page-navigation,
   .page-actions {
     gap: 5px;
+    min-width: 0;
+  }
+  .page-bar-title {
+    font-family: var(--book);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: min(220px, 22vw);
+    margin-left: 4px;
   }
   .page-navigation .back-to-reading {
     color: var(--soft-ink);
@@ -864,6 +876,9 @@
     .page-navigation .back-to-reading {
       padding: 0;
       justify-content: center;
+    }
+    .page-bar-title {
+      display: none;
     }
     .passage .en-inline-image {
       width: 100%;
