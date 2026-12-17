@@ -2,6 +2,25 @@ import { useFormulaOcr } from './services/useFormulaOcr'
 import { Icon, Brand } from './folio/Icon'
 import { PageBar } from './ui/PageBar'
 import { readOption as stored, remember as keep, readTheme, saveTheme } from './services/preferences'
+import { AiChatSidebar } from './pdf/AiChatSidebar'
+import {
+  configureAiChat,
+  DEFAULT_AI_PROMPT_TEMPLATE,
+  enqueueAiBridgeAsk,
+  formatAiPdfPrompt,
+  getAiChatConfig,
+  getAiChatProvider,
+  isOpenableSourceUrl,
+  onAiBridgeClip,
+  onAiBridgeStateCommand,
+  openExternalSource,
+  openAiChat,
+  setAiBridgeState,
+  setAiBridgeContext,
+  type AiChatConfig,
+  type AiBridgeClipPayload,
+} from './services/aiChat'
+import { writeClipboardText } from './utils/clipboard'
 import {
   ArrowLeft,
   BookOpen,
@@ -52,6 +71,7 @@ import {
   editDocument,
   editSegment,
   exportMarkdown,
+  getDocument,
   exportWorkspaceBundleWithAssets,
   collectWorkspaceAssetPaths,
   findLineIndex,
@@ -96,7 +116,7 @@ import { WritingDrawer, MarkdownContent, type FormulaRenderProps } from './edito
 import { DerivationSettingsModal } from './editor/DerivationSettingsModal'
 import { PdfReader, type PdfPopoutState, type PdfViewMode, type StreamClipMeta } from './pdf/PdfReader'
 import { ScreenCaptureOverlay, type ScreenCaptureResult } from './pdf/ScreenCaptureOverlay'
-import { archiveScreenCapture, captureScreenFrame, screenClip } from './services/screenCapture'
+import { archiveScreenCapture, captureScreenFrame, processCapturedImageDataUrl, screenClip } from './services/screenCapture'
 import { change, download, downloadFile, flush, openVault, reload, useVault } from './services/vault'
 import {
   cancelFormulaModelDownload,
@@ -156,6 +176,54 @@ type Drawer =
     }
   | { kind: 'plugin'; id: string }
   | { kind: 'companion'; tab?: 'pomodoro' | 'schedule' | 'flashcard'; deckId?: string }
+
+function aiNoteTitle(text: string): string {
+  const firstLine = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^#+\s*/, '').trim())
+    .find(Boolean)
+  return (firstLine || 'AI 笔记').slice(0, 24)
+}
+
+function buildAiBridgeNoteBody(clip: AiBridgeClipPayload): string {
+  const content = (clip.markdown || clip.text).trim()
+  const meta = [clip.provider.trim(), clip.sourceUrl.trim()].filter(Boolean).join(' · ')
+  if (!meta) return content
+  return `> ${meta}\n\n${content}`
+}
+
+function parseWebSourceUrl(value: string): URL | null {
+  if (!value.trim()) return null
+  try {
+    const url = new URL(value)
+    if (isOpenableSourceUrl(url.toString())) return url
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+function webSourceOf(url: URL, title: string, page?: number | null): Source {
+  return {
+    type: 'web',
+    path: url.toString(),
+    label: title.trim() || url.hostname || url.toString(),
+    ...(page && page > 0 ? { page } : {}),
+  }
+}
+
+function sourceUrlWithPage(source: Source): string {
+  const url = new URL(source.path)
+  if (source.page && !url.hash) url.hash = `page=${source.page}`
+  return url.toString()
+}
+
+function aiBridgeImageTitle(clip: AiBridgeClipPayload): string {
+  const prefix = clip.cropMode === 'chart' ? '图表' : '公式'
+  const detail = clip.title.trim() || (clip.page ? `第 ${clip.page} 页` : clip.provider.trim() || 'Chrome 伴读')
+  return `${prefix} · ${detail}`
+}
 
 const modeInfo = [
   { id: 'canvas', label: '碎片画布', icon: LayoutDashboard },
@@ -308,7 +376,7 @@ function Workbench({
   // Only the first vault receives it. Switching libraries must not reopen a stale editor.
   const [notes, setNotes] = useState(true)
   const [focusPage, setFocusPage] = useState(false)
-  const [entry] = useState(() => {
+  const [entry, setEntry] = useState(() => {
     const params = new URLSearchParams(window.location.search || window.location.hash.slice(1))
     const advanced = params.get('view') === 'advanced'
     const panel = advanced && loaded === 1 ? params.get('panel') : null
@@ -345,6 +413,17 @@ function Workbench({
   const [cropInsetEnabled, setCropInsetEnabled] = useState(() => stored('cropInsetEnabled', true))
   const pdfStateRef = useRef<PdfPopoutState>({})
   const [capture, setCapture] = useState<{ canvas: HTMLCanvasElement } | null>(null)
+  const [aiChatOpen, setAiChatOpen] = useState(false)
+  const [aiChatHint, setAiChatHint] = useState('')
+  const [aiChatFocusKey, setAiChatFocusKey] = useState(0)
+  const [aiChatContext, setAiChatContext] = useState<Source>()
+  const [aiChatConfig, setAiChatConfig] = useState<AiChatConfig>({
+    providerId: 'gemini',
+    promptTemplate: DEFAULT_AI_PROMPT_TEMPLATE,
+    panelWidth: 440,
+    bridgePort: 17369,
+    bridgeToken: '',
+  })
   const [headerCollapsed, setHeaderCollapsed] = useState(
     () => localStorage.getItem('folio.headerCollapsed') === '1',
   )
@@ -478,9 +557,18 @@ function Workbench({
       const url = new URL(window.location.href)
       url.search = ''
       url.hash = ''
-      // Keep the protocol and the exact entry filename, including on file: and chenxi:.
       window.history.replaceState(null, '', url.href)
-      window.location.reload()
+      whatsNewShownRef.current = true
+      setEntry({ advanced: false, panel: null, segment: undefined, pdf: undefined, placement: null, tab: null, deckId: undefined })
+      setHub(false)
+      setMode('read')
+      setDrawer(undefined)
+      setModal(undefined)
+      setFocusPage(false)
+      setPdf(false)
+      setPdfFloating(false)
+      setFilterOpen(false)
+      setReturning(false)
     } catch (error) {
       setReturning(false)
       notify('未能返回阅读。' + (error instanceof Error ? error.message : String(error)))
@@ -545,6 +633,66 @@ function Workbench({
     }
   }, [modal])
   useEffect(() => onFormulaDownloadProgress((p) => setOcrDownload(p)), [])
+  const aiProvider = getAiChatProvider(aiChatConfig.providerId)
+  useEffect(() => {
+    let disposed = false
+    void getAiChatConfig().then((config) => {
+      if (!disposed) setAiChatConfig(config)
+    })
+    return () => {
+      disposed = true
+    }
+  }, [])
+  useEffect(() => {
+    const currentPdfContext = getCurrentPdfContext()
+    if (!currentPdfContext?.path || currentPdfContext.type !== 'pdf') return
+    void setAiBridgeContext({
+      docTitle: currentPdfContext.label || currentPdfContext.path.split('/').pop() || '论文原文',
+      page: currentPdfContext.page,
+      pdfPath: currentPdfContext.path,
+    })
+  }, [aiChatContext, jumpSource, doc.pdfSource, doc.items, ws])
+  useEffect(() => {
+    void setAiBridgeState({
+      documents: ws.documents.filter((item) => item.kind === 'document').map((item) => ({ id: item.id, title: item.title })),
+      activeDocumentId: doc?.id ?? '',
+      streamEnabled: Boolean(doc?.pdfStreamSession?.enabled),
+    })
+  }, [ws.documents, doc?.id, doc?.pdfStreamSession?.enabled])
+  useEffect(
+    () =>
+      onAiBridgeClip((clip) => {
+        void saveAiBridgeClip(clip).catch((error) => notify(error instanceof Error ? error.message : '保存 Chrome 伴读摘录失败'))
+      }),
+    [cropInsetEnabled, doc.id, doc.pdfStreamSession?.enabled, aiChatContext, jumpSource, doc.pdfSource, doc.items, ws, notify],
+  )
+  useEffect(
+    () =>
+      onAiBridgeStateCommand((command) => {
+        if (command.activeDocumentId && ws.documents.some((item) => item.id === command.activeDocumentId && item.kind === 'document')) {
+          setCurrent(command.activeDocumentId)
+          keep('current.' + path, command.activeDocumentId)
+        }
+        if (typeof command.streamEnabled === 'boolean') {
+          const streamEnabled = command.streamEnabled
+          const targetId = command.activeDocumentId && ws.documents.some((item) => item.id === command.activeDocumentId)
+            ? command.activeDocumentId
+            : doc.id
+          change((workspace) =>
+            editDocument(workspace, targetId, {
+              pdfStreamSession: {
+                enabled: streamEnabled,
+                lastSnappedPlacementId:
+                  streamEnabled
+                    ? getDocument(workspace, targetId).pdfStreamSession?.lastSnappedPlacementId ?? null
+                    : null,
+              },
+            }),
+          )
+        }
+      }),
+    [doc.id, path, ws.documents],
+  )
   useEffect(() => {
     let disposed = false
     void updaterStatus().then((state) => {
@@ -758,6 +906,159 @@ function Workbench({
   }
   const enqueueFormulaOcr = useFormulaOcr(ws, path, autoPromoteFormula, notify)
   const { bindPendingClipboardFormulas, handleInstantPdfClip } = usePdfClipboard(path, autoPromoteFormula, notify)
+  const useCompactAiBar = Boolean(window.desktop?.aiChat) && aiProvider.mode === 'chrome-app'
+  function defaultAiHint() {
+    return useCompactAiBar
+      ? 'Chrome 伴读扩展已就绪，可继续把提示词或截图发往 Gemini'
+      : '已复制到剪贴板，在下方输入框按 Ctrl+V 即可提问'
+  }
+  function copiedAiHint() {
+    return useCompactAiBar ? '已发往 Chrome 伴读扩展，可直接点击填入提示词' : '已复制选区，按 Ctrl+V 提问'
+  }
+  function getCurrentPdfContext() {
+    return aiChatContext ?? pdfStateRef.current.source ?? jumpSource ?? src
+  }
+  async function handleAiChatConfigure(patch: Partial<AiChatConfig>) {
+    const next = await configureAiChat(patch)
+    setAiChatConfig(next)
+    return next
+  }
+  async function focusAiChat(hint: string, context: Source, promptText?: string) {
+    setAiChatContext(context)
+    setAiChatHint(hint)
+    if (!window.desktop?.aiChat) {
+      await openAiChat({ target: 'app', providerId: aiChatConfig.providerId, promptText })
+      setAiChatOpen(true)
+      return
+    }
+    setAiChatOpen(true)
+    setAiChatFocusKey((value) => value + 1)
+  }
+  async function askAiAboutText(payload: { page: number; source: Source; selectedText: string }) {
+    const docTitle = payload.source.label || payload.source.path.split('/').pop() || '论文原文'
+    const prompt = formatAiPdfPrompt({
+      template: aiChatConfig.promptTemplate,
+      docTitle,
+      page: payload.page,
+      selectedText: payload.selectedText,
+    })
+    await writeClipboardText(prompt)
+    await setAiBridgeContext({ docTitle, page: payload.page, pdfPath: payload.source.path })
+    await enqueueAiBridgeAsk({
+      kind: 'text',
+      prompt,
+      text: payload.selectedText,
+      docTitle,
+      page: payload.page,
+      pdfPath: payload.source.path,
+    })
+    await focusAiChat(copiedAiHint(), { ...payload.source, page: payload.page, rect: undefined }, prompt)
+  }
+  async function askAiAboutRegion(payload: { page: number; source: Source; copied: boolean; imageBytes?: Uint8Array; imageDataUrl?: string }) {
+    const docTitle = payload.source.label || payload.source.path.split('/').pop() || '论文原文'
+    const prompt = `请结合《${docTitle}》第 ${payload.page} 页这张截图，解释其中的公式或图表，并给出关键结论。`
+    await setAiBridgeContext({ docTitle, page: payload.page, pdfPath: payload.source.path })
+    await enqueueAiBridgeAsk({
+      kind: 'image',
+      prompt,
+      imageBytes: payload.imageBytes,
+      imageDataUrl: payload.imageDataUrl,
+      docTitle,
+      page: payload.page,
+      pdfPath: payload.source.path,
+    })
+    await focusAiChat(
+      payload.copied
+        ? useCompactAiBar
+          ? '已发往 Chrome 伴读扩展并复制截图到剪贴板'
+          : '已复制高清截图，按 Ctrl+V 粘贴提问'
+        : useCompactAiBar
+          ? '已发往 Chrome 伴读扩展；若图片未自动挂载，请按 Ctrl+V 粘贴截图'
+          : '截图已准备好，请手动上传或粘贴后再提问',
+      { ...payload.source, page: payload.page },
+    )
+  }
+  function saveAiClipboardNote(text: string, source = getCurrentPdfContext()) {
+    const body = text.trim()
+    if (!body) return
+    const draft: SegmentDraft = {
+      title: aiNoteTitle(body),
+      body,
+      kind: 'text',
+      ...(source ? { source: { ...source, rect: undefined } } : {}),
+    }
+    if (doc.pdfStreamSession?.enabled) {
+      change((w) => appendStreamClip(w, doc.id, draft))
+      notify('已将 AI 回答写入草稿柱')
+      return
+    }
+    change((w) => addSegment(w, doc.id, draft))
+    notify('已将 AI 回答保存为笔记卡片')
+  }
+  async function saveAiBridgeClip(clip: AiBridgeClipPayload) {
+    const webUrl = parseWebSourceUrl(clip.sourceUrl)
+    if (clip.kind === 'image') {
+      const cropMode = clip.cropMode === 'chart' ? 'chart' : 'formula'
+      const processed = await processCapturedImageDataUrl({
+        imageDataUrl: clip.imageDataUrl,
+        cropMode,
+        roughBox: clip.roughBox,
+        cropInsetEnabled,
+      })
+      const assetPath = await importAsset(cropMode === 'chart' ? 'chrome-chart-crop.png' : 'chrome-formula-crop.png', processed.png)
+      const source = webUrl
+        ? webSourceOf(webUrl, clip.title || 'Chrome 伴读', clip.page)
+        : ({ type: 'image', path: assetPath, label: 'Chrome 伴读截图' } satisfies Source)
+      const draft: SegmentDraft = {
+        title: aiBridgeImageTitle(clip),
+        body: '![](' + assetPath + ')',
+        kind: 'image',
+        source,
+      }
+      const meta: StreamClipMeta = {
+        estimatedHeight: processed.estimatedHeight,
+        ...(cropMode === 'formula'
+          ? {
+              formulaAttachment: {
+                source: { pdfHash: '', pdfPath: '', page: clip.page || 1, rect: [0, 0, 1, 1] },
+                cropAsset: assetPath,
+              },
+            }
+          : {}),
+      }
+      if (doc.pdfStreamSession?.enabled) {
+        handleStreamClip(draft, meta)
+        return
+      }
+      await handleInstantPdfClip(draft, meta)
+      return
+    }
+    const currentPdfContext = getCurrentPdfContext()
+    const body = buildAiBridgeNoteBody(clip)
+    if (!body) return
+    const source = webUrl
+      ? webSourceOf(webUrl, clip.title || clip.provider || '网页来源', clip.page)
+      : currentPdfContext
+        ? { ...currentPdfContext, rect: undefined }
+        : undefined
+    const draft: SegmentDraft = {
+      title: clip.title.trim() || aiNoteTitle(body),
+      body,
+      kind: 'text',
+      ...(source ? { source } : {}),
+    }
+    if (doc.pdfStreamSession?.enabled) {
+      change((w) => appendStreamClip(w, doc.id, draft))
+      notify('已磁吸到拾序草稿柱')
+    } else {
+      await handleInstantPdfClip(draft)
+    }
+  }
+  function toggleAiChat() {
+    setAiChatOpen((value) => !value)
+    setAiChatHint(defaultAiHint())
+    setAiChatFocusKey((value) => value + 1)
+  }
   function retryFormulaOcr(attachmentId: string) {
     const attachment = ws.formulaAttachments?.[attachmentId]
     if (!attachment) return
@@ -1177,7 +1478,11 @@ function Workbench({
     const sc = window.desktop?.screenCapture
     if (!sc) return
     return sc.onClip((clip) => {
-      const { draft, meta } = screenClip(clip)
+      const { draft, meta } = screenClip({
+        assetPath: clip.assetPath,
+        mode: clip.mode,
+        estimatedHeight: clip.estimatedHeight,
+      })
       handleScreenCaptureClip(draft, meta)
     })
   }, [doc?.id, doc?.pdfStreamSession?.enabled])
@@ -1415,6 +1720,10 @@ function Workbench({
           >
             <Icon name="clock" />
             学习伴侣
+          </button>
+          <button className={'side-nav ' + (aiChatOpen ? 'active' : '')} onClick={toggleAiChat}>
+            <Icon name="sparkles" />
+            AI 伴读
           </button>
           <div className="side-divider" />
           <div className="side-heading">
@@ -2206,6 +2515,8 @@ function Workbench({
           setPdfViewMode={setPdfViewMode}
           cropInsetEnabled={cropInsetEnabled}
           setCropInsetEnabled={setCropInsetEnabled}
+          aiChatConfig={aiChatConfig}
+          onAiChatConfigure={(patch) => void handleAiChatConfigure(patch)}
           autoPromoteFormula={autoPromoteFormula}
           setAutoPromoteFormula={setAutoPromoteFormula}
           ocrStatus={ocrStatus}

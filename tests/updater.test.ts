@@ -49,6 +49,7 @@ class FakeUpdater {
   currentFeed: Record<string, unknown> | null = null
   throwOnCheck: Error | null = null
   throwOnDownload: Error | null = null
+  quitArgs: [boolean, boolean] | null = null
   private listeners = new Map<string, Array<(payload?: unknown) => void>>()
 
   constructor(availableVersion: string | null) {
@@ -84,8 +85,9 @@ class FakeUpdater {
     this.feedCalls.push({ ...feed })
   }
 
-  quitAndInstall() {
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean) {
     this.quitCalls += 1
+    this.quitArgs = [Boolean(isSilent), Boolean(isForceRunAfter)]
   }
 }
 
@@ -216,6 +218,7 @@ test('local-test channel always disables auto install, silent download, and quit
   assert.equal(updater.quitCalls, 0)
   assert.equal(controller.quitAndInstall(), false)
   assert.equal(updater.quitCalls, 0)
+  assert.equal(updater.quitArgs, null)
   assert.deepEqual(
     { channel: controller.getState().channel, canAutoInstall: controller.getState().canAutoInstall, status: controller.getState().status },
     { channel: 'local-test', canAutoInstall: false, status: 'available' },
@@ -279,6 +282,19 @@ test('packaged updater applies mirrored generic feed and resets back to GitHub f
   assert.deepEqual(updater.checkedFeeds[1], updater.feedCalls[1])
 })
 
+test('packaged updater installs silently and relaunches automatically', async () => {
+  const updater = new FakeUpdater('0.6.0')
+  const controller = createUpdaterController({
+    currentVersion: '0.5.4',
+    canAutoInstall: true,
+    updater,
+  })
+
+  await controller.loadConfig()
+  assert.equal(controller.quitAndInstall(), true)
+  assert.deepEqual(updater.quitArgs, [true, true])
+})
+
 test('updater errors map No published versions on GitHub to a friendly Chinese message', async () => {
   assert.equal(
     formatUpdaterError(new Error('No published versions on GitHub')),
@@ -304,6 +320,8 @@ test('electron-builder config keeps Windows updater and packaging invariants', (
   assert.match(yaml, /appId:\s*cn\.folio\.notes/)
   assert.match(yaml, /onnxruntime-node/)
   assert.match(yaml, /deleteAppDataOnUninstall:\s*false/)
+  assert.match(yaml, /extraResources:/)
+  assert.match(yaml, /extensions\/folio-chrome-companion/)
   assert.doesNotMatch(yaml, /fileAssociations\s*:/)
   assert.match(yaml, /!electron\/\*\*\/\*\.d\.ts/)
   assert.doesNotMatch(yaml, /\.agent-collab\//)

@@ -434,7 +434,7 @@ function createUpdaterController(options) {
 
   function quitAndInstall() {
     if (!updater || typeof updater.quitAndInstall !== 'function' || !canAutoInstall) return false
-    updater.quitAndInstall(false, true)
+    updater.quitAndInstall(true, true)
     return true
   }
 

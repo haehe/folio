@@ -243,6 +243,13 @@ export function Inspector({
             查看 PDF 来源 · 第 {s.source.page || 1} 页<ArrowUpRight size={14} />
           </button>
         )}
+        {s.source?.type === 'web' && (
+          <button className="source-button" onClick={() => onSource(s.source!)}>
+            <BookOpen size={16} />
+            打开网页来源{typeof s.source.page === 'number' ? ` · 第 ${s.source.page} 页` : ''}
+            <ArrowUpRight size={14} />
+          </button>
+        )}
         <button className="btn edit-detail" onClick={edit}>
           <Pencil />
           编辑源碎片

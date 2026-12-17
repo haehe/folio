@@ -5,10 +5,9 @@ import {
   pausePomodoro, reflectPomodoro, resumePomodoro, startLocalBreak, startLocalPomodoro,
 } from '../src/services/companion'
 import {
-  addDocument, emptyWorkspace, markFormulaOcrResult, parseWorkspace,
-  promoteFormulaAttachment, revertFormulaAttachment, serializeWorkspace,
+  addDocument, addSegmentWithFormula, appendStreamClip, emptyWorkspace, getDocument,
+  markFormulaOcrResult, parseWorkspace, promoteFormulaAttachment, revertFormulaAttachment, serializeWorkspace,
 } from '../src/core'
-import { appendClip } from '../src/folio/actions'
 
 function clock(t: TestContext) {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
@@ -85,10 +84,11 @@ for (const stream of [false, true]) {
     const cropAsset = 'assets/example.png'
     const body = '![](' + cropAsset + ')'
     const id = 'fa-test'
-    let w = appendClip(initial, doc, {
-      kind: 'image', title: '公式 · P8', body, source: { type: 'pdf', path: source.pdfPath, rect, page: 8 },
-    }, { x: 11, y: 29 }, { stream, formulaAttachment: { source, cropAsset } }, id)
-    const card = w.documents[0].items[0].segmentId
+    const draft = { kind: 'image' as const, title: '公式 · P8', body, source: { type: 'pdf' as const, path: source.pdfPath, rect, page: 8 } }
+    let w = stream
+      ? appendStreamClip(initial, doc, draft, { formulaAttachment: { source, cropAsset, attachmentId: id } })
+      : addSegmentWithFormula(initial, doc, draft, { formulaAttachment: { source, cropAsset, attachmentId: id } })
+    const card = getDocument(w, doc).items[0].segmentId
     assert.equal(w.formulaAttachments?.[id].cardId, card)
     w = markFormulaOcrResult(w, id, { ok: false })
     assert.equal(w.segments[card].body, body)

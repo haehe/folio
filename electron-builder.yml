@@ -12,6 +12,9 @@ files:
   - 'scripts/licenses/**/*'
 directories:
   output: dist-electron
+extraResources:
+  - from: extensions/folio-chrome-companion
+    to: extensions/folio-chrome-companion
 artifactName: Folio-${version}-win-${arch}.${ext}
 win:
   icon: electron/icon.ico

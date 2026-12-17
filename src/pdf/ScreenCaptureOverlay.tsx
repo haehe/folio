@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Check, Image as ImageIcon, Sigma, X } from 'lucide-react'
 import { readOption } from '../services/preferences'
-import { estimateFormulaCardHeight } from '../core'
-import { autoFitScreenFormulaRgba } from '../utils/pdfFormulaAutoFit'
+import { processCapturedCanvasSelection } from '../services/screenCapture'
 
 export interface ScreenCaptureResult {
   png: Uint8Array
@@ -14,18 +13,6 @@ type Point = [number, number]
 type ImageFrame = { left: number; top: number; width: number; height: number }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
-
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(async (blob) => {
-      if (!blob) {
-        reject(new Error('图像导出失败'))
-        return
-      }
-      resolve(new Uint8Array(await blob.arrayBuffer()))
-    }, 'image/png')
-  })
-}
 
 function measureImageFrame(stage: HTMLDivElement, canvas: HTMLCanvasElement): ImageFrame {
   const rect = stage.getBoundingClientRect()
@@ -129,60 +116,24 @@ export function ScreenCaptureOverlay({
       const frame = measureImageFrame(stage, canvas)
       const sx = canvas.width / Math.max(1, frame.width)
       const sy = canvas.height / Math.max(1, frame.height)
-      let x0 = clamp(Math.floor((Math.min(a[0], c[0]) - frame.left) * sx), 0, canvas.width)
-      let y0 = clamp(Math.floor((Math.min(a[1], c[1]) - frame.top) * sy), 0, canvas.height)
+      const x0 = clamp(Math.floor((Math.min(a[0], c[0]) - frame.left) * sx), 0, canvas.width)
+      const y0 = clamp(Math.floor((Math.min(a[1], c[1]) - frame.top) * sy), 0, canvas.height)
       const x1 = clamp(Math.ceil((Math.max(a[0], c[0]) - frame.left) * sx), 0, canvas.width)
       const y1 = clamp(Math.ceil((Math.max(a[1], c[1]) - frame.top) * sy), 0, canvas.height)
       const rw = x1 - x0
       const rh = y1 - y0
       if (rw < 4 || rh < 4) return
-        const asChart = effectiveMode() === 'chart'
-
-        let out: HTMLCanvasElement
-        if (asChart) {
-        out = document.createElement('canvas')
-          out.width = Math.max(1, rw)
-          out.height = Math.max(1, rh)
-          out.getContext('2d')!.drawImage(canvas, x0, y0, rw, rh, 0, 0, out.width, out.height)
-        } else {
-          const pad = Math.max(20, Math.min(24, Math.round(Math.max(rw, rh) * 0.06)))
-          const px0 = Math.max(0, x0 - pad)
-          const py0 = Math.max(0, y0 - pad)
-          const px1 = Math.min(canvas.width, x1 + pad)
-        const py1 = Math.min(canvas.height, y1 + pad)
-        const pw = px1 - px0
-        const ph = py1 - py0
-        const padded = document.createElement('canvas')
-          padded.width = Math.max(1, pw)
-          padded.height = Math.max(1, ph)
-          const pctx = padded.getContext('2d', { willReadFrequently: true })!
-          pctx.drawImage(canvas, px0, py0, pw, ph, 0, 0, padded.width, padded.height)
-          const fit = autoFitScreenFormulaRgba(
-            pctx.getImageData(0, 0, padded.width, padded.height).data,
-            padded.width,
-            padded.height,
-            [x0 - px0, y0 - py0, rw, rh],
-            cropInsetEnabled ? {} : { insetRatio: 0 },
-          )
-          const src = document.createElement('canvas')
-          src.width = padded.width
-          src.height = padded.height
-          src.getContext('2d')!.putImageData(new ImageData(fit.rgba, padded.width, padded.height), 0, 0)
-          const rx = clamp(Math.floor(fit.rect[0]), 0, padded.width)
-          const ry = clamp(Math.floor(fit.rect[1]), 0, padded.height)
-          const rw2 = clamp(Math.ceil(fit.rect[2]), 1, padded.width - rx)
-        const rh2 = clamp(Math.ceil(fit.rect[3]), 1, padded.height - ry)
-        out = document.createElement('canvas')
-        out.width = rw2
-        out.height = rh2
-        out.getContext('2d')!.drawImage(src, rx, ry, rw2, rh2, 0, 0, rw2, rh2)
-      }
-
-      const png = await canvasToPng(out)
+      const asChart = effectiveMode() === 'chart'
+      const processed = await processCapturedCanvasSelection({
+        canvas,
+        cropMode: asChart ? 'chart' : 'formula',
+        roughBox: [x0, y0, rw, rh],
+        cropInsetEnabled,
+      })
       onCommit({
-        png,
+        png: processed.png,
         mode: asChart ? 'chart' : 'formula',
-        estimatedHeight: estimateFormulaCardHeight({ width: out.width, height: out.height }),
+        estimatedHeight: processed.estimatedHeight,
       })
     } finally {
       setBusy(false)
@@ -255,7 +206,7 @@ export function ScreenCaptureOverlay({
         <span className="en-capture-hint">
           {busy ? '正在处理…' : '拖拽框选 · 按住 Shift 临时切图表 · Enter 确认 · Esc 取消'}
         </span>
-        <button type="button" className="en-capture-done" disabled={!anchor || !current || busy} onClick={() => anchor && current && void commit(anchor, current)}>
+        <button type="button" className="en-capture-done" onClick={() => anchor && current && void commit(anchor, current)}>
           <Check size={14} />
           确认
         </button>

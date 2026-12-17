@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Icon } from '../folio/Icon'
 import { IconButton } from './common'
 import { PageMenu } from './Manuscript'
@@ -20,7 +20,7 @@ export function PageBar({
   hideFocus,
   openFilter,
 }: {
-  back: ReactNode
+  back?: ReactNode
   toggleSidebar: () => void
   collapsed: boolean
   mode: 'read' | 'history' | 'canvas'
@@ -37,6 +37,14 @@ export function PageBar({
   hideFocus: () => void
   openFilter: () => void
 }) {
+  const [isNarrow, setIsNarrow] = useState(() => window.matchMedia('(max-width:650px)').matches)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width:650px)')
+    const sync = () => setIsNarrow(media.matches)
+    sync()
+    media.addEventListener('change', sync)
+    return () => media.removeEventListener('change', sync)
+  }, [])
   const tabs = [
     { key: 'canvas', label: '碎片画布' },
     { key: 'read', label: '成文' },
@@ -46,7 +54,7 @@ export function PageBar({
     <header className="page-bar">
       <div className="page-navigation">
         <IconButton
-          label={collapsed || matchMedia('(max-width:650px)').matches ? '展开左侧栏' : '收起左侧栏'}
+          label={collapsed || isNarrow ? '展开左侧栏' : '收起左侧栏'}
           className="open-library"
           onClick={toggleSidebar}
         >

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type PointerEvent, type ReactNode } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -16,6 +16,7 @@ import {
   Plus,
   Scan,
   Scissors,
+  Sparkles,
   Sigma,
   X,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import { clipSource, estimateFormulaCardHeight } from '../core'
 import type { FormulaAttachmentSource, PdfStreamSession, SegmentDraft, Source } from '../core'
 import { cropFormulaFromPdfPage, cropRegionFromPdfPage } from '../utils/pdfFormulaAutoFit'
 import { archiveAsset, readLocalAsset } from '../editor/assets'
+import { buildAiImagePayload, copyImageToClipboard } from '../services/aiChat'
 import './pdf.css'
 
 GlobalWorkerOptions.workerSrc = workerUrl
@@ -39,6 +41,18 @@ export interface StreamClipMeta {
   formulaAttachment?: { source: FormulaAttachmentSource; cropAsset: string }
 }
 export type PdfViewMode = 'paged' | 'continuous'
+export interface PdfAiTextPayload {
+  page: number
+  source: Source
+  selectedText: string
+}
+export interface PdfAiRegionPayload {
+  page: number
+  source: Source
+  copied: boolean
+  imageBytes?: Uint8Array
+  imageDataUrl?: string
+}
 /** 独立 PDF 窗口与主窗口之间同步的状态。 */
 export interface PdfPopoutState {
   source?: Source
@@ -65,6 +79,11 @@ interface Props {
   cropInsetEnabled?: boolean
   zoom?: number
   onStateChange?: (patch: PdfPopoutState) => void
+  aiChatOpen?: boolean
+  aiChatBar?: ReactNode
+  onToggleAiChat?: () => void
+  onAskAiText?: (payload: PdfAiTextPayload) => void
+  onAskAiRegion?: (payload: PdfAiRegionPayload) => void
 }
 const within = (v: number) => Math.max(0, Math.min(1, v))
 const clampZoom = (v: number) => Math.max(0.5, Math.min(4, v))
@@ -78,14 +97,20 @@ function textTitle(text: string): string {
   return text.trim().slice(0, 16) || '文字摘录'
 }
 
-/** The Folio workspace provides its own floating selection controls.
- * Detached and advanced readers retain the original release-to-commit behavior. */
-interface ReaderSurface {
-  customSelection?: boolean
-  overlay?: React.ReactNode
+/** 统一的 PDF 加载任务配置（离线 CMap / 标准字体，禁用 worker fetch）。 */
+export function openPdfTask(bytes: Uint8Array) {
+  const base = new URL('pdf-resources/', document.baseURI).href
+  return getDocument({
+    data: new Uint8Array(bytes),
+    isEvalSupported: false,
+    cMapUrl: base + 'cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: base + 'standard_fonts/',
+    useWorkerFetch: false,
+  })
 }
 
-interface PdfPageProps extends ReaderSurface {
+interface PdfPageProps {
   pdf: PDFDocumentProxy
   pageNumber: number
   width: number
@@ -105,6 +130,9 @@ interface PdfPageProps extends ReaderSurface {
   onError: (msg: string) => void
   onPageSize?: (size: { width: number; height: number } | null) => void
   onRenderStateChange?: (pageNumber: number, rendered: boolean) => void
+  askAiCrop?: boolean
+  onAskAiText?: (payload: PdfAiTextPayload) => void
+  onAskAiRegion?: (payload: PdfAiRegionPayload) => void
 }
 
 function PdfPage({
@@ -127,8 +155,9 @@ function PdfPage({
   onError,
   onPageSize,
   onRenderStateChange,
-  customSelection,
-  overlay,
+  askAiCrop,
+  onAskAiText,
+  onAskAiRegion,
 }: PdfPageProps) {
   const stage = useRef<HTMLDivElement>(null)
   const surface = useRef<HTMLDivElement>(null)
@@ -139,6 +168,7 @@ function PdfPage({
   const [rendered, setRendered] = useState(false)
   const [attaching, setAttaching] = useState(false)
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  const [askBubble, setAskBubble] = useState<{ draft: SegmentDraft; x: number; y: number } | null>(null)
   const lastPulseRef = useRef(0)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
@@ -173,7 +203,7 @@ function PdfPage({
     let task: RenderTask | undefined
     let layer: TextLayer | undefined
     const container = surface.current
-    if (!customSelection) container.replaceChildren()
+    container.replaceChildren()
     void (async () => {
       try {
         const raw = await pdf.getPage(pageNumber)
@@ -181,8 +211,7 @@ function PdfPage({
         const natural = raw.getViewport({ scale: 1 })
         const pageWidth = Math.max(1, width * zoom)
         const view = raw.getViewport({ scale: pageWidth / natural.width })
-        const ratio = window.devicePixelRatio || 1
-        const density = Math.min(customSelection && ratio === 1 ? 2 : ratio, 2, 4096 / Math.max(view.width, view.height))
+        const density = Math.min(window.devicePixelRatio || 1, 2, 4096 / Math.max(view.width, view.height))
         const canvas = document.createElement('canvas')
         canvas.width = Math.max(1, Math.floor(view.width * density))
         canvas.height = Math.max(1, Math.floor(view.height * density))
@@ -194,13 +223,11 @@ function PdfPage({
         text.style.setProperty('--scale-factor', String(view.scale))
         setSize({ width: view.width, height: view.height })
         pageSizeRef.current?.({ width: view.width, height: view.height })
-        // Keep the previous paper visible while a live resize is being rasterized.
-        if (!customSelection) container.replaceChildren(canvas, text)
+        container.replaceChildren(canvas, text)
         task = raw.render({ canvasContext: context, viewport: view, transform: [density, 0, 0, density, 0, 0] })
         layer = new TextLayer({ textContentSource: raw.streamTextContent(), container: text, viewport: view })
         await Promise.all([task.promise, layer.render()])
         if (!disposed) {
-          if (customSelection) container.replaceChildren(canvas, text)
           setRendered(true)
           setSize({ width: view.width, height: view.height })
           pageSizeRef.current?.({ width: view.width, height: view.height })
@@ -214,40 +241,51 @@ function PdfPage({
       disposed = true
       task?.cancel()
       layer?.cancel()
-      if (!customSelection) container.replaceChildren()
+      container.replaceChildren()
       pageSizeRef.current?.(null)
       renderStateRef.current?.(pageNumber, false)
     }
-  }, [pdf, pageNumber, zoom, width, customSelection])
+  }, [pdf, pageNumber, zoom, width])
 
   useEffect(() => {
-    if (customSelection) return
     function selectionChanged() {
       const sel = window.getSelection()
       const el = stage.current
       const currentSelected = selectedRef.current
-      if (!el || !currentSelected || cropRef.current || panRef.current || !sel || !sel.rangeCount || sel.isCollapsed) return
+      if (!el || !currentSelected || cropRef.current || panRef.current || !sel || !sel.rangeCount || sel.isCollapsed) {
+        setAskBubble(null)
+        return
+      }
       const range = sel.getRangeAt(0)
       const value = sel.toString().trim()
-      if (!value || !el.contains(range.commonAncestorContainer)) return
+      if (!value || !el.contains(range.commonAncestorContainer)) {
+        setAskBubble(null)
+        return
+      }
       const box = el.getBoundingClientRect()
       const selectedBox = range.getBoundingClientRect()
       const rect = rectBetween(
         [within((selectedBox.left - box.left) / box.width), within((selectedBox.top - box.top) / box.height)],
         [within((selectedBox.right - box.left) / box.width), within((selectedBox.bottom - box.top) / box.height)],
       )
-      // An excerpt opened from another card must not inherit that card's line boxes.
-      const src: Source = { ...currentSelected, page: pageNumber, rect, locator: undefined }
-      const draft = { ...clipSource('pdf', src, { text: value }), title: textTitle(value) }
+      const draft = { ...clipSource('pdf', { ...currentSelected, page: pageNumber, rect, locator: undefined }, { text: value }), title: textTitle(value) }
       clipRef.current = draft
+      setAskBubble(
+        onAskAiText
+          ? {
+              draft,
+              x: Math.max(10, Math.min(box.width - 128, selectedBox.right - box.left - 104)),
+              y: Math.max(10, Math.min(box.height - 38, selectedBox.bottom - box.top + 8)),
+            }
+          : null,
+      )
       clipStateRef.current(draft)
     }
     document.addEventListener('selectionchange', selectionChanged)
     return () => document.removeEventListener('selectionchange', selectionChanged)
-  }, [pageNumber, customSelection])
+  }, [pageNumber])
 
   useEffect(() => {
-    if (customSelection) return
     function commitSelectionAfterPointerUp() {
       if (cropRef.current || panRef.current) return
       window.setTimeout(() => {
@@ -263,7 +301,13 @@ function PdfPage({
     }
     document.addEventListener('pointerup', commitSelectionAfterPointerUp)
     return () => document.removeEventListener('pointerup', commitSelectionAfterPointerUp)
-  }, [customSelection])
+  }, [])
+
+  useEffect(() => {
+    if (!askBubble) return
+    const timer = window.setTimeout(() => setAskBubble(null), 5200)
+    return () => window.clearTimeout(timer)
+  }, [askBubble])
 
   function position(e: PointerEvent): Point {
     const box = e.currentTarget.getBoundingClientRect()
@@ -289,24 +333,34 @@ function PdfPage({
     try {
       const pageProxy = await pdf.getPage(pageNumber)
       const fitOpts = cropInsetEnabled ? {} : { insetRatio: 0 }
-      const result = asChart
+      const result = askAiCrop
         ? await cropRegionFromPdfPage(pageProxy, rect, fitOpts)
-        : await cropFormulaFromPdfPage(pageProxy, rect, fitOpts)
+        : asChart
+          ? await cropRegionFromPdfPage(pageProxy, rect, fitOpts)
+          : await cropFormulaFromPdfPage(pageProxy, rect, fitOpts)
       if (generation.current !== version) return
+      if (askAiCrop) {
+        const src: Source = { ...selected, page: pageNumber, rect: result.rect }
+        const imagePayload = buildAiImagePayload({ imageBytes: new Uint8Array(await result.blob.arrayBuffer()) })
+        const copied = await copyImageToClipboard(imagePayload)
+        onAskAiRegion?.({ page: pageNumber, source: src, copied, ...imagePayload })
+        markRef.current(result.rect, pageNumber)
+        return
+      }
       const imagePath = await archiveAsset(result.blob, asChart ? '第' + pageNumber + '页图表.png' : '第' + pageNumber + '页公式.png')
       if (generation.current !== version) return
       const src: Source = { ...selected, page: pageNumber, rect: result.rect, locator: { folioCrop: asChart ? 'chart' : 'formula' } }
-         if (asChart) {
-          const draft: SegmentDraft = { title: '图表 · P' + pageNumber, body: '![](' + imagePath + ')', kind: 'image', source: src }
-            if (continuousRef.current) streamRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize) })
-            else commitRef.current(draft)
-          } else {
-            const draft: SegmentDraft = { title: '公式 · P' + pageNumber, body: '![](' + imagePath + ')', kind: 'image', source: src }
-            const formulaAttachment = { source: { pdfHash: pdfHashOf(selected), pdfPath: selected.path, page: pageNumber, rect: result.rect }, cropAsset: imagePath }
-            if (continuousRef.current) streamRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize), formulaAttachment })
-            else commitRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize), formulaAttachment })
-          }
-      if (!customSelection) markRef.current(result.rect, pageNumber)
+      if (asChart) {
+        const draft: SegmentDraft = { title: '图表 · P' + pageNumber, body: '![](' + imagePath + ')', kind: 'image', source: src }
+        if (continuousRef.current) streamRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize) })
+        else commitRef.current(draft)
+      } else {
+        const draft: SegmentDraft = { title: '公式 · P' + pageNumber, body: '![](' + imagePath + ')', kind: 'image', source: src }
+        const formulaAttachment = { source: { pdfHash: pdfHashOf(selected), pdfPath: selected.path, page: pageNumber, rect: result.rect }, cropAsset: imagePath }
+        if (continuousRef.current) streamRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize), formulaAttachment })
+        else commitRef.current(draft, { estimatedHeight: estimateFormulaCardHeight(result.pixelSize), formulaAttachment })
+      }
+      markRef.current(result.rect, pageNumber)
     } catch (err) {
       errorRef.current(err instanceof Error ? err.message : '图像摘录失败')
     } finally {
@@ -360,13 +414,33 @@ function PdfPage({
       }}
     >
       <div className="en-pdf-surface" ref={surface} />
-      {overlay}
       {markRect && <div className="en-pdf-mark" style={rectStyle(markRect)} />}
+      {askBubble && (
+        <button
+          type="button"
+          className="en-pdf-ai-pill"
+          style={{ left: askBubble.x, top: askBubble.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => {
+            if (askBubble.draft.source?.type === 'pdf') {
+              onAskAiText?.({
+                page: pageNumber,
+                source: askBubble.draft.source,
+                selectedText: askBubble.draft.body ?? '',
+              })
+            }
+            setAskBubble(null)
+          }}
+        >
+          <Sparkles size={13} />
+          问 AI
+        </button>
+      )}
     </div>
   )
 }
 
-interface PageSlotProps extends ReaderSurface {
+interface PageSlotProps {
   initialAspect?: number
   scrollRoot?: HTMLElement | null
   pdf: PDFDocumentProxy
@@ -389,17 +463,18 @@ interface PageSlotProps extends ReaderSurface {
   onPageSize?: (size: { width: number; height: number } | null) => void
   registerSlot?: (pageNumber: number, el: HTMLDivElement | null) => void
   onRenderStateChange?: (pageNumber: number, rendered: boolean) => void
+  askAiCrop?: boolean
+  onAskAiText?: (payload: PdfAiTextPayload) => void
+  onAskAiRegion?: (payload: PdfAiRegionPayload) => void
 }
 
-export function PageSlot(props: PageSlotProps) {
+function PageSlot(props: PageSlotProps) {
   const slotRef = useRef<HTMLDivElement>(null)
   const [aspect, setAspect] = useState<number>(props.initialAspect || 1.414)
   const [visible, setVisible] = useState(false)
   const registerSlotRef = useRef(props.registerSlot)
   registerSlotRef.current = props.registerSlot
-  const measure = !props.customSelection || visible
   useEffect(() => {
-    if (!measure) return
     let disposed = false
     void props.pdf
       .getPage(props.pageNumber)
@@ -412,7 +487,7 @@ export function PageSlot(props: PageSlotProps) {
     return () => {
       disposed = true
     }
-  }, [props.pdf, props.pageNumber, measure])
+  }, [props.pdf, props.pageNumber])
   useEffect(() => {
     const el = slotRef.current
     if (!el) return
@@ -432,15 +507,12 @@ export function PageSlot(props: PageSlotProps) {
 
   const pageWidth = Math.max(1, props.width * props.zoom)
   const pageHeight = Math.round(pageWidth * aspect)
-  // Short closing pages still need enough scroll range to align with the top of the reading pane.
-  const tail = props.customSelection && props.pageNumber === props.pdf.numPages
-    ? `max(0px, calc(100cqh - ${pageHeight}px))` : undefined
   return (
     <div
       ref={slotRef}
       className="en-pdf-page-slot"
       data-page={props.pageNumber}
-      style={{ width: pageWidth, height: pageHeight, marginBottom: tail }}
+      style={{ width: pageWidth, height: pageHeight }}
     >
       {visible && (
         <PdfPage
@@ -449,38 +521,27 @@ export function PageSlot(props: PageSlotProps) {
           width={props.width}
           zoom={props.zoom}
           selected={props.source}
-          customSelection={props.customSelection}
-          overlay={props.overlay}
           crop={props.crop}
           pan={props.pan}
           mode={props.mode}
           cropInsetEnabled={props.cropInsetEnabled}
           continuous={props.continuous}
           markRect={props.markRect}
-          pulseKey={props.pulseKey}
-          onClip={props.onClip}
-          onCommit={props.onCommit}
-          onStreamClip={props.onStreamClip}
-          onMark={props.onMark}
-          onError={props.onError}
-          onPageSize={props.onPageSize}
-          onRenderStateChange={props.onRenderStateChange}
-        />
-      )}
-    </div>
+            pulseKey={props.pulseKey}
+            onClip={props.onClip}
+            onCommit={props.onCommit}
+            onStreamClip={props.onStreamClip}
+            onMark={props.onMark}
+            onError={props.onError}
+            onPageSize={props.onPageSize}
+            onRenderStateChange={props.onRenderStateChange}
+            askAiCrop={props.askAiCrop}
+            onAskAiText={props.onAskAiText}
+            onAskAiRegion={props.onAskAiRegion}
+          />
+        )}
+      </div>
   )
-}
-
-export function openPdfTask(bytes: Uint8Array) {
-  const base = new URL('pdf-resources/', document.baseURI).href
-  return getDocument({
-    data: new Uint8Array(bytes),
-    isEvalSupported: false,
-    cMapUrl: base + 'cmaps/',
-    cMapPacked: true,
-    standardFontDataUrl: base + 'standard_fonts/',
-    useWorkerFetch: false,
-  })
 }
 
 export function PdfReader({
@@ -499,6 +560,11 @@ export function PdfReader({
   cropInsetEnabled = true,
   zoom: zoomProp,
   onStateChange,
+  aiChatOpen,
+  aiChatBar,
+  onToggleAiChat,
+  onAskAiText,
+  onAskAiRegion,
 }: Props) {
   const [selected, setSelected] = useState<Source | undefined>(() => (source?.type === 'pdf' ? source : undefined))
   const [pdf, setPdf] = useState<PDFDocumentProxy>()
@@ -538,6 +604,7 @@ export function PdfReader({
   const label = selected?.label || path?.split('/').pop()
   const continuous = Boolean(pdfStreamSession?.enabled)
   const [mode, setMode] = useState<'formula' | 'chart'>('formula')
+  const [askAiCrop, setAskAiCrop] = useState(false)
   const panning = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   const [spaceHeld, setSpaceHeld] = useState(false)
 
@@ -689,6 +756,7 @@ export function PdfReader({
       setMark(undefined)
       markScrollAnchorRef.current = null
       setCrop(false)
+      setAskAiCrop(false)
       setZoom(1)
       onSource.current?.(next)
     } catch (e) {
@@ -704,6 +772,7 @@ export function PdfReader({
     setPage(dest)
     setPageInput(String(dest))
     setMark(undefined)
+    setAskAiCrop(false)
     markScrollAnchorRef.current = null
     setClip(undefined)
     if (selected) onSource.current?.({ ...selected, page: dest, rect: undefined, locator: undefined })
@@ -808,7 +877,7 @@ export function PdfReader({
           setClip(undefined)
         }
       }
-      if (activeViewMode !== 'continuous' || !pdf || Date.now() < programmaticScrollUntilRef.current) return
+      if (activeViewMode !== 'continuous' || !pdf) return
       let best = 0
       let bestDist = Infinity
       const rect = el.getBoundingClientRect()
@@ -837,6 +906,12 @@ export function PdfReader({
   }
   function handleClipDraft(draft: SegmentDraft) {
     setClip(draft)
+  }
+  function handleAskAiRegion(payload: PdfAiRegionPayload) {
+    setAskAiCrop(false)
+    setCrop(false)
+    setClip(undefined)
+    onAskAiRegion?.(payload)
   }
   function handleStream(draft: SegmentDraft, meta: StreamClipMeta) {
     if (continuous && onStreamClip) onStreamClip(draft, meta)
@@ -924,6 +999,16 @@ export function PdfReader({
           >
             <InfinityIcon size={16} />
           </button>
+          <button
+            className={'en-icon' + (aiChatOpen ? ' active' : '')}
+            type="button"
+            aria-pressed={Boolean(aiChatOpen)}
+            aria-label="问 AI"
+            title="问 AI"
+            onClick={() => onToggleAiChat?.()}
+          >
+            <Sparkles size={16} />
+          </button>
           <div className="en-toolbar-spacer" />
           <button
             className={'en-icon' + (mode === 'formula' ? ' active' : '')}
@@ -946,6 +1031,26 @@ export function PdfReader({
             <ImageIcon size={15} />
           </button>
           <button
+            className={'en-icon' + (askAiCrop ? ' active' : '')}
+            type="button"
+            disabled={!pdf}
+            aria-pressed={askAiCrop}
+            aria-label="框选问 AI"
+            title="框选问 AI（复制高清公式图并聚焦 AI 侧栏）"
+            onClick={() => {
+              const next = !askAiCrop
+              setAskAiCrop(next)
+              setCrop(next)
+              setPan(false)
+              setClip(undefined)
+              setMark(undefined)
+              markScrollAnchorRef.current = null
+              window.getSelection()?.removeAllRanges()
+            }}
+          >
+            <Sparkles size={15} />
+          </button>
+          <button
             className={'en-icon' + (crop ? ' active' : '')}
             type="button"
             disabled={!pdf}
@@ -954,6 +1059,7 @@ export function PdfReader({
             title="框选截图"
             onClick={() => {
               setCrop(!crop)
+              setAskAiCrop(false)
               setPan(false)
               setClip(undefined)
               setMark(undefined)
@@ -973,6 +1079,7 @@ export function PdfReader({
             onClick={() => {
               setPan(!pan)
               setCrop(false)
+              setAskAiCrop(false)
             }}
           >
             <Hand size={16} />
@@ -1001,6 +1108,7 @@ export function PdfReader({
           </button>
         </div>
       )}
+      {path && aiChatBar}
       {error && (
         <div className="en-error" role="alert">
           {error}
@@ -1068,6 +1176,9 @@ export function PdfReader({
                     onError={setError}
                     registerSlot={registerSlot}
                     onRenderStateChange={registerRenderedPage}
+                    askAiCrop={askAiCrop}
+                    onAskAiText={onAskAiText}
+                    onAskAiRegion={handleAskAiRegion}
                   />
                 ))}
               </div>
@@ -1091,10 +1202,13 @@ export function PdfReader({
                    onCommit={onClip}
                    onStreamClip={handleStream}
                    onMark={handleMark}
-                   onError={setError}
-                   onPageSize={setPageSize}
-                   onRenderStateChange={registerRenderedPage}
-                 />
+                    onError={setError}
+                    onPageSize={setPageSize}
+                    onRenderStateChange={registerRenderedPage}
+                    askAiCrop={askAiCrop}
+                    onAskAiText={onAskAiText}
+                    onAskAiRegion={handleAskAiRegion}
+                  />
               )
             ))}
         </div>
@@ -1113,6 +1227,8 @@ export function PdfReader({
               <span>
                 {attaching
                   ? '正在保存附件…'
+                  : askAiCrop
+                    ? '拖出矩形即可复制高清公式图并聚焦 AI 侧栏；完成一次后自动退出。'
                   : crop
                     ? mode === 'chart'
                       ? '在页面上拖出矩形，选取图表区域（原样高清白底）。'

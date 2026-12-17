@@ -1,0 +1,48 @@
+{
+  "manifest_version": 3,
+  "name": "拾序 · Folio AI 伴读助手",
+  "version": "0.6.0",
+  "description": "将拾序 Folio PDF 摘录/公式一键发送到网页版 AI（Gemini/DeepSeek/ChatGPT），并一键将 AI 回答存回拾序笔记",
+  "permissions": ["storage", "contextMenus", "activeTab", "tabs", "sidePanel", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://*/*",
+    "http://*/*",
+    "file://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "拾序 · Folio 伴读助手"
+  },
+  "commands": {
+    "capture-formula": {
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
+      "description": "框选公式（自动适应 + OCR）"
+    },
+    "capture-chart": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "框选图表（原彩高清）"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*",
+        "file://*/*"
+      ],
+      "js": ["capture-utils.js", "content.js"],
+      "css": ["content.css"]
+    }
+  ]
+}

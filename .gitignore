@@ -1,9 +1,12 @@
 node_modules/
 dist/
+dist-electron/
 release/
+builder-effective-config.yaml
+*.blockmap
 .DS_Store
 *.log
-dist-electron/
+.agent-collab/.tmp/
 __pycache__/
 *.pyc
 .env

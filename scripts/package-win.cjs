@@ -76,6 +76,10 @@ async function packageWindows() {
     await fs.cp(path.join(root, 'dist'), path.join(app, 'dist'), { recursive: true });
     await fs.cp(path.join(root, 'electron'), path.join(app, 'electron'), { recursive: true,
       filter: source => !source.endsWith('.d.ts') });
+    const extensionSource = path.join(root, 'extensions', 'folio-chrome-companion');
+    if (await existsFile(path.join(extensionSource, 'manifest.json'))) {
+      await fs.cp(extensionSource, path.join(folder, 'resources', 'extensions', 'folio-chrome-companion'), { recursive: true });
+    }
     await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({ name: project.name, productName: '拾序',
       version: project.version, description: project.description, main: project.main }, null, 2));
     for (const [name, source] of await collectRuntimeModules(['onnxruntime-node'])) {

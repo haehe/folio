@@ -1,6 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { createReadingDemo } from '../folio/readingDemo'
-import { parseWorkspace, serializeWorkspace, plugins, type Workspace } from '../core'
+import { createDemoWorkspace, parseWorkspace, serializeWorkspace, plugins, type Workspace } from '../core'
 
 const previewKey = 'folio.preview.v1'
 type State = {
@@ -75,7 +74,7 @@ export async function flush(): Promise<void> {
 type Snapshot = { files: Record<string, string>; revision: string; path: string }
 async function useSnapshot(snapshot: Snapshot) {
   const empty = Object.keys(snapshot.files).length === 0
-  const ws = empty ? createReadingDemo() : parseWorkspace(snapshot.files)
+  const ws = empty ? createDemoWorkspace() : parseWorkspace(snapshot.files)
   revision = snapshot.revision
   saved = empty ? null : ws
   publish({

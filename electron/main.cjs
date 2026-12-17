@@ -1,12 +1,14 @@
-const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, protocol, net, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, WebContentsView, clipboard, dialog, ipcMain, nativeImage, protocol, net, screen, shell, session } = require('electron');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Vault, replaceFile } = require('./vault.cjs');
 const { writeExport } = require('./export.cjs');
 const { captureDisplay } = require('./screen-capture.cjs');
-const { createBinder, isWorkspaceReload } = require('./ipc-guard.cjs');
+const { createBinder } = require('./ipc-guard.cjs');
+const { createElectronAiChatManager, resolveSafeVaultAssetPath } = require('./ai-chat.cjs');
+const { createAiChatBridge } = require('./ai-chat-bridge.cjs');
 const {
   createElectronUpdaterController,
   GITHUB_RELEASES_URL,
@@ -32,6 +34,8 @@ let pageReady = false;
 let rendererWakeupReady = false;
 let companion;
 let updater;
+let aiChat;
+let aiBridge;
 let installUpdateOnClose = false;
 let closeWaiter = null;
 const pendingWakeups = [];
@@ -128,6 +132,7 @@ function makePdfWindow() {
   pdfWindow.webContents.on('will-navigate', event => event.preventDefault());
   pdfWindow.once('ready-to-show', () => pdfWindow?.show());
   pdfWindow.on('closed', () => {
+    aiChat?.destroyTarget('pdf');
     pdfWindow = null;
     if (!docking && window && !window.isDestroyed()) window.webContents.send('folio:pdf-window-closed');
   });
@@ -147,6 +152,83 @@ async function openPdfWindow(state) {
 }
 function sendToMain(channel, payload) {
   if (window && !window.isDestroyed()) window.webContents.send(channel, payload);
+}
+
+function bufferFromByteLike(input) {
+  if (!input) return null;
+  if (input instanceof ArrayBuffer) return input.byteLength ? Buffer.from(input) : null;
+  if (ArrayBuffer.isView(input)) return input.byteLength ? Buffer.from(input.buffer, input.byteOffset, input.byteLength) : null;
+  if (Array.isArray(input)) {
+    if (!input.length) return null;
+    const bytes = [];
+    for (const value of input) {
+      const next = Number(value);
+      if (!Number.isFinite(next) || next < 0 || next > 255) return null;
+      bytes.push(next);
+    }
+    return Buffer.from(bytes);
+  }
+  return null;
+}
+
+function bufferFromImageInput(input) {
+  if (typeof input === 'string') return bufferFromImageDataUrl(input);
+  if (input && typeof input === 'object' && !ArrayBuffer.isView(input) && !Array.isArray(input) && !(input instanceof ArrayBuffer)) {
+    return bufferFromImageDataUrl(input.imageDataUrl) || bufferFromByteLike(input.imageBytes);
+  }
+  return bufferFromByteLike(input);
+}
+
+function bufferFromImageDataUrl(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(value.trim());
+  if (!match) return null;
+  try {
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    return buffer.length ? buffer : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSafeFileUrlPath(url) {
+  try {
+    const decodedPath = decodeURIComponent(url.pathname || '');
+    return !/(^|[\\/])\.\.([\\/]|$)/.test(decodedPath);
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSafeExternalSource(value) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('无效的来源地址');
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new Error('无效的来源地址');
+  }
+  if (url.protocol === 'https:' || url.protocol === 'http:') return url.toString();
+  if (url.protocol !== 'file:') throw new Error('仅允许打开 http(s) 或本地 file 来源');
+  if (!isSafeFileUrlPath(url)) throw new Error('不允许打开包含路径穿越的本地来源');
+  let filePath = '';
+  try {
+    filePath = fileURLToPath(url);
+  } catch {
+    throw new Error('无效的本地来源地址');
+  }
+  if (!path.isAbsolute(filePath)) throw new Error('仅允许打开绝对本地路径');
+  try {
+    await fs.access(filePath);
+  } catch {
+    throw new Error('本地来源文件不存在');
+  }
+  return pathToFileURL(filePath).toString();
+}
+function resolveAiExtensionDir() {
+  const resourceDir = path.join(process.resourcesPath, 'extensions', 'folio-chrome-companion');
+  if (fsSync.existsSync(resourceDir)) return resourceDir;
+  return path.join(app.getAppPath(), 'extensions', 'folio-chrome-companion');
 }
 function resolveCloseWaiter(ok) {
   if (!closeWaiter) return;
@@ -177,6 +259,8 @@ async function flushRendererBeforeClose() {
   });
 }
 async function shutdownForInstall() {
+  aiChat?.destroyAll();
+  await aiBridge?.stop();
   if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.close();
   if (captureWindow && !captureWindow.isDestroyed()) captureWindow.close();
   vault?.stopWatching();
@@ -248,6 +332,82 @@ function registerActions() {
     if (!lastCopy || expected !== lastCopy || clipboard.readText() !== lastCopy) return false;
     lastCopy = '';
     clipboard.writeText(String(replacement));
+    return true;
+  });
+  bindAllowed('copy-image', ['app', 'pdf'], async (payload) => {
+    const buffer = bufferFromImageInput(payload);
+    if (!buffer) throw new Error('无效的图片数据');
+    const image = nativeImage.createFromBuffer(buffer);
+    if (!image || image.isEmpty()) throw new Error('无法识别 PNG 图片数据');
+    let lastError = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        clipboard.writeImage(image);
+        return true;
+      } catch (error) {
+        lastError = error;
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+    }
+    throw new Error(`写入系统剪贴板失败：${lastError?.message || lastError || '未知错误'}`);
+  });
+  bindAllowed('read-clipboard-text', ['app', 'pdf'], () => clipboard.readText());
+  bindAllowed('reveal-asset', ['app', 'pdf'], async (relativePath) => {
+    const fullPath = resolveSafeVaultAssetPath(vault?.path, String(relativePath ?? ''));
+    if (!fullPath) return false;
+    try {
+      await fs.access(fullPath);
+      shell.showItemInFolder(fullPath);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  bindAllowed('ai-chat-config', ['app', 'pdf'], () => aiChat.getConfig());
+  bindAllowed('ai-chat-configure', ['app', 'pdf'], (patch) => aiChat.configure(patch ?? {}));
+  bindAllowed('ai-chat-open', ['app', 'pdf'], (options) => aiChat.open(options ?? {}));
+  bindAllowed('ai-chat-bounds', ['app', 'pdf'], (options) => aiChat.setBounds(options ?? {}));
+  bindAllowed('ai-chat-visible', ['app', 'pdf'], (options) => aiChat.setVisible(options ?? {}));
+  bindAllowed('ai-chat-close', ['app', 'pdf'], (options) => aiChat.close(options ?? {}));
+  bindAllowed('ai-chat-action', ['app', 'pdf'], (options) => aiChat.action(options ?? {}));
+  bindAllowed('ai-bridge-status', ['app', 'pdf'], () => aiBridge.getStatus());
+  bindAllowed('ai-bridge-state', ['app'], (payload) => aiBridge.setWorkspaceState(payload ?? {}));
+  bindAllowed('ai-bridge-regenerate-token', ['app', 'pdf'], async () => {
+    const next = await aiChat.regenerateBridgeToken();
+    aiBridge.setToken(next.token);
+    return aiBridge.getStatus();
+  });
+  bindAllowed('ai-bridge-reveal-extension', ['app', 'pdf'], async () => {
+    const extensionDir = aiBridge.getStatus().extensionDir;
+    try {
+      await fs.access(extensionDir);
+    } catch {
+      return false;
+    }
+    const manifestPath = path.join(extensionDir, 'manifest.json');
+    try {
+      await fs.access(manifestPath);
+      shell.showItemInFolder(manifestPath);
+      return true;
+    } catch {
+      const error = await shell.openPath(extensionDir);
+      if (error) throw new Error(error);
+      return true;
+    }
+  });
+  bindAllowed('ai-bridge-enqueue', ['app', 'pdf'], (payload) => {
+    if (payload && typeof payload === 'object') {
+      aiBridge.setContext({ docTitle: payload.docTitle, page: payload.page, pdfPath: payload.pdfPath });
+    }
+    return aiBridge.enqueueAsk(payload ?? {});
+  });
+  bindAllowed('ai-bridge-context', ['app', 'pdf'], (payload) => {
+    aiBridge.setContext(payload ?? {});
+    return true;
+  });
+  bindAllowed('open-external-source', ['app', 'pdf'], async (value) => {
+    const target = await resolveSafeExternalSource(value);
+    await shell.openExternal(target);
     return true;
   });
   bindAllowed('finish-close', ['app'], async (ok, message) => {
@@ -416,6 +576,25 @@ async function start() {
     channel: channelMeta.channel,
     onState: (state) => sendToMain('folio:updater-state', state),
   });
+  aiChat = await createElectronAiChatManager({
+    app,
+    BrowserWindow,
+    WebContentsView,
+    screen,
+    shell,
+    getHostWindow: (target) => (target === 'pdf' ? pdfWindow : window),
+  });
+  const bridgeConfig = await aiChat.getBridgeConfig();
+  aiBridge = createAiChatBridge({
+    preferredPort: bridgeConfig.port,
+    token: bridgeConfig.token,
+    version: app.getVersion(),
+    channel: channelMeta.channel,
+    extensionDir: resolveAiExtensionDir(),
+    onClip: (clip) => sendToMain('folio:ai-bridge-clip', clip),
+    onStateCommand: (command) => sendToMain('folio:ai-bridge-state-command', command),
+  });
+  await aiBridge.start();
   registerActions();
   companion = new CompanionBridge({
     userDataDir: app.getPath('userData'),
@@ -441,9 +620,7 @@ async function start() {
       nodeIntegration: false, webSecurity: true, spellcheck: false },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event, url) => {
-    if (!isWorkspaceReload(window.webContents.getURL(), url)) event.preventDefault();
-  });
+  window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('did-finish-load', () => {
     pageReady = true;
     flushQueuedWakeups();
@@ -478,6 +655,23 @@ else {
     void handleWakeup(argv).catch(() => {});
   });
   app.whenReady().then(start).catch(error => { dialog.showErrorBox('打开拾序失败', error.message); app.quit(); });
-  app.on('window-all-closed', () => { if (!installUpdateOnClose) { vault?.stopWatching(); ocr.shutdown(); void companion?.shutdown(); app.quit(); } });
-  app.on('before-quit', () => { ocr.shutdown(); void companion?.flushOffline(); });
+  app.on('window-all-closed', () => {
+    if (installUpdateOnClose) return;
+    void (async () => {
+      aiChat?.destroyAll();
+      await aiBridge?.stop();
+      vault?.stopWatching();
+      ocr.shutdown();
+      await companion?.shutdown();
+      app.quit();
+    })();
+  });
+  app.on('before-quit', () => {
+    aiChat?.destroyAll();
+    void (async () => {
+      await aiBridge?.stop();
+      ocr.shutdown();
+      await companion?.flushOffline();
+    })();
+  });
 }

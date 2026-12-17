@@ -2,7 +2,7 @@ export type BubbleColor = 'mint' | 'sand' | 'lavender' | 'blue' | 'rose' | 'peac
 export type ContentKind = 'text' | 'formula' | 'image' | 'excerpt'
 export type DocumentKind = 'document' | 'concept'
 export interface Source {
-  type: 'pdf' | 'image' | 'text' | `plugin:${string}`
+  type: 'pdf' | 'image' | 'text' | 'web' | `plugin:${string}`
   path: string
   label?: string
   /** Source adapters can persist a timestamp, chapter, response ID or other locator. */

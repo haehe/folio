@@ -468,36 +468,6 @@ p {
   gap: 14px;
   border-bottom: 1px solid var(--line);
 }
-.back-to-reading {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 5px 8px;
-  border-radius: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--accent);
-}
-.back-to-reading:enabled:hover,
-.back-to-reading:focus-visible {
-  background: var(--accent-light);
-}
-.main.header-collapsed .workspace-tools:has(.back-to-reading) {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-}
-.workspace-tools:has(.back-to-reading) .tools-right {
-  margin-left: auto;
-}
-@media (max-width: 850px) {
-  .topbar:has(.back-to-reading) .breadcrumb,
-  .topbar:has(.back-to-reading) > .crumb-divider {
-    display: none;
-  }
-}
 .icon-btn {
   height: 29px;
   width: 29px;
@@ -1564,6 +1534,15 @@ p {
     z-index: 4;
     max-width: 50%;
   }
+  .ai-chat-sidebar {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 6;
+    max-width: min(82vw, 460px);
+    box-shadow: -8px 0 22px #12161a16;
+  }
   .side-heading {
     padding-left: 9px;
   }
@@ -1611,6 +1590,10 @@ p {
     z-index: 5;
     max-width: 75%;
     box-shadow: -5px 0 18px #12161a14;
+  }
+  .ai-chat-sidebar {
+    width: min(92vw, 420px) !important;
+    max-width: 92vw;
   }
   .brand {
     padding-left: 16px;
@@ -2191,6 +2174,9 @@ p {
   gap: 7px;
   margin: 6px 0 13px;
 }
+.settings-panel-body textarea {
+  min-height: 108px;
+}
 .kbd {
   display: inline-block;
   background: var(--soft);
@@ -2304,3 +2290,4 @@ p {
     flex-direction: column;
   }
 }
+

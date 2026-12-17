@@ -56,6 +56,7 @@ function assetLinks(text: string, toDisk: boolean) {
 }
 function sourceLine(segment: Segment, toDisk: boolean) {
   if (!segment.source) return ''
+  if (segment.source.type === 'web') return ''
   const { path, page } = segment.source
   const label = page ? `出处 · 第 ${page} 页` : '出处'
   return assetLinks(`[${label}](<${path.replace(/>/g, '%3E')}${page ? '#page=' + page : ''}>)`, toDisk)
@@ -372,7 +373,7 @@ export function parseWorkspace(files: Record<string, string>): Workspace {
             ...(page ? { page: Number(page) } : {}),
           }
         }
-      } else delete segment.source
+      }
       ws.segments[section.segmentId] = segment
     }
   }

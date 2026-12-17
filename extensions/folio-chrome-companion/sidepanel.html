@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>拾序 · Chrome Companion</title>
+    <style>
+      body { margin: 0; font: 13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background: #f5efe2; color: #2f2418; }
+      .shell { padding: 14px; display: grid; gap: 12px; }
+      .card { background: rgba(255,255,255,.78); border: 1px solid rgba(47,36,24,.12); border-radius: 16px; padding: 12px; box-shadow: 0 10px 26px rgba(80,60,24,.06); }
+      h1 { margin: 0 0 6px; font-size: 16px; }
+      .status { color: #6d6358; font-size: 12px; }
+      label { display: grid; gap: 6px; font-size: 12px; color: #53483d; }
+      input, select, textarea { width: 100%; box-sizing: border-box; border: 1px solid rgba(47,36,24,.14); border-radius: 12px; padding: 9px 10px; background: #fffdf8; color: #2f2418; }
+      textarea { min-height: 72px; resize: vertical; }
+      button { border: 0; border-radius: 12px; padding: 10px 12px; cursor: pointer; background: #1f252b; color: #fff; }
+      button.ghost { background: rgba(31,37,43,.08); color: #2f2418; }
+      button.big { width: 100%; padding: 13px 14px; font-size: 14px; }
+      .row { display: flex; gap: 8px; }
+      .muted { color: #7b7167; font-size: 12px; }
+      details summary { cursor: pointer; font-weight: 600; }
+      .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="card">
+        <h1>Chrome Companion</h1>
+        <div id="status" class="status">正在检测拾序网关…</div>
+      </div>
+
+      <details class="card">
+        <summary>配对与本地网关</summary>
+        <div style="height:10px"></div>
+        <label>Port<input id="port" value="17369" /></label>
+        <label>Token<input id="token" placeholder="folio_ext_..." /></label>
+        <div class="row">
+          <button id="save-config">保存并重连</button>
+          <button id="refresh-state" class="ghost">刷新状态</button>
+        </div>
+      </details>
+
+      <div class="card">
+        <label>目标文档<select id="document-select"></select></label>
+        <div class="switch">
+          <span>连续摘录</span>
+          <input id="stream-enabled" type="checkbox" />
+        </div>
+      </div>
+
+      <div class="card">
+        <button id="capture-formula" class="big">框选公式（自动适应 + OCR）</button>
+        <div style="height:8px"></div>
+        <button id="capture-chart" class="big ghost">框选图表（原彩高清）</button>
+        <p class="muted">快捷键：Alt+Shift+F / Alt+Shift+G。若当前页不支持注入，会自动打开独立框选页。</p>
+      </div>
+
+      <div class="card">
+        <div id="feedback" class="muted">最近一次操作会显示在这里。</div>
+      </div>
+
+      <div class="card">
+        <label>快速记一条到拾序<textarea id="note" placeholder="轻量文本摘录仍可直接回写到当前文档"></textarea></label>
+        <button id="send-note">发送到拾序</button>
+      </div>
+    </div>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

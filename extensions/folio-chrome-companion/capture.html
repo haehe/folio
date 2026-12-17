@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>拾序 · Capture Studio</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0f1316; color: #f3efe6; font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      body { display: flex; flex-direction: column; }
+      .bar { display: flex; align-items: center; gap: 8px; padding: 12px 14px; background: #171d21; border-bottom: 1px solid rgba(255,255,255,.08); }
+      .btn { border: 1px solid rgba(255,255,255,.12); background: transparent; color: #d7d4cd; border-radius: 999px; padding: 7px 11px; cursor: pointer; }
+      .btn.on { background: #2a333a; color: #8fb3c4; border-color: #8fb3c4; }
+      .hint { margin-left: auto; color: #98a2aa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: crosshair; }
+      canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+      .sel { position: absolute; border: 1px solid #87adc3; background: rgba(135,173,195,.16); box-shadow: 0 0 0 9999px rgba(0,0,0,.28); pointer-events: none; display: none; }
+      .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); padding: 9px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.1); background: #20262b; display: none; }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <button id="formula" class="btn on">公式 · 自动适应+OCR</button>
+      <button id="chart" class="btn">图表 · 原彩</button>
+      <button id="cancel" class="btn">取消</button>
+      <span class="hint">拖拽框选，Shift 临时切图表，完成后自动回到原标签页</span>
+    </div>
+    <div id="stage" class="stage">
+      <canvas id="canvas"></canvas>
+      <div id="selection" class="sel"></div>
+    </div>
+    <div id="toast" class="toast"></div>
+    <script src="capture-utils.js"></script>
+    <script src="capture.js"></script>
+  </body>
+</html>

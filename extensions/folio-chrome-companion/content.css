@@ -1,0 +1,46 @@
+.folio-ink-pill,
+.folio-selection-pill {
+  position: fixed;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(35, 38, 46, 0.12);
+  background: rgba(255, 252, 246, 0.96);
+  box-shadow: 0 10px 30px rgba(16, 18, 26, 0.14);
+  color: #2f251a;
+  font: 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  backdrop-filter: blur(10px);
+}
+
+.folio-ink-pill {
+  bottom: 20px;
+}
+
+.folio-selection-pill {
+  padding: 8px 10px;
+}
+
+.folio-ink-pill button,
+.folio-selection-pill button {
+  border: 0;
+  border-radius: 999px;
+  background: #1e1f24;
+  color: #fff;
+  padding: 6px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.folio-ink-pill .folio-ghost,
+.folio-selection-pill .folio-ghost {
+  background: rgba(30, 31, 36, 0.08);
+  color: #2f251a;
+}
+
+.folio-ink-pill strong,
+.folio-selection-pill strong {
+  font-weight: 600;
+}

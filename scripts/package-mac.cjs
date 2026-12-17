@@ -38,7 +38,7 @@ async function packageMac() {
       asarUnpack: ['**/node_modules/onnxruntime-node/**', 'electron/ocr-*.cjs'],
       mac: {
         category: 'public.app-category.education',
-        icon: 'src/brand.svg',
+        icon: 'electron/icon.png',
         identity: '-',
         hardenedRuntime: false,
         notarize: false,

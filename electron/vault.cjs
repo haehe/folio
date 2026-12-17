@@ -6,7 +6,7 @@ const { withVaultLock } = require('./lock.cjs');
 
 const directories = ['documents', 'concepts', '.chenxi', 'assets'];
 const indexKey = '.chenxi/index.json';
-const demoNames = ['position-guide.pdf', 'rotation-steps.svg', 'multi-head-attention.svg', 'attention-reading.pdf'];
+const demoNames = ['multi-head-attention.svg', 'attention-reading.pdf'];
 const pendingKey = '.chenxi/.pending.json';
 const assetExtensions = /\.(?:pdf|png|jpe?g|webp|gif|avif|bmp|svg)$/i;
 const conflictMessage = '笔记库已被其他程序修改。请重新载入笔记库后再保存。';

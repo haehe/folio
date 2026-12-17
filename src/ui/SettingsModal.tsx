@@ -18,8 +18,18 @@ import { clampRowRefContextLines, DEFAULT_ROW_REF_CONTEXT_LINES, MAX_ROW_REF_CON
 import { plugins } from '../core'
 import type { FormulaOcrDownloadProgress, FormulaOcrStatus } from '../services/formulaOcr'
 import type { PdfViewMode } from '../pdf/PdfReader'
+import {
+  AI_CHAT_PROVIDERS,
+  DEFAULT_AI_PROMPT_TEMPLATE,
+  getAiBridgeStatus,
+  regenerateAiBridgeToken,
+  revealAiExtensionDir,
+  type AiBridgeStatus,
+  type AiChatConfig,
+} from '../services/aiChat'
 import type { UpdaterState } from '../services/updater'
 import { IconButton } from './common'
+import { writeClipboardText } from '../utils/clipboard'
 
 interface SettingsModalProps {
   theme: string
@@ -36,6 +46,8 @@ interface SettingsModalProps {
   setPdfViewMode: (m: PdfViewMode) => void
   cropInsetEnabled: boolean
   setCropInsetEnabled: (b: boolean) => void
+  aiChatConfig: AiChatConfig
+  onAiChatConfigure: (patch: Partial<AiChatConfig>) => void
   autoPromoteFormula: boolean
   setAutoPromoteFormula: (b: boolean) => void
   ocrStatus?: FormulaOcrStatus
@@ -148,12 +160,23 @@ function SliderBlock({
 export function SettingsModal(props: SettingsModalProps) {
   const [active, setActive] = useState<CategoryId>(props.initialCategory ?? 'appearance')
   const [mirrorInput, setMirrorInput] = useState(props.updater.mirrorBaseUrl)
+  const [bridgeStatus, setBridgeStatus] = useState<AiBridgeStatus | null>(null)
+  const [bridgeMessage, setBridgeMessage] = useState('')
   useEffect(() => {
     if (props.initialCategory) setActive(props.initialCategory)
   }, [props.initialCategory])
   useEffect(() => {
     setMirrorInput(props.updater.mirrorBaseUrl)
   }, [props.updater.mirrorBaseUrl])
+  useEffect(() => {
+    let disposed = false
+    void getAiBridgeStatus().then((status) => {
+      if (!disposed) setBridgeStatus(status)
+    })
+    return () => {
+      disposed = true
+    }
+  }, [])
   const current = CATEGORIES.find((c) => c.id === active) ?? CATEGORIES[0]
   const mirrorValid = isHttpsUrl(mirrorInput)
   const showUpdatePrompt = props.updater.isDesktop && props.updater.mode === 'unset'
@@ -263,6 +286,82 @@ export function SettingsModal(props: SettingsModalProps) {
         <input type="checkbox" checked={props.cropInsetEnabled} onChange={(e) => props.setCropInsetEnabled(e.target.checked)} />
         框选判定微缩抗蹭字（默认开启）
       </label>
+      <div className="update-card">
+        <div className="font-size-head">
+          <span className="font-size-label">AI 伴读默认站点</span>
+          <span className="font-size-value">{AI_CHAT_PROVIDERS.find((provider) => provider.id === props.aiChatConfig.providerId)?.label ?? 'Gemini'}</span>
+        </div>
+        <label>
+          默认站点
+          <select value={props.aiChatConfig.providerId} onChange={(e) => props.onAiChatConfigure({ providerId: e.target.value as AiChatConfig['providerId'] })}>
+            {AI_CHAT_PROVIDERS.map((provider) => (
+              <option key={provider.id} value={provider.id}>
+                {provider.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="muted">Gemini 会在本地 Chrome 中打开，并通过伴读扩展复用你的 Chrome 登录态；DeepSeek / ChatGPT 仍直接内嵌在 Folio 内。</p>
+        <label>
+          默认提示词模板
+          <textarea
+            value={props.aiChatConfig.promptTemplate}
+            onChange={(e) => props.onAiChatConfigure({ promptTemplate: e.target.value })}
+            placeholder={DEFAULT_AI_PROMPT_TEMPLATE}
+          />
+        </label>
+        <div className="actions">
+          <button className="btn" type="button" onClick={() => props.onAiChatConfigure({ promptTemplate: DEFAULT_AI_PROMPT_TEMPLATE })}>
+            恢复默认
+          </button>
+        </div>
+      </div>
+      <div className="update-card">
+        <div className="font-size-head">
+          <span className="font-size-label">Chrome 伴读扩展与本地网关</span>
+          <span className="font-size-value">{bridgeStatus ? `${bridgeStatus.host}:${bridgeStatus.port ?? props.aiChatConfig.bridgePort}` : `127.0.0.1:${props.aiChatConfig.bridgePort}`}</span>
+        </div>
+        <p className="muted">chrome://extensions → 开发者模式 → 加载已解压的扩展程序</p>
+        <label>
+          Token
+          <input readOnly value={bridgeStatus?.token ? `••••••${bridgeStatus.token.slice(-8)}` : '未连接桌面网关'} />
+        </label>
+        <div className="ocr-download-line">
+          <button
+            className="btn"
+            onClick={() => {
+              const status = bridgeStatus
+              if (!status) return
+              void writeClipboardText(status.token)
+              setBridgeMessage('已复制扩展 Token')
+            }}
+            disabled={!bridgeStatus}
+          >
+            复制 Token
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              void regenerateAiBridgeToken().then((status) => {
+                setBridgeStatus(status)
+                setBridgeMessage('已重置 Token，请在扩展弹窗中更新')
+              })
+            }}
+          >
+            重置 Token
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              void revealAiExtensionDir().then((ok) => setBridgeMessage(ok ? '已打开扩展目录' : '未找到扩展目录'))
+            }}
+          >
+            打开扩展目录（Chrome 加载已解压扩展）
+          </button>
+        </div>
+        {bridgeStatus && <p className="muted">运行状态：{bridgeStatus.running ? `已启动，待处理 ${bridgeStatus.pendingCount} 条` : '未启动'}</p>}
+        {bridgeMessage && <p className="muted">{bridgeMessage}</p>}
+      </div>
       <p className="muted">屏幕截取快捷键：<kbd className="kbd">Alt + Shift + S</kbd>，截取屏幕上任意软件/网页/视频中的公式或图表。</p>
     </>
   )

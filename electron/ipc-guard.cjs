@@ -33,10 +33,4 @@ function createBinder(ipcMain, getWindows) {
   };
 }
 
-// The two work surfaces set their hash with replaceState before reloading.
-// A reload must target the exact current main entry. Never navigate to another view or URL.
-function isWorkspaceReload(current, target) {
-  return typeof target === 'string' && current === target && target.split('#', 1)[0] === 'chenxi://app/index.html';
-}
-
-module.exports = { resolveSenderView, createBinder, isWorkspaceReload };
+module.exports = { resolveSenderView, createBinder };

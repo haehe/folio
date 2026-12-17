@@ -130,7 +130,7 @@ export async function readAsset(path: string): Promise<Uint8Array> {
     req.onerror = () => reject(req.error)
   })
   if (stored) return stored
-  if (['assets/position-guide.pdf', 'assets/rotation-steps.svg', 'assets/attention-reading.pdf', 'assets/multi-head-attention.svg'].includes(path)) {
+  if (['assets/attention-reading.pdf', 'assets/multi-head-attention.svg'].includes(path)) {
     const res = await fetch(import.meta.env.BASE_URL + 'demo/' + path)
     if (res.ok) return new Uint8Array(await res.arrayBuffer())
   }

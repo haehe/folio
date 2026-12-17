@@ -44,7 +44,7 @@ export interface DesktopOcrBridge {
   onDownloadProgress(callback: (progress: OcrDownloadProgress) => void): () => void
 }
 export interface PdfPopoutState {
-  source?: { type: 'pdf' | 'image' | 'text' | `plugin:${string}`; path: string; label?: string; page?: number; rect?: [number, number, number, number] }
+  source?: { type: 'pdf' | 'image' | 'text' | 'web' | `plugin:${string}`; path: string; label?: string; page?: number; rect?: [number, number, number, number] }
   theme?: string
   viewMode?: 'paged' | 'continuous'
   streamEnabled?: boolean
@@ -65,6 +65,91 @@ export interface PdfWindowBridge {
   onDock(callback: (state: PdfPopoutState) => void): () => void
   onClosed(callback: () => void): () => void
   onState(callback: (patch: PdfPopoutState) => void): () => void
+}
+export type AiChatProviderId = 'gemini' | 'deepseek' | 'chatgpt'
+export type AiChatProviderMode = 'chrome-app' | 'embedded'
+export type AiChatAction = 'reload' | 'back' | 'focus' | 'open-external' | 'realign'
+export interface AiChatBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+export interface AiChatConfig {
+  providerId: AiChatProviderId
+  promptTemplate: string
+  panelWidth: number
+  bridgePort: number
+  bridgeToken: string
+}
+export interface AiBridgeStatus {
+  running: boolean
+  host: '127.0.0.1'
+  port: number | null
+  token: string
+  extensionDir: string
+  pendingCount: number
+}
+export interface AiBridgeClipPayload {
+  id: string
+  kind: 'text' | 'image'
+  cropMode?: 'formula' | 'chart'
+  imageDataUrl: string
+  roughBox: [number, number, number, number] | null
+  page: number | null
+  markdown: string
+  text: string
+  title: string
+  sourceUrl: string
+  provider: string
+  mode: 'stream' | 'card'
+  createdAt: string
+}
+export interface AiBridgeWorkspaceState {
+  documents: Array<{ id: string; title: string }>
+  activeDocumentId: string
+  streamEnabled: boolean
+}
+export interface AiBridgeStateCommand {
+  activeDocumentId?: string
+  streamEnabled?: boolean
+}
+export interface AiBridgeAskPayload {
+  kind?: 'text' | 'image'
+  prompt?: string
+  text?: string
+  imageBytes?: Uint8Array | ArrayBuffer | number[]
+  imageDataUrl?: string
+  docTitle?: string
+  page?: number
+  pdfPath?: string
+}
+export type AiImageInput =
+  | Uint8Array
+  | ArrayBuffer
+  | number[]
+  | string
+  | {
+      imageBytes?: Uint8Array | ArrayBuffer | number[]
+      imageDataUrl?: string
+    }
+export interface AiChatBridge {
+  config(): Promise<AiChatConfig>
+  configure(patch: Partial<AiChatConfig>): Promise<AiChatConfig>
+  open(options: { target: 'app' | 'pdf'; providerId?: AiChatProviderId; bounds?: AiChatBounds }): Promise<boolean>
+  setBounds(options: { target: 'app' | 'pdf'; bounds: AiChatBounds }): Promise<boolean>
+  setVisible(options: { target: 'app' | 'pdf'; visible: boolean }): Promise<boolean>
+  close(options: { target: 'app' | 'pdf' }): Promise<boolean>
+  action(options: { target: 'app' | 'pdf'; action: AiChatAction }): Promise<boolean>
+  bridgeStatus(): Promise<AiBridgeStatus>
+  setBridgeState(payload: AiBridgeWorkspaceState): Promise<AiBridgeWorkspaceState>
+  regenerateBridgeToken(): Promise<AiBridgeStatus>
+  revealExtensionDir(): Promise<boolean>
+  enqueueBridgeAsk(payload: AiBridgeAskPayload): Promise<{ id: string; kind: 'text' | 'image'; prompt: string; text: string; imageDataUrl: string; docTitle: string; page: number | null; createdAt: string } | null>
+  setBridgeContext(payload: { docTitle?: string; page?: number; pdfPath?: string }): Promise<boolean>
+  openExternalSource(value: string): Promise<boolean>
+  onBridgeClip(callback: (payload: AiBridgeClipPayload) => void): () => void
+  onBridgeStateCommand(callback: (payload: AiBridgeStateCommand) => void): () => void
 }
 export interface ScreenCaptureBridge {
   start(): Promise<boolean>
@@ -188,10 +273,14 @@ export interface DesktopBridge {
   importAsset(fileName: string, bytes: Uint8Array): Promise<string>
   readAsset(relativePath: string): Promise<Uint8Array>
   exportMarkdown(title: string, markdown: string): Promise<boolean>
-  replaceCopiedText(expected: string, replacement: string): Promise<boolean>
   copyText(text: string): Promise<boolean>
+  replaceCopiedText(expected: string, replacement: string): Promise<boolean>
+  copyImage(payload: AiImageInput): Promise<boolean>
+  readClipboardText(): Promise<string>
+  revealAsset(relativePath: string): Promise<boolean>
   onVaultChange(callback: () => void): () => void
   onBeforeClose(callback: () => Promise<void>): () => void
+  aiChat: AiChatBridge
   ocr: DesktopOcrBridge
   updater: UpdaterBridge
   pdfWindow: PdfWindowBridge

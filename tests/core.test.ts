@@ -130,6 +130,26 @@ test('Markdown keeps nested lists, trailing spaces, multiword tags, source coord
   assert.deepEqual(parseWorkspace(serializeWorkspace(ws)), ws)
 })
 
+test('web source persists only in index.json without polluting Markdown bodies', () => {
+  let ws = addDocument(emptyWorkspace(), '网页摘录')
+  const id = ws.documents[0].id
+  ws = addSegment(ws, id, {
+    title: '网页片段',
+    body: '来自网页的摘录。',
+    source: { type: 'web', path: 'https://example.com/paper.pdf', label: 'Example Paper', page: 12 },
+  })
+  const files = serializeWorkspace(ws)
+  assert.match(files['.chenxi/index.json'], /"type": "web"/)
+  assert.doesNotMatch(files[`documents/${id}.md`], /example\.com|出处 · 第 12 页/)
+  const reopened = parseWorkspace(files)
+  assert.deepEqual(reopened.segments[getDocument(reopened, id).items[0].segmentId].source, {
+    type: 'web',
+    path: 'https://example.com/paper.pdf',
+    label: 'Example Paper',
+    page: 12,
+  })
+})
+
 test('force providers influence the layout without reordering prose, registrations dispose cleanly', () => {
   const ws = seed(),
     doc = getDocument(ws, 'transformer')
