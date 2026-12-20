@@ -14,6 +14,7 @@
 #include <QGuiApplication>
 #include <QSettings>
 #include <QJsonDocument>
+#include <algorithm>
 
 using namespace folio;
 bool Session::ocrAvailable() const {
@@ -590,6 +591,24 @@ QVariantList Session::sources() const{
     }
     return list;
 }
+QVariantList Session::allFragments() const{
+    QVariantList list;
+    for(const auto &docId:lib.order){
+        const auto &doc=lib.docs[docId];
+        for(const auto &pid:doc.order){
+            const auto &p=lib.parts.value(pid);
+            if(p.reference)continue;
+            QStringList preview;
+            for(const auto &line:p.body.split('\n')){
+                auto t=line.trimmed();
+                if(!t.isEmpty()){preview<<t;if(preview.size()>=4)break;}
+            }
+            list.append(QVariantMap{{"id",pid},{"sid",p.segment},{"docId",docId},{"docTitle",doc.title},
+                {"title",p.title},{"body",p.body.left(400)},{"previewLines",preview}});
+        }
+    }
+    return list;
+}
 QVariantMap Session::view() const {
     if(!cachedView.isEmpty()&&cachedView.value("id")==current)return cachedView;
     if(!lib.docs.contains(current))return {};
@@ -606,17 +625,20 @@ QVariantMap Session::view() const {
         const auto &d=lib.docs[id];
         QJsonArray sheets;
         QString text;
+        int itemCount=0;
         bool paper=!lib.meta("documents",id)["pdfSource"].toObject().isEmpty();
         for(auto pid:d.order){
             const auto &p=lib.parts[lib.owners[lib.parts[pid].segment]];
             if(lib.parts[pid].reference)uses[p.segment]++;
-            else {ownerIds[p.segment]=id;tags<<p.tags();}
+            else {ownerIds[p.segment]=id;tags<<p.tags();itemCount++;}
             paper|=lib.meta("segments",p.segment)["source"].toObject()["type"]=="pdf";
             text+=p.title+"\n"+p.body+"\n";
             if(d.conceptPage()&&!lib.parts[pid].reference)sheets.append(Json{{"id",pid},{"title",p.title},{"body",p.body.left(1024)}});
         }
         docs.append(Json{{"id",id},{"title",d.title},{"concept",d.conceptPage()},{"sheets",sheets},{"text",text},
-            {"paper",paper},{"description",d.header.section('\n',1).trimmed()},{"label",lib.meta("documents",id)["pdfSource"].toObject()["label"]}});
+            {"paper",paper},{"description",d.header.section('\n',1).trimmed()},{"label",lib.meta("documents",id)["pdfSource"].toObject()["label"]},
+            {"workspaceId",lib.meta("documents",id)["workspaceId"].toString()},{"inbox",lib.meta("documents",id)["inbox"].toBool()},
+            {"itemCount",itemCount}});
     }
     QSet<QString> here;
     QMap<QString,QList<Json>> attachments;
@@ -649,6 +671,7 @@ QVariantMap Session::view() const {
         names.removeDuplicates();v["concepts"]=QJsonArray::fromStringList(names);
         v["color"]=s["color"];
         v["usage"]=uses.value(part.segment);
+        v["checkedLines"]=v.value("checkedLines").toArray();
         if(!part.reference)affected+=uses.value(part.segment);
         if(attachments.contains(part.segment)){
             auto &list=attachments[part.segment];
@@ -704,7 +727,8 @@ QVariantMap Session::view() const {
     cachedView=Json{{"docs",docs},{"id",current},{"title",doc.title},{"concept",doc.conceptPage()},
                 {"tags",QJsonArray::fromStringList(tags)},{"affected",affected},{"canUndo",!past.isEmpty()},{"canRedo",!future.isEmpty()},
                 {"description",doc.header.section('\n',1).trimmed()},{"items",items},{"links",links},{"frames",frames},{"plan",QJsonArray::fromStringList(plan)},
-                {"pdf",transientPdf.isEmpty()?lib.meta("documents",current)["pdfSource"]:QJsonValue(transientPdf)},{"history",history},{"stream",lib.meta("documents",current)["pdfStreamSession"].toObject()["enabled"].toBool()}}.toVariantMap();
+                {"pdf",transientPdf.isEmpty()?lib.meta("documents",current)["pdfSource"]:QJsonValue(transientPdf)},{"history",history},{"stream",lib.meta("documents",current)["pdfStreamSession"].toObject()["enabled"].toBool()},
+                {"workspaces",lib.index.value("workspaces").toArray()}}.toVariantMap();
     return cachedView;
 }
 static QVariantMap studyData(const Library &lib){
@@ -808,6 +832,11 @@ bool Session::apply(QString action,QVariantMap args){
         if(action=="stream")w.stream(current,a["value"].toBool());
         else if(action=="document"){
             nextDoc=w.createDocument(title,a["concept"].toBool());
+            if(!a["workspaceId"].toString().isEmpty()){
+                auto dm=w.meta("documents",nextDoc);
+                dm["workspaceId"]=a["workspaceId"].toString();
+                w.setMeta("documents",nextDoc,dm);
+            }
             if(a["concept"].toBool()&&(!body.trimmed().isEmpty()||!a["sheet"].toString().trimmed().isEmpty())){
                 focus=w.create(nextDoc,a["sheet"].toString(title),body,"text");
                 w.touchConcepts(focus);
@@ -860,7 +889,7 @@ bool Session::apply(QString action,QVariantMap args){
             w.update(doc,owner,title,body);
             if(a.contains("derivations"))w.setDerivations(id,a["derivations"].toArray());
             if(a.contains("tags"))w.parts[owner].setTags(args["tags"].toStringList());
-            w.touchConcepts(owner);
+            if(QCoreApplication::applicationName()!="FolioNative")w.touchConcepts(owner);
         }
         else if(action=="formula"){
             auto attachment=w.meta("formulaAttachments",a["attachment"].toString());
@@ -919,7 +948,7 @@ bool Session::apply(QString action,QVariantMap args){
             }
             focus=w.create(current,title,body,a["kind"].toString("text"),src);
             if(a.contains("tags"))w.parts[focus].setTags(args["tags"].toStringList());
-            w.touchConcepts(focus);
+            if(QCoreApplication::applicationName()!="FolioNative")w.touchConcepts(focus);
             if(!src.isEmpty())w.appendClip(current,focus);
         } else if(action=="join")w.join(current,id,a["target"].toString(),a["slot"].toInt());
         else if(action=="link"){
@@ -970,6 +999,153 @@ bool Session::apply(QString action,QVariantMap args){
                 w.setMeta("placements",pid,p);
             }
             if(!id.isEmpty()&&a.contains("x"))w.move(current,id,a["x"].toDouble(),a["y"].toDouble(),false);
+        }else if(action=="toggleCheckedLine"){
+            require(w.docs[current].order.contains(id),"碎片不在当前文档");
+            auto pos=w.meta("placements",id);
+            const int line=a["line"].toInt(-1);
+            require(line>=0,"行号无效");
+            QList<int> kept;
+            bool removed=false;
+            for(auto v:pos.value("checkedLines").toArray()){
+                const int n=v.toInt();
+                if(n==line){removed=true;continue;}
+                kept<<n;
+            }
+            if(!removed)kept<<line;
+            std::sort(kept.begin(),kept.end());
+            QJsonArray next;
+            for(int n:kept)next.append(n);
+            pos["checkedLines"]=next;
+            w.setMeta("placements",id,pos);
+        }else if(action=="createWorkspace"){
+            const auto name=a["name"].toString().trimmed();
+            require(!name.isEmpty(),"工作区名称不能为空");
+            auto ws=w.index.value("workspaces").toArray();
+            ws.append(Json{{"id",uid("ws-")},{"name",name}});
+            w.index["workspaces"]=ws;
+        }else if(action=="renameWorkspace"){
+            const auto name=a["name"].toString().trimmed();
+            require(!name.isEmpty(),"工作区名称不能为空");
+            auto ws=w.index.value("workspaces").toArray();
+            bool found=false;
+            for(int i=0;i<ws.size();++i){
+                auto o=ws[i].toObject();
+                if(o["id"].toString()==id){o["name"]=name;ws[i]=o;found=true;break;}
+            }
+            require(found,"工作区不存在");
+            w.index["workspaces"]=ws;
+        }else if(action=="removeWorkspace"){
+            auto ws=w.index.value("workspaces").toArray();
+            QJsonArray kept;
+            for(auto v:ws)if(v.toObject()["id"].toString()!=id)kept.append(v);
+            w.index["workspaces"]=kept;
+            auto docs=w.index.value("documents").toObject();
+            for(auto it=docs.begin();it!=docs.end();++it){
+                auto d=it.value().toObject();
+                if(d["workspaceId"].toString()==id){d.remove("workspaceId");it.value()=d;}
+            }
+            w.index["documents"]=docs;
+        }else if(action=="moveDocumentWorkspace"){
+            require(w.docs.contains(id),"文档不存在");
+            auto d=w.meta("documents",id);
+            if(a["workspaceId"].toString().isEmpty())d.remove("workspaceId");
+            else d["workspaceId"]=a["workspaceId"].toString();
+            w.setMeta("documents",id,d);
+        }else if(action=="openInbox"){
+            QString inbox;
+            for(const auto &did:w.order)if(w.meta("documents",did).value("inbox").toBool()){inbox=did;break;}
+            if(inbox.isEmpty()){
+                inbox=w.createDocument("待整理",false);
+                auto dm=w.meta("documents",inbox);
+                dm["inbox"]=true;
+                w.setMeta("documents",inbox,dm);
+            }
+            nextDoc=inbox;
+        }else if(action=="createInInbox"){
+            QString inbox;
+            for(const auto &did:w.order)if(w.meta("documents",did).value("inbox").toBool()){inbox=did;break;}
+            if(inbox.isEmpty()){
+                inbox=w.createDocument("待整理",false);
+                auto dm=w.meta("documents",inbox);
+                dm["inbox"]=true;
+                w.setMeta("documents",inbox,dm);
+            }
+            focus=w.create(inbox,title,body,a["kind"].toString("text"));
+            nextDoc=inbox;
+        }else if(action=="moveFragmentToDoc"){
+            const auto target=a["targetDoc"].toString();
+            require(w.docs[current].order.contains(id),"碎片不在当前文档");
+            require(w.docs.contains(target)&&target!=current,"目标文档无效");
+            if(w.stack(current,id).size()>1)w.split(current,id);
+            w.setFrame(current,{},{},{id},"release");
+            w.docs[current].order.removeOne(id);
+            w.docs[target].order.append(id);
+            const int idx=w.docs[target].order.indexOf(id);
+            auto pos=w.meta("placements",id);
+            const double x=40.0+(idx%3)*328.0,y=55.0+(idx/3)*288.0;
+            pos["x"]=x;pos["y"]=y;
+            Json cap{{"x",x},{"y",y}};
+            pos["capture"]=cap;
+            pos["scatterPos"]=cap;
+            w.setMeta("placements",id,pos);
+        }else if(action=="migrateConcepts"){
+            QStringList conceptIds;
+            for(const auto &did:w.order)if(w.docs.value(did).conceptPage())conceptIds<<did;
+            if(conceptIds.isEmpty())return;
+            QString targetDoc;
+            for(const auto &did:w.order){
+                if(w.docs.value(did).conceptPage())continue;
+                if(w.meta("documents",did).value("migratedConcepts").toBool()){targetDoc=did;break;}
+            }
+            if(targetDoc.isEmpty()){
+                targetDoc=w.createDocument("原核心碎片汇集",false);
+                auto dm=w.meta("documents",targetDoc);
+                dm["migratedConcepts"]=true;
+                w.setMeta("documents",targetDoc,dm);
+            }
+            for(const auto &cid:conceptIds){
+                const auto cdoc=w.docs.value(cid);
+                int nonRef=0;
+                for(const auto &pid:cdoc.order)if(!w.parts.value(pid).reference)++nonRef;
+                if(nonRef==0)
+                    w.create(targetDoc,cdoc.title,cdoc.header.section('\n',1).trimmed(),"text");
+                const auto order=cdoc.order;
+                for(const auto &pid:order){
+                    if(w.parts.value(pid).reference){
+                        w.docs[cid].order.removeOne(pid);
+                        auto pm=w.index.value("placements").toObject();pm.remove(pid);
+                        w.index["placements"]=pm;
+                        w.parts.remove(pid);
+                    }else{
+                        auto p=w.parts.value(pid);
+                        w.docs[cid].order.removeOne(pid);
+                        if(nonRef>1&&QString::compare(p.title,cdoc.title,Qt::CaseInsensitive)!=0)
+                            w.parts[pid].edit(cdoc.title+" · "+p.title,p.body);
+                        w.docs[targetDoc].order.append(pid);
+                        const int idx=w.docs[targetDoc].order.indexOf(pid);
+                        auto pos=w.meta("placements",pid);
+                        const double x=40.0+(idx%3)*328.0,y=55.0+(idx/3)*288.0;
+                        pos["x"]=x;pos["y"]=y;
+                        Json cap{{"x",x},{"y",y}};
+                        pos["capture"]=cap;
+                        pos["scatterPos"]=cap;
+                        w.setMeta("placements",pid,pos);
+                    }
+                }
+                QJsonArray links;
+                for(auto val:w.index.value("links").toArray()){
+                    auto e=val.toObject();
+                    if(e["documentId"].toString()==cid)e["documentId"]=targetDoc;
+                    links.append(e);
+                }
+                w.index["links"]=links;
+                w.docs.remove(cid);
+                w.order.removeOne(cid);
+                auto dm=w.index.value("documents").toObject();dm.remove(cid);
+                w.index["documents"]=dm;
+                w.index["order"]=QJsonArray::fromStringList(w.order);
+            }
+            if(conceptIds.contains(current))nextDoc=targetDoc;
         } else require(false,"操作不可用");
         if(action=="create"||action=="edit")bindClips(w,action=="edit"?id:focus);
         if((action=="create"||action=="edit")&&a.contains("color")){

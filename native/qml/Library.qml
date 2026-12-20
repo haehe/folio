@@ -11,17 +11,6 @@ Rectangle {
     property bool notesOpen:true
     property int limit:24
     property int result:-1
-    readonly property var coreRows:{
-        let rows=[],seen=new Set()
-        for(let p of win.dataSet.items){
-            if(p.reference||seen.has(p.sid))continue
-            if((p.usage||0)>=2||p.kind==="conclusion"||p.kind==="definition"){
-                seen.add(p.sid);rows.push({kind:"frag",id:p.id,sid:p.sid,title:p.placementTitle})
-            }
-        }
-        for(let d of win.dataSet.docs)if(d.concept)rows.push({kind:"concept",id:d.id,title:d.title})
-        return rows
-    }
     // Repeater recreates delegates at (0,0). Commit their new positions before
     // keyboard navigation or a second click, even when rendering is throttled.
     function layoutResults(){
@@ -33,15 +22,35 @@ Rectangle {
     property string query:filter.text.trim().toLowerCase()
     property var hits:query&&win.dataSet.id?store.search(query).filter(h=>!stars||settings.favorites.includes(h.doc)):[]
     property var rows: {
-        let docs=win.dataSet.docs.filter(d=>!stars||settings.favorites.includes(d.id))
+        let all=win.dataSet.docs
+        let docs=all.filter(d=>!stars||settings.favorites.includes(d.id))
         if(query)return docs.filter(d=>[d.title,d.description,d.label].some(t=>t&&t.toLowerCase().includes(query)))
             .concat(hits.slice(0,limit))
         if(concepts)return docs.filter(d=>d.concept)
-        let papers=docs.filter(d=>!d.concept&&d.paper),notes=docs.filter(d=>!d.concept&&!d.paper)
-        return (papers.length?[{section:"paper",title:"论文精读"}]:[]).concat(papersOpen?papers:[],
-            notes.length?[{section:"notes",title:"笔记"}]:[],notesOpen?notes:[])
+        if(testing){
+            let papers=docs.filter(d=>!d.concept&&d.paper),notes=docs.filter(d=>!d.concept&&!d.paper)
+            return (papers.length?[{section:"paper",title:"论文精读"}]:[]).concat(papersOpen?papers:[],
+                notes.length?[{section:"notes",title:"笔记"}]:[],notesOpen?notes:[])
+        }
+        let ws=win.dataSet.workspaces||[]
+        let inbox=all.find(d=>d.inbox)
+        let out=[]
+        if(!stars)out.push({section:"inbox",id:inbox?.id||"",title:"待整理",count:inbox?.itemCount||0})
+        for(let w of ws){
+            let member=docs.filter(d=>d.workspaceId===w.id&&!d.concept&&!d.inbox)
+            out.push({section:"ws",wsId:w.id,title:w.name})
+            if(library.wsOpen(w.id))out=out.concat(member)
+        }
+        let ungrouped=docs.filter(d=>!d.concept&&!d.inbox&&!ws.some(w=>w.id===d.workspaceId))
+        if(ws.length&&ungrouped.length)out.push({section:"ungrouped",title:"未分组笔记"})
+        return out.concat(ungrouped)
     }
-    Settings {id:settings;category:store.profile+"/library";property list<string> favorites:[]}
+    Settings {id:settings;category:store.profile+"/library";property list<string> favorites:[];property string openWorkspaces:""}
+    function wsOpen(id){return !settings.openWorkspaces.split(",").includes(id)}
+    function toggleWs(id){
+        let closed=settings.openWorkspaces.split(",").filter(Boolean)
+        settings.openWorkspaces=wsOpen(id)?closed.concat(id).join(","):closed.filter(k=>k!==id).join(",")
+    }
     function search(){filter.forceActiveFocus();filter.selectAll()}
     function findTag(name){win.catalog=false;concepts=false;stars=false;filter.forceActiveFocus();filter.text="#[["+name+"]]"}
     function show(c,starred){
@@ -80,9 +89,21 @@ Rectangle {
         scroller.returnToBounds()
     }
     function choose(row){
-        if(row.section==="paper")papersOpen=!papersOpen
-        else if(row.section==="notes")notesOpen=!notesOpen
-        else go(row.doc||row.id,row.doc?row.id:"")
+        if(testing){
+            if(row.section==="paper")papersOpen=!papersOpen
+            else if(row.section==="notes")notesOpen=!notesOpen
+            else go(row.doc||row.id,row.doc?row.id:"")
+            return
+        }
+        if(row.section==="ws"){toggleWs(row.wsId);return}
+        if(row.section==="inbox"){
+            if(store.apply("openInbox",{})){
+                win.hideSidePanels();show(false,false);win.drawer=false;win.advanced=false;win.manuscript=false;board.reset();board.selected="";board.forceActiveFocus()
+            }
+            return
+        }
+        if(row.section==="ungrouped")return
+        go(row.doc||row.id,row.doc?row.id:"")
     }
     function favorite(id){return settings.favorites.includes(id)}
     function toggleStar(id){
@@ -126,7 +147,7 @@ Rectangle {
         id:nav;x:12;y:filter.y+filter.height+18;width:parent.width-25
         Tool {objectName:"allDocs";aligned:true;width:parent.width;height:36;text:"文档工作台";symbol:"library"
             onClicked:{win.hideSidePanels();library.show(false,false);win.drawer=false;library.revealCurrent()}}
-        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:"核心碎片";symbol:"concept"
+        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;visible:testing;height:visible?36:0;text:"核心碎片";symbol:"concept"
             tint:win.catalog?win.link:win.ink;fill:win.catalog?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.catalog
             onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.catalog=next}}
         Tool {objectName:"readPaper";aligned:true;Accessible.checked:reader.visible&&!win.detached&&!win.catalog
@@ -137,13 +158,14 @@ Rectangle {
         Item {
             width:parent.width;height:60
             Text{x:10;y:32;text:library.query?"搜索结果":library.concepts?"我的概念":library.stars?"星标文档":"我的文档";font.pixelSize:12;color:win.muted}
-            Tool {objectName:"starDocs";x:parent.width-62;y:23;symbol:library.stars?"filledStar":"star";hint:library.stars?"显示全部文档":"只看星标文档"
+            Tool {objectName:"starDocs";x:parent.width-(testing?62:104);y:23;symbol:library.stars?"filledStar":"star";hint:library.stars?"显示全部文档":"只看星标文档"
                 tint:library.stars?"#c88736":win.muted;Accessible.checked:library.stars;onClicked:library.show(false,!library.stars)}
+            Tool {objectName:"newWorkspace";visible:!testing&&!library.query&&!library.stars;x:parent.width-68;y:23;symbol:"folder";hint:"新建工作区";onClicked:wsDialog.begin()}
             Tool {objectName:"newDocument";x:parent.width-32;y:23;symbol:"plus";hint:library.concepts?"新建概念":"新建文档";onClicked:editor.begin(null,library.concepts?"concept":"document")}
         }
     }
     Flickable {
-        id:scroller;x:12;y:nav.y+nav.height;width:parent.width-25;height:Math.max(20,parent.height-y-60-(panel.visible?panel.height+8:0)-(corePanel.visible?corePanel.height+10:0))
+        id:scroller;x:12;y:nav.y+nav.height;width:parent.width-25;height:Math.max(20,parent.height-y-60-(panel.visible?panel.height+8:0))
         contentHeight:list.height;clip:true;boundsBehavior:Flickable.StopAtBounds
         ScrollBar.vertical:ScrollBar{width:5}
         Column {
@@ -154,24 +176,34 @@ Rectangle {
                 Item {
                     id:entry
                     property var row:modelData
-                    property bool current:!row.section&&!row.doc&&row.id===win.dataSet.id
+                    readonly property bool isWs:row.section==="ws"
+                    readonly property bool isInbox:row.section==="inbox"
+                    readonly property bool isUngrouped:row.section==="ungrouped"
+                    readonly property bool isHeader:!!row.section
+                    property bool current:isInbox?(!!row.id&&row.id===win.dataSet.id):(!isHeader&&!row.doc&&row.id===win.dataSet.id)
                     property bool canPull:!!library.query&&!!row.concept&&!row.doc&&!current
-                    property bool favorite:!row.section&&!row.doc&&settings.favorites.includes(row.id)
-                    property bool expanded:row.section==="paper"?library.papersOpen:library.notesOpen
-                    width:list.width;height:row.section?36:row.doc?50:34
+                    property bool favorite:!isHeader&&!row.doc&&settings.favorites.includes(row.id)
+                    property bool expanded:isWs?library.wsOpen(row.wsId):row.section==="paper"?library.papersOpen:library.notesOpen
+                    width:list.width;height:isUngrouped?28:isHeader?36:row.doc?50:34
                     HoverHandler{id:hoverRow}
+                    Text{
+                        visible:entry.isUngrouped
+                        x:14;anchors.verticalCenter:parent.verticalCenter
+                        text:entry.row.title;font.pixelSize:12;color:win.muted
+                    }
                     Tool {
-                        id:rowButton;objectName:entry.row.section?"folder-"+entry.row.section:entry.row.doc?"result-"+entry.row.sid:"doc-"+entry.row.id
+                        id:rowButton;visible:!entry.isUngrouped
+                        objectName:entry.isWs?"ws-"+entry.row.wsId:entry.isInbox?"inboxEntry":entry.row.section?"folder-"+entry.row.section:entry.row.doc?"result-"+entry.row.sid:"doc-"+entry.row.id
                         anchors.fill:parent
-                        symbol:entry.row.section?"folder":entry.row.doc?"quote":entry.row.concept?"concept":"leaf"
+                        symbol:entry.isWs?"folder":entry.isInbox?"case":entry.row.section?"folder":entry.row.doc?"quote":entry.row.concept?"concept":"leaf"
                         text:entry.row.title;aligned:true
-                        inset:entry.row.section?32:library.concepts||library.query?10:34
-                        size:entry.row.section?14:13
-                        endInset:entry.row.section?5:(entry.row.doc||star.visible?34:6)+(entry.canPull?33:0)
+                        inset:entry.isHeader?32:library.concepts||library.query?10:34
+                        size:entry.isHeader?14:13
+                        endInset:entry.isWs?34:entry.isInbox?40:entry.row.section?5:(entry.row.doc||star.visible?34:6)+(entry.canPull?33:0)
                         bottomPadding:entry.row.doc?16:0
                         fill:entry.current?win.selected:library.result===index?win.hover:"transparent"
                         font.weight:entry.current?Font.DemiBold:Font.Normal
-                        tint:entry.current||entry.row.section?win.ink:win.graphite
+                        tint:entry.current||entry.isHeader?win.ink:win.graphite
                         Accessible.description:entry.current?"当前文档":entry.row.owner||""
                         Accessible.checked:entry.current
                         onClicked:library.choose(entry.row)
@@ -180,8 +212,30 @@ Rectangle {
                             onCentroidChanged:if(active)board.ghostAt(rowButton,centroid.position,entry.row.title)
                             onActiveChanged:if(!active){board.clearGhost();board.dropAt(rowButton,centroid.position.x,centroid.position.y,entry.row,false)}
                         }
-                        Glyph{x:9;y:10;visible:!!entry.row.section;symbol:entry.expanded?"down":"right";width:16}
+                        Glyph{x:9;y:10;visible:(entry.row.section==="paper"||entry.row.section==="notes"||entry.isWs);symbol:entry.expanded?"down":"right";width:16}
                         Text{visible:!!entry.row.doc;x:36;y:26;width:parent.width-75;text:entry.row.owner||"";font.pixelSize:11;color:win.muted;elide:Text.ElideRight;textFormat:Text.PlainText}
+                        TapHandler{
+                            acceptedButtons:Qt.RightButton
+                            enabled:entry.isWs
+                            onTapped:event=>{wsMenu.ws={id:entry.row.wsId,name:entry.row.title};wsMenu.popup()}
+                        }
+                        TapHandler{
+                            acceptedButtons:Qt.RightButton
+                            enabled:!entry.isHeader&&!entry.row.doc&&!entry.row.concept&&!entry.row.inbox
+                            onTapped:event=>{docMenu.doc=entry.row;docMenu.popup()}
+                        }
+                    }
+                    Text{
+                        visible:entry.isInbox
+                        anchors.right:parent.right;anchors.rightMargin:12;anchors.verticalCenter:parent.verticalCenter
+                        text:String(entry.row.count||0);font.pixelSize:12;color:win.muted
+                    }
+                    Tool {
+                        visible:entry.isWs&&hoverRow.hovered
+                        objectName:"wsAdd-"+entry.row.wsId
+                        x:parent.width-width-4;anchors.verticalCenter:parent.verticalCenter
+                        symbol:"plus";hint:"在此工作区新建笔记";tint:win.link
+                        onClicked:wsNoteDialog.begin(entry.row.wsId)
                     }
                     Tool {
                         objectName:"citeConcept-"+(entry.row.id||"");visible:entry.canPull
@@ -191,7 +245,7 @@ Rectangle {
                     }
                     Tool {
                         id:star;objectName:entry.row.doc?"cite-"+entry.row.sid:"star-"+(entry.row.id||"")
-                        visible:!entry.row.section&&(!!entry.row.doc||entry.favorite||hoverRow.hovered||rowButton.visualFocus||visualFocus)
+                        visible:!entry.isHeader&&(!!entry.row.doc||entry.favorite||hoverRow.hovered||rowButton.visualFocus||visualFocus)
                         x:parent.width-width-1-(entry.canPull?33:0);anchors.verticalCenter:parent.verticalCenter
                         symbol:entry.row.doc?"plus":"star"
                         hint:entry.row.doc?"引用到《"+win.dataSet.title+"》":entry.favorite?"取消星标":"添加星标"
@@ -215,19 +269,6 @@ Rectangle {
             }
         }
     }
-    Column {
-        id:corePanel;x:12;width:parent.width-25;spacing:2
-        anchors.bottom:parent.bottom;anchors.bottomMargin:58
-        visible:!library.query&&!library.concepts&&!library.stars&&coreRows.length>0&&!win.catalog
-        Text{x:8;text:"核心切角碎片";font.pixelSize:12;color:win.muted}
-        Repeater{model:coreRows.slice(0,3)
-            Tool{objectName:"coreFrag-"+index;aligned:true;width:parent.width;height:26;inset:26;size:12
-                text:modelData.title;tint:win.graphite
-                Rectangle{x:10;y:9;width:8;height:8;rotation:45;color:win.accent}
-                onClicked:if(modelData.kind==="concept")side.go(modelData.id);else win.focusCard(modelData.id)
-            }
-        }
-    }
     Rectangle{
         id:panel;x:12;width:parent.width-24;y:parent.height-height-60;height:96
         visible:!!win.openPanel&&prefs.extension;radius:8;border.color:win.line;color:win.card
@@ -240,4 +281,63 @@ Rectangle {
     }
     Tool{objectName:"vaultInfo";x:13;y:parent.height-50;symbol:"case";text:"本地笔记库";hint:"查看笔记库路径";onClicked:vaultPopup.open()}
     Tool{objectName:"librarySettings";x:parent.width-46;y:parent.height-50;symbol:"settings";hint:"偏好设置";onClicked:optionsPage.open()}
+    Popup {
+        id:wsDialog;parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:18
+        property string wsId:""
+        width:Math.min(340,win.width-28);background:Paper{lift:true}
+        contentItem:Column{spacing:12
+            Text{color:win.ink;text:wsDialog.wsId?"重命名工作区":"新建工作区";font.pixelSize:16;font.bold:true}
+            InkField{id:wsName;objectName:"wsName";width:parent.width;placeholderText:"工作区名称";onAccepted:wsDialog.save()}
+            Row{spacing:10
+                Tool{text:"取消";onClicked:wsDialog.close()}
+                Tool{objectName:"wsSave";text:"保存";fill:win.hover;tint:win.accent;onClicked:wsDialog.save()}
+            }
+        }
+        function begin(id,name){wsId=id||"";wsName.text=name||"";open();wsName.forceActiveFocus();wsName.selectAll()}
+        function save(){
+            if(!wsName.text.trim())return
+            if(wsId)store.apply("renameWorkspace",{id:wsId,name:wsName.text.trim()})
+            else store.apply("createWorkspace",{name:wsName.text.trim()})
+            close()
+        }
+    }
+    Popup {
+        id:wsNoteDialog;parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:18
+        property string wsId:""
+        width:Math.min(340,win.width-28);background:Paper{lift:true}
+        contentItem:Column{spacing:12
+            Text{color:win.ink;text:"新建笔记到该工作区";font.pixelSize:16;font.bold:true}
+            InkField{id:wsNoteName;objectName:"wsNoteName";width:parent.width;placeholderText:"笔记标题";onAccepted:wsNoteDialog.save()}
+            Row{spacing:10
+                Tool{text:"取消";onClicked:wsNoteDialog.close()}
+                Tool{objectName:"wsNoteSave";text:"保存";fill:win.hover;tint:win.accent;onClicked:wsNoteDialog.save()}
+            }
+        }
+        function begin(id){wsId=id||"";wsNoteName.text="";open();wsNoteName.forceActiveFocus()}
+        function save(){
+            if(!wsNoteName.text.trim())return
+            store.apply("document",{title:wsNoteName.text.trim(),workspaceId:wsId})
+            close()
+        }
+    }
+    FolioMenu {
+        id:wsMenu;objectName:"wsMenu";property var ws:null;width:210
+        FolioOption{objectName:"wsNewNote";symbol:"plus";text:"在此工作区新建笔记";onTriggered:wsNoteDialog.begin(wsMenu.ws?.id||"")}
+        FolioOption{objectName:"wsRename";symbol:"pencil";text:"重命名工作区";onTriggered:wsDialog.begin(wsMenu.ws?.id||"",wsMenu.ws?.name||"")}
+        MenuRule{}
+        FolioOption{objectName:"wsDelete";destructive:true;symbol:"trash";text:"删除工作区（保留笔记）";onTriggered:store.apply("removeWorkspace",{id:wsMenu.ws?.id||""})}
+    }
+    FolioMenu {
+        id:docMenu;objectName:"docMenu";property var doc:null;width:210
+        FolioMenu{
+            objectName:"moveWorkspace";title:"移入工作区";symbol:"folder";visible:(win.dataSet.workspaces||[]).length>0
+            Repeater{model:win.dataSet.workspaces||[]
+                FolioOption{checkable:true;checked:docMenu.doc?.workspaceId===modelData.id;text:modelData.name;onTriggered:store.apply("moveDocumentWorkspace",{id:docMenu.doc?.id,workspaceId:modelData.id})}
+            }
+            MenuRule{}
+            FolioOption{text:"移出工作区";enabled:!!docMenu.doc?.workspaceId;onTriggered:store.apply("moveDocumentWorkspace",{id:docMenu.doc?.id,workspaceId:""})}
+        }
+        FolioOption{objectName:"docStar";symbol:docMenu.doc&&library.favorite(docMenu.doc.id)?"filledStar":"star";text:docMenu.doc&&library.favorite(docMenu.doc.id)?"取消星标":"添加星标";onTriggered:library.toggleStar(docMenu.doc?.id||"")}
+        FolioOption{objectName:"docOpen";symbol:"open";text:"打开";onTriggered:library.go(docMenu.doc?.id||"")}
+    }
 }

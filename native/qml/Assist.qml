@@ -8,7 +8,7 @@ RowLayout {
     property Item host
     Popup {
         id:panel;parent:win.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
-        x:16;y:76;width:Math.min(390,win.width*.36);height:Math.min(win.height-110,Math.max(126,assist.choices.length*32+28))
+        x:16;y:Math.min(76,Math.max(8,win.height-height-24));width:Math.min(390,win.width*.36);height:Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
         visible:assist.floating&&assist.choices.length>0&&!!assist.host?.visible
         background:Paper{lift:true}
         enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:115}}
@@ -33,7 +33,25 @@ RowLayout {
     }
     property var allChoices:{
         if(!prefix||dismissed===prefix)return []
-        if(link)return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),link[1]])||[]
+        if(link){
+            if(!testing){
+                const q=link[1].trim().toLowerCase()
+                const frags=store.allFragments()||[]
+                const contains=t=>[t.title,t.docTitle,t.body].some(v=>v&&v.toLowerCase().includes(q))
+                const rank=f=>{
+                    const t=(f.title||"").toLowerCase()
+                    if(t===q)return 0
+                    if(t.startsWith(q))return 1
+                    return 2
+                }
+                const sorted=frags.filter(contains).slice().sort((a,b)=>rank(a)-rank(b))
+                const out=sorted.map(f=>({insertText:f.title,sheetTitle:f.title,conceptTitle:f.docTitle,previewLines:f.previewLines,docId:f.docId,id:f.id}))
+                if(q&&!sorted.some(f=>f.title&&f.title.toLowerCase()===q))
+                    out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"]})
+                return out
+            }
+            return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),link[1]])||[]
+        }
         if(!/\\[a-zA-Z]*$/.test(prefix))return []
         return author.run("completion",[prefix,mathOnly])||[]
     }

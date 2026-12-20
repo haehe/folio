@@ -281,7 +281,11 @@ void Library::touchConcepts(QString pid){
         bool found=false;
         for(const auto &d:std::as_const(docs))
             if(d.conceptPage() && !d.title.compare(name,Qt::CaseInsensitive)){found=true;break;}
-        if(!found)createDocument(name,true);
+        if(!found){
+            for(const auto &p:std::as_const(parts))
+                if(!p.reference && !p.title.compare(name,Qt::CaseInsensitive)){found=true;break;}
+            if(!found)createDocument(name,true);
+        }
     }
     QString text=parts.value(pid).title+"\n"+parts.value(pid).body;
     text.remove(inlineCode);

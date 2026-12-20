@@ -19,6 +19,7 @@ Column {
     property bool excerpt: false
     property bool reading: false
     property bool strong: false
+    property bool allowPeek: true
     property color ink: win.ink
     property string emphasis: ""
     spacing: reading ? 14 : 9
@@ -118,14 +119,15 @@ Column {
                     width:!viewport.equation?viewport.width:viewport.scrollable?implicitWidth*(content.pageText?.68:.56)*win.fontScale:Math.min(viewport.width,implicitWidth*content.px/32)
                     height:implicitWidth?width*implicitHeight/implicitWidth:0
                     mipmap:true;fillMode:Image.PreserveAspectFit
-                    HoverHandler{
-                        enabled:!!viewport.entry
-                        onHoveredChanged:{
-                            if(hovered)comparison.present(picture,content.hostPart,viewport.entry)
-                            else comparison.leave(picture)
+                    TapHandler{
+                        acceptedButtons:Qt.LeftButton
+                        enabled:content.allowPeek&&!!viewport.entry
+                        onSingleTapped:comparison.present(picture,content.hostPart,viewport.entry)
+                        onDoubleTapped:{
+                            comparison.close()
+                            if(content.hostPart&&!content.pageText&&!content.reading)win.edit(content.hostPart)
                         }
                     }
-                    TapHandler{acceptedButtons:Qt.RightButton;enabled:!!viewport.entry;onTapped:comparison.present(picture,content.hostPart,viewport.entry)}
                     Component.onDestruction:if(win.ready&&comparison&&comparison.owner===picture)comparison.close()
                 }
                 WheelHandler{

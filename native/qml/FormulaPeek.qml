@@ -36,7 +36,7 @@ Popup {
         function onWidthChanged(){if(peek.visible)peek.reposition()}
         function onHeightChanged(){if(peek.visible)peek.reposition()}
     }
-    function leave(item){if(owner===item){inside=false;delay.restart()}}
+    function leave(item){}
     function act(which){
         const id=part.id,aid=entry.id
         close()
@@ -65,7 +65,7 @@ Popup {
         background:Rectangle{radius:6;color:parent.hovered?win.hover:"transparent";border.color:parent.hovered?win.accent:win.writerLine}
     }
     contentItem:Item{
-        HoverHandler{id:zone;onHoveredChanged:if(hovered)delay.stop();else delay.restart()}
+        HoverHandler{id:zone;onHoveredChanged:if(hovered)delay.stop()}
         Column{
             id:box;width:parent.width
             Text{height:32;leftPadding:11;verticalAlignment:Text.AlignVCenter;text:peek.latex?"公式对照":"原图与识别";font.pixelSize:12;font.bold:true;color:win.writerInk}

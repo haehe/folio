@@ -61,6 +61,15 @@ ApplicationWindow {
     property bool dark: !testing && prefs.dark
     property bool reduced: reduceMotion||(!testing&&prefs.reduced)
     property bool titlesOnly:false
+    property string cardDisplayMode:"full"
+    onTitlesOnlyChanged:{
+        if(titlesOnly)cardDisplayMode="titles"
+        else if(cardDisplayMode==="titles")cardDisplayMode="full"
+    }
+    onCardDisplayModeChanged:{
+        titlesOnly=(cardDisplayMode==="titles")
+        if(ready)Qt.callLater(()=>board.layout())
+    }
     readonly property var filtered:{
         if(!filters.active)return dataSet.items
         const zone=dataSet.frames.find(f=>f.id===filters.frame)
@@ -245,6 +254,7 @@ ApplicationWindow {
         restoreCanvas(dataSet.id);mode=savedMode(dataSet.id);restoreStudyMode();side.show(dataSet.concept,false);ready=true
         Qt.callLater(side.revealCurrent)
         Qt.callLater(()=>{editor.recover();if(wakeRequest.action&&win.free)study.wakeup(wakeRequest.action,wakeRequest)})
+        if(!testing&&dataSet.docs&&dataSet.docs.some(d=>d.concept))Qt.callLater(()=>store.apply("migrateConcepts",{}))
     }
     onModeChanged:{if(ready&&pet.online)sendFocus.restart();if(ready&&!testing&&mode!==2)views.setValue(dataSet.id,mode);if(ready)inspector.close()}
     onReducedChanged:if(ready&&!testing)prefs.reduced=reduced
@@ -296,6 +306,13 @@ ApplicationWindow {
         let sheet=doc?.sheets.find(s=>s.title.toLowerCase()===sheetName.toLowerCase())
         return {doc:doc,sheet:sheet,name:name,sheetName:sheetName}
     }
+    function fragmentFor(url){
+        let name=decodeURIComponent(url.slice(6)).split("#")[0].trim()
+        if(!name)return null
+        let frags=store.allFragments()||[]
+        let current=frags.filter(f=>f.docId===dataSet.id)
+        return current.find(f=>f.title.toLowerCase()===name.toLowerCase())||frags.find(f=>f.title.toLowerCase()===name.toLowerCase())||null
+    }
     function showSheet(name){
         mode=1;drawer=false;advanced=false;manuscript=false
         conceptPage.activate(name)
@@ -303,9 +320,16 @@ ApplicationWindow {
     function openLink(url){
         clearPreview()
         if((editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
+        const frag=fragmentFor(url)
+        if(frag){
+            if(frag.docId===dataSet.id)focusCard(frag.id)
+            else side.go(frag.docId,frag.id)
+            return
+        }
         let result=conceptFor(url)
-        if(result.sheet)store.select(result.doc.id)
-        else if(!store.apply("openSheet",{title:result.name,sheet:result.sheetName}))return
+        if(result.sheet){store.select(result.doc.id);updateView();showSheet(result.sheetName);return}
+        if(!testing){store.apply("createInInbox",{title:result.name});return}
+        if(!store.apply("openSheet",{title:result.name,sheet:result.sheetName}))return
         updateView();showSheet(result.sheetName)
     }
     function clearPreview(item){
@@ -315,6 +339,15 @@ ApplicationWindow {
     }
     function previewLink(url,item,pos){
         if(!url){clearPreview(item);return}
+        const frag=fragmentFor(url)
+        if(frag){
+            let p=pos?item.mapToItem(tip.parent,pos.x,pos.y):item.mapToItem(tip.parent,0,0)
+            tipTitle.text=frag.title+"   ·   "+frag.docTitle
+            tipText.text=(frag.previewLines||[]).slice(0,3).join("\n")||"尚无正文"
+            tip.anchorPoint=p
+            tip.owner=item
+            return
+        }
         let r=conceptFor(url)
         if(!r.doc){clearPreview();return}
         let p=pos?item.mapToItem(tip.parent,pos.x,pos.y):item.mapToItem(tip.parent,0,0)
@@ -336,6 +369,7 @@ ApplicationWindow {
             editor.libraryReplaced()
             board.cancel()
             Qt.callLater(editor.recover)
+            if(!testing&&win.dataSet.docs&&win.dataSet.docs.some(d=>d.concept))Qt.callLater(()=>store.apply("migrateConcepts",{}))
         }
         function onNotice(message){win.notify(message)}
         function onFailed(message){win.notify(message)}
@@ -361,7 +395,7 @@ ApplicationWindow {
     function undo(redo){let old=dataSet.id;store.undo(redo);if(old!==dataSet.id)updateView()}
     readonly property bool typing:!!activeFocusItem&&activeFocusItem.hasOwnProperty("cursorPosition")
     Shortcut {sequence:"Ctrl+Shift+F";enabled:win.free&&!win.dataSet.concept;onActivated:filters.show()}
-    Shortcut {sequence:"Alt+Return";enabled:win.free&&board.visible&&!!board.selected;onActivated:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
+    Shortcut {sequence:"Alt+Return";enabled:testing&&win.free&&board.visible&&!!board.selected;onActivated:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
     Shortcut {sequence:"Ctrl+Z";enabled:win.free&&!win.typing;onActivated:win.undo(false)}
     Shortcut {sequences:["Ctrl+Y","Ctrl+Shift+Z"];enabled:win.free&&!win.typing;onActivated:win.undo(true)}
     Shortcut {sequence:"Ctrl+N";enabled:win.free;onActivated:if(win.catalog)editor.begin(null,"concept");else win.edit(null)}
@@ -522,7 +556,7 @@ ApplicationWindow {
                             FolioMenu{
                                 objectName:"viewOptions";title:"画布与视图";symbol:"panels"
                                 FolioOption{objectName:"filterMenu";symbol:"filter";text:"筛选与复习";enabled:!win.dataSet.concept;onTriggered:filters.show()}
-                                FolioOption{objectName:"menuDetails";symbol:"leaf";text:"碎片详情";shortcutLabel:"Alt+Enter";enabled:board.visible&&!!board.selected;onTriggered:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
+                                FolioOption{visible:testing;height:visible?implicitHeight:0;objectName:"menuDetails";symbol:"leaf";text:"碎片详情";shortcutLabel:"Alt+Enter";enabled:board.visible&&!!board.selected;onTriggered:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
                                 FolioOption{objectName:"scatterMode";symbol:"scatter";text:"散点整理";onTriggered:win.switchCanvas("scatter")}
                                 FolioOption{objectName:"knowledgeMode";symbol:"concept";text:"知识梳理";onTriggered:win.switchCanvas("knowledge")}
                                 FolioOption{symbol:"book";text:"全页成文";onTriggered:{win.manuscript=true;win.mode=1}}

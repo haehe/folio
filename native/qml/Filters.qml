@@ -20,11 +20,14 @@ Popup {
     }
     readonly property var kinds:["","text","excerpt","formula","image"]
     readonly property var zones:[{id:"",title:"全部分类区"}].concat(win.dataSet.frames)
+    readonly property var displayModes:["full","titles","checked"]
     function clear(){kind="";tag="";frame=""}
     function show(){
         types.currentIndex=kinds.indexOf(kind);tags.currentIndex=Math.max(0,names.indexOf(tag))
         frames.currentIndex=Math.max(0,zones.findIndex(f=>f.id===frame))
-        titles.checked=win.titlesOnly;open()
+        titles.checked=win.titlesOnly
+        displayMode.currentIndex=Math.max(0,displayModes.indexOf(win.cardDisplayMode))
+        open()
     }
     onZonesChanged:if(frame&&!zones.some(f=>f.id===frame))frame=""
     onNamesChanged:if(tag&&!names.includes(tag))tag=""
@@ -34,16 +37,19 @@ Popup {
         Picker{id:types;objectName:"kindFilter";Accessible.name:"碎片类型";width:parent.width;model:["全部类型","思考笔记","阅读摘录","公式推导","图像资料"]}
         Picker{id:tags;objectName:"tagFilter";Accessible.name:"概念";width:parent.width;model:panel.names.map(n=>n||"全部概念")}
         Picker{id:frames;objectName:"frameFilter";Accessible.name:"分类区";width:parent.width;model:panel.zones;textRole:"title"}
-        Tick{id:titles;objectName:"titlesToggle";text:"复习时仅显示标题";palette.text:win.ink}
+        Picker{id:displayMode;objectName:"displayMode";Accessible.name:"显示模式";width:parent.width;model:["显示全文","仅显示标题","仅显示勾选内容"]
+            onActivated:index=>titles.checked=(panel.displayModes[index]==="titles")}
+        Tick{id:titles;objectName:"titlesToggle";text:"复习时仅显示标题";palette.text:win.ink
+            onCheckedChanged:if(titles.checked)displayMode.currentIndex=1}
         Row{spacing:10
-            Tool{objectName:"clearFilters";text:"全部重置";onClicked:{panel.clear();win.titlesOnly=false;panel.close()}}
+            Tool{objectName:"clearFilters";text:"全部重置";onClicked:{panel.clear();win.titlesOnly=false;win.cardDisplayMode="full";panel.close()}}
             Tool{text:"取消";onClicked:panel.close()}
             Tool{objectName:"applyFilters";text:"完成筛选";fill:win.hover;tint:win.accent
                 onClicked:{
                     panel.kind=panel.kinds[types.currentIndex]||""
                     panel.tag=panel.names[tags.currentIndex]||""
                     panel.frame=panel.zones[frames.currentIndex]?.id||""
-                    win.titlesOnly=titles.checked;panel.close()
+                    win.cardDisplayMode=panel.displayModes[displayMode.currentIndex]||"full";panel.close()
                 }
             }
         }

@@ -18,7 +18,7 @@ Rectangle {
     }
     FolioMenu {
         id:contextMenu;objectName:"cardOptions";property var part:null;width:210
-        FolioOption{symbol:"leaf";text:"碎片详情    Alt+Enter";onTriggered:win.inspect(contextMenu.part)}
+        FolioOption{visible:testing;height:visible?implicitHeight:0;symbol:"leaf";text:"碎片详情    Alt+Enter";onTriggered:win.inspect(contextMenu.part)}
         Repeater{model:win.extensions.contextMenu||[]
             FolioOption{text:modelData.title;onTriggered:win.invoke("contextMenu",modelData.id,contextMenu.part.sid)}
         }
@@ -33,6 +33,12 @@ Rectangle {
             else if(p.source.path===win.dataSet.pdf?.path){win.advanced=false;reader.jump(p.source.page,p.source.rect)}
             else win.notify("来源 "+p.source.path)
         }}
+        FolioMenu{
+            visible:!testing;objectName:"moveToNote";title:"移入笔记…";symbol:"folder"
+            Repeater{model:(win.dataSet.docs||[]).filter(d=>!d.concept&&d.id!==win.dataSet.id)
+                FolioOption{text:modelData.title;onTriggered:if(contextMenu.part)desk.commit("moveFragmentToDoc",{id:contextMenu.part.id,targetDoc:modelData.id})}
+            }
+        }
         MenuRule{}
         FolioOption{destructive:true;symbol:"trash";text:contextMenu.part?.reference?"移除引用":"删除碎片…";onTriggered:win.removeItem(contextMenu.part)}
     }
@@ -134,13 +140,19 @@ Rectangle {
     function shift(dx,dy){
         for(let item of moving){dx=Math.max(dx,4-item.x);dy=Math.max(dy,4-item.y)}
         for(let item of moving){item.tile.x=item.x+dx;item.tile.y=item.y+dy}
-        lines.requestPaint()
+        requestLinesPaint()
     }
     function finishMove(point){
         preview(point)
         if(rowHit){
             let h=rowHit,p=dragging.part
             cancel();relations.begin(p,h.id,h.line);return
+        }
+        if(candidate&&moving.length===1){
+            const c=candidate
+            triggerMergeTrace(dragging,c)
+            commit("join",{id:dragging.part.id,target:c.tile.part.id,slot:c.slot})
+            return
         }
         let target=dropFrame;dropFrame=""
         const list=moving.map(v=>({id:v.tile.part.id,x:v.tile.x,y:v.tile.y}))
@@ -207,13 +219,13 @@ Rectangle {
     }
     function clearGhost(){ghost.visible=false}
     function updatePreMerge(tile,hit,dy,gripY){
-        if(!hit){if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}return}
+        if(!hit){if(preMerge){preMerge=null;requestFxPaint()}return}
         let dist
         if(hit.mid||hit.last)dist=Math.abs(tile.y-hit.edge)
         else dist=Math.abs(tile.y+tile.height-hit.edge)
         const strength=Math.max(0,Math.min(1,1-dist/30))
         preMerge={tile:tile,target:hit.tile,slot:hit.slot,edge:hit.edge,mid:hit.mid,last:hit.last,strength:strength,seamY:hit.edge,dy:dy,gripY:gripY}
-        mergeFxCanvas.requestPaint()
+        requestFxPaint()
     }
     function triggerMergeTrace(a,h){
         if(win.reduced)return
@@ -274,7 +286,7 @@ Rectangle {
     }
     property var staged:win.filtered.filter(p=>p.knowledgeStaged)
     function tiles(){let items=[];for(let i=0;i<stacks.count;i++)if(stacks.itemAt(i))items.push(stacks.itemAt(i));return items}
-    function reset(){cancel();pan=false;spotlight=false;shelf=!testing&&prefs.knowledgeTray;multi=[];moving=[];wire=null;frameDrag=null;zoom=1;scroll.contentX=0;scroll.contentY=0;linking="";previous={};Qt.callLater(layout)}
+    function reset(){cancel();pan=false;spotlight=false;shelf=!testing&&prefs.knowledgeTray;multi=[];moving=[];wire=null;frameDrag=null;semanticAnchor=null;zoom=1;scroll.contentX=0;scroll.contentY=0;linking="";previous={};Qt.callLater(layout)}
     // Tabbing into an off-screen card must also clear the fixed lower toolbar.
     function showCardControl(tile,control){
         if(!visible||dragging||editor.visible||!tile||!control||!control.activeFocus)return
@@ -343,13 +355,22 @@ Rectangle {
         store.apply(action,args)
         Qt.callLater(layout)
     }
+    property var semanticAnchor:null
     function resizeZoom(z,x,y){
         if(dragging||frameDrag||wire)cancel()
         scroll.cancelFlick()
         let old=zoom,px=(scroll.contentX+x-page.x)/old,py=(scroll.contentY+y)/old
         const anchor=win.advanced?tiles().find(t=>px>=t.x&&px<=t.x+t.width&&py>=t.y&&py<=t.y+t.height):null
         let vertical=anchor?(py-anchor.y)/anchor.height:0,dx=anchor?px-anchor.x:0,before=semantic
+        if(anchor&&semantic&&semanticAnchor&&semanticAnchor.tile===anchor&&Math.hypot(x-semanticAnchor.sx,y-semanticAnchor.sy)<4){
+            vertical=semanticAnchor.vertical;dx=semanticAnchor.dx
+        }
         zoom=G.clamp(z,win.advanced?.25:.5,win.advanced?2.4:2)
+        if(!before&&semantic&&anchor)semanticAnchor={tile:anchor,vertical:vertical,dx:dx,sx:x,sy:y}
+        else if(before&&!semantic)semanticAnchor=null
+        if(before!==semantic){
+            for(let t of tiles())t.flushLayout()
+        }
         if(anchor&&before!==semantic){
             layout()
             px=anchor.x+dx;py=anchor.y+anchor.height*vertical
@@ -360,8 +381,12 @@ Rectangle {
     Timer{id:polish;interval:40;onTriggered:desk.layout()}
     Timer{id:mergeTimer;interval:16;repeat:true;onTriggered:{
         if(desk.mergeTrace&&Date.now()-desk.mergeTrace.start>=(desk.mergeTrace.duration||720)){desk.mergeTrace=null;stop()}
-        mergeFxCanvas.requestPaint()
+        requestFxPaint()
     }}
+    Timer{id:linesPaintTimer;interval:16;onTriggered:lines.requestPaint()}
+    Timer{id:fxPaintTimer;interval:16;onTriggered:mergeFxCanvas.requestPaint()}
+    function requestLinesPaint(){if(!linesPaintTimer.running)linesPaintTimer.start()}
+    function requestFxPaint(){if(!fxPaintTimer.running)fxPaintTimer.start()}
     onWidthChanged:Qt.callLater(layout)
     onKnowledgeChanged:Qt.callLater(layout)
     onVisibleChanged:Qt.callLater(layout)
@@ -516,7 +541,8 @@ Rectangle {
                 x:(scroll.contentX-page.x)/desk.zoom;y:scroll.contentY/desk.zoom
                 width:scroll.width;height:scroll.height;scale:1/desk.zoom;transformOrigin:Item.TopLeft
                 z:97
-                visible:!!desk.preMerge||!!desk.mergeTrace
+                visible:true
+                opacity:(desk.preMerge||desk.mergeTrace)?1:0
                 onXChanged:requestPaint()
                 onYChanged:requestPaint()
                 onScaleChanged:requestPaint()
@@ -562,6 +588,7 @@ Rectangle {
                 }
                 onPaint:{
                     let c=getContext("2d");c.reset()
+                    if(!desk.preMerge&&!desk.mergeTrace)return
                     c.scale(desk.zoom,desk.zoom);c.translate(-mergeFxCanvas.x,-mergeFxCanvas.y)
                     const pm=desk.preMerge
                     if(pm){
@@ -695,24 +722,14 @@ Rectangle {
             }
         }
     }
-    Paper{
-        visible:win.advanced&&!editor.docked;anchors.right:parent.right;anchors.rightMargin:14;y:desk.width<590?54:10;height:36;radius:10;width:extraTools.width+8
-        Row{id:extraTools;anchors.centerIn:parent;spacing:2
-            Tool{size:12;inset:6;height:28;objectName:"boxTool";visible:win.scatter;text:"框选成组";hint:"框选成组，或按住 Shift 拖动空白处";tint:desk.frameTool?win.accent:win.ink;onClicked:{desk.frameTool=!desk.frameTool;desk.pan=false;desk.forceActiveFocus()}}
-            Tool{size:12;inset:6;height:28;objectName:"makeFrame";visible:win.scatter;text:"分类区";hint:"按住 Ctrl 多选后创建分类区";onClicked:frameEdit.begin(null)}
-            Tool{size:12;inset:6;height:28;objectName:"emptyFrame";visible:win.scatter&&desk.width>540;text:"空区";hint:"新建空分类区";onClicked:frameEdit.begin(null,[])}
-            Tool{size:12;inset:6;height:28;objectName:"spotlight";text:"聚光";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?win.accent:win.ink;onClicked:desk.spotlight=!desk.spotlight}
-            Tool{size:12;inset:6;height:28;objectName:"relationEdit";visible:!win.scatter&&desk.width>515;text:"关联";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
-            Tool{size:12;inset:6;height:28;objectName:"cluster";visible:desk.knowledge;text:desk.width<510?"局部":"理顺当前簇";hint:"理顺当前簇";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
-            Tool{size:12;inset:6;height:28;objectName:"autoLayout";text:win.scatter?"自动排列":"全局理序";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
-            Tool{size:12;inset:6;height:28;symbol:"fit";hint:"适合窗口";onClicked:desk.fit()}
-        }
-    }
     Paper {
-        objectName:"boardTools";visible:desk.toolsVisible;
-        color:win.advanced&&!win.dark?"#252b2f":win.card;width:194;height:44;y:parent.height-68;x:parent.width<600?8:(parent.width-width)/2
+        id:boardToolsBar
+        objectName:"boardTools";visible:desk.toolsVisible
+        color:win.advanced&&!win.dark?"#252b2f":win.card
+        width:Math.min(toolsRow.implicitWidth+16,parent.width-24);height:44;y:parent.height-62;x:parent.width<600?8:(parent.width-width)/2
+        property bool tight:desk.width<900
         Row {
-            anchors.centerIn:parent;spacing:4
+            id:toolsRow;anchors.centerIn:parent;spacing:4
             Rectangle {
                 width:68;height:32;color:"transparent"
                 Rectangle {width:32;height:32;x:desk.pan?36:0;radius:7;color:win.advanced?"#455359":win.hover
@@ -725,6 +742,29 @@ Rectangle {
             Tool{tint:win.advanced?"#e3eaeb":win.ink;symbol:"pencil";hint:"编辑碎片";onClicked:win.edit(win.dataSet.items.find(p=>p.id===desk.selected))}
             Tool{tint:win.advanced?"#e3eaeb":win.ink;objectName:"newFormula";symbol:"sigma";hint:"新建公式";onClicked:win.edit(null,"formula")}
             Tool{symbol:"magnet";Accessible.checked:win.magnet;tint:win.advanced?(win.magnet?"#a4dcd0":"#ccc"):(win.magnet?win.accent:win.muted);hint:"磁吸拼接";onClicked:win.magnet=!win.magnet}
+            Rectangle{visible:desk.width>=600;width:1;height:18;y:7;color:win.advanced?"#485052":win.line}
+            Repeater{
+                model:[{key:"full",label:"全文"},{key:"titles",label:"仅标题"},{key:"checked",label:"仅勾选"}]
+                Tool{
+                    visible:desk.width>=600
+                    objectName:"cardMode-"+modelData.key;height:28;size:12;inset:boardToolsBar.tight?6:10
+                    text:boardToolsBar.tight?(modelData.label==="仅标题"?"题":modelData.label==="仅勾选"?"勾":"全"):modelData.label
+                    hint:"显示模式："+modelData.label
+                    Accessible.checked:win.cardDisplayMode===modelData.key
+                    tint:win.cardDisplayMode===modelData.key?"white":(win.advanced?"#e3eaeb":win.ink)
+                    fill:win.cardDisplayMode===modelData.key?(win.dark?"#335c94":"#355f56"):"transparent"
+                    onClicked:win.cardDisplayMode=modelData.key
+                }
+            }
+            Rectangle{visible:win.advanced&&desk.width>=600;width:1;height:18;y:7;color:"#485052"}
+            Tool{size:12;inset:6;height:28;objectName:"boxTool";visible:win.advanced&&win.scatter;text:boardToolsBar.tight?"框":"框选成组";hint:"框选成组，或按住 Shift 拖动空白处";tint:desk.frameTool?"#84b7ff":"#e3eaeb";fill:hovered||desk.frameTool?"#455359":"transparent";onClicked:{desk.frameTool=!desk.frameTool;desk.pan=false;desk.forceActiveFocus()}}
+            Tool{size:12;inset:6;height:28;objectName:"makeFrame";visible:win.advanced&&win.scatter;text:boardToolsBar.tight?"区":"分类区";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
+            Tool{size:12;inset:6;height:28;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;text:boardToolsBar.tight?"空":"空区";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
+            Tool{size:12;inset:6;height:28;objectName:"spotlight";visible:win.advanced;text:boardToolsBar.tight?"光":"聚光";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
+            Tool{size:12;inset:6;height:28;objectName:"relationEdit";visible:win.advanced&&!win.scatter&&desk.width>515;text:boardToolsBar.tight?"联":"关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
+            Tool{size:12;inset:6;height:28;objectName:"cluster";visible:desk.knowledge;text:boardToolsBar.tight?(desk.width<510?"局":"簇"):(desk.width<510?"局部":"理顺当前簇");hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
+            Tool{size:12;inset:6;height:28;objectName:"autoLayout";visible:win.advanced;text:boardToolsBar.tight?(win.scatter?"排":"理"):(win.scatter?"自动排列":"全局理序");tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
+            Tool{size:12;inset:6;height:28;visible:win.advanced;symbol:"fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
         }
     }
     Paper {
@@ -747,7 +787,7 @@ Rectangle {
         Tool{anchors.fill:parent;hint:"导航图，点击复位";onClicked:desk.fit()}
     }
     Paper {
-        objectName:"zoomTools";visible:desk.toolsVisible;width:110;height:38;radius:11;x:win.advanced&&parent.width>=600?18:parent.width-width-(parent.width<600?8:20);y:parent.height-63
+        objectName:"zoomTools";visible:desk.toolsVisible;width:110;height:38;radius:11;x:win.advanced&&parent.width>=600?16:parent.width-width-(parent.width<600?8:20);y:parent.height-63
         Row {
             anchors.centerIn:parent
             Tool {symbol:"minus";hint:"缩小画布";onClicked:desk.resizeZoom(desk.zoom-.1,desk.width/2,desk.height/2)}

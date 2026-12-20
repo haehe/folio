@@ -114,6 +114,7 @@ public:
     Q_INVOKABLE QString pasteImage();
     Q_INVOKABLE QVariantList search(QString query) const;
     Q_INVOKABLE QVariantList sources() const;
+    Q_INVOKABLE QVariantList allFragments() const;
     QVariantMap reader() const;
     Q_INVOKABLE void select(QString doc);
     Q_INVOKABLE bool apply(QString action, QVariantMap args);

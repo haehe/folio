@@ -20,8 +20,8 @@ Item {
         visible:!paper.chamfer
         color:paper.color
         radius:paper.radius
-        border.color:win.dark?"#3c3c3c":"#dfdfda"
-        border.width:1
+        border.color:paper.accentBorder.a>0?paper.accentBorder:(win.dark?"#3c3c3c":"#dfdfda")
+        border.width:paper.accentBorder.a>0?1.6:1
     }
     ChamferFrame {
         anchors.fill:parent
@@ -37,7 +37,7 @@ Item {
     Shade{
         curve:paper.radius;blur:paper.lift?20:paper.hot?13:9;rise:paper.lift?9:paper.hot?5:3
         strength:paper.lift?(win.dark?.3:.12):paper.hot?.065:.046
-        Behavior on strength{enabled:!win.reduced;NumberAnimation{duration:135;easing.type:Easing.OutCubic}}
+        Behavior on strength{enabled:!win.reduced&&!paper.lift;NumberAnimation{duration:135;easing.type:Easing.OutCubic}}
     }
     Shade{curve:paper.radius;blur:paper.lift?4:3;rise:paper.lift?2:1;strength:paper.lift?.075:.065}
 }

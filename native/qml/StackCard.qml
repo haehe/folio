@@ -22,13 +22,17 @@ Paper {
     height:stack.height+2
     readonly property color hue:(prefs.palette&&win.extensions.themes?.[0]?.colors[part.color])||({mint:"#e5ebdc",sand:"#f3ead3",lavender:"#ece6f2",blue:"#e0ecf1",rose:"#f2e0de",peach:"#f4e6da"})[part.color]||"#e5ebdc"
     color:win.advanced&&!win.dark?tile.hue:win.card
-    border.color: chosen&&!held ? (win.dark?"#84b7ff":"#5482c8") : hot?(win.dark?"#505050":"#cdcec7"):win.dark?"#373737":"#dedfd8"
-    border.width:chosen&&!held?1.5:1
+    border.color: accentBorder.a>0 ? accentBorder : (win.dark?"#373737":"#dedfd8")
+    border.width: accentBorder.a>0 ? 1.6 : 1
+    accentBorder: (tile.chosen || tile.hot) && !tile.held ? win.accent : "transparent"
+    property int hoveredPortCount: 0
+    readonly property bool hoveredAny: grab.containsMouse || outerHover.hovered || toolsHover.hovered || hoveredPortCount>0
     lift:held
-    hot:grab.containsMouse&&!held
+    hot:hoveredAny&&!held
     z:held?12:chosen?3:1
     activeFocusOnTab:true
-    onHeightChanged: Qt.callLater(desk.layout)
+    clip:false
+    onHeightChanged: if(!desk.dragging&&!desk.frameDrag)Qt.callLater(desk.layout)
     onActiveFocusChanged:if(activeFocus&&!grab.pressed){
         if(!chosen)desk.selected=part.id
         if(!desk.dragging&&visible)desk.showCardControl(tile,tile)
@@ -54,6 +58,10 @@ Paper {
     }
     function stop(){
         for(let i=0;i<sections.count;i++)sections.itemAt(i).stopMotion()
+    }
+    function flushLayout(){
+        for(let i=0;i<sections.count;i++)sections.itemAt(i).flushLayout()
+        stack.forceLayout()
     }
     function offsetAt(localX,localY){
         for(let i=0;i<sections.count;i++){
@@ -111,6 +119,13 @@ Paper {
         else {e.accepted=false;return}
         e.accepted=true
     }
+    Item {
+        id: outerHoverBox
+        anchors.fill: parent
+        anchors.margins: -16
+        z: -1
+        HoverHandler { id: outerHover }
+    }
     MouseArea {
         id:grab;anchors.fill:parent;hoverEnabled:true;preventStealing:true
         enabled:!desk.pan&&!desk.space&&!desk.frameTool
@@ -148,17 +163,28 @@ Paper {
             }
             if(!tile.held)return
             if(editor.docked){if(editor.dragLine(grab,m.x,m.y)<0)desk.ghostAt(grab,m,"拖到书写页的正文行");else desk.clearGhost();return}
-            if(win.advanced){desk.shift(point.x-start.x,dy);desk.preview(point);return}
+            if(win.advanced){
+                desk.shift(point.x-start.x,dy)
+                desk.preview(point)
+                if(desk.moving.length===1&&win.magnet&&!desk.rowHit&&!desk.dropFrame){
+                    desk.candidate=G.slot(tile,desk.tiles(),dy,grip.y,desk.candidate)
+                    desk.updatePreMerge(tile,desk.candidate,dy,grip.y)
+                }else{
+                    desk.candidate=null
+                    desk.updatePreMerge(tile,null,0,0)
+                }
+                return
+            }
             tile.x=point.x-grip.x;tile.y=point.y-grip.y
             desk.candidate=win.magnet?G.slot(tile,desk.tiles(),dy,grip.y,desk.candidate):null
             desk.updatePreMerge(tile,desk.candidate,dy,grip.y)
-            lines.requestPaint()
+            desk.requestLinesPaint()
         }
         onCanceled:if(tile.held){editor.hoverLine=-1;desk.cancel()}
         onReleased:m=>{
             if(!tile.held){
                 if(!started&&(tile.x!==tile.homeX||tile.y!==tile.homeY)){desk.snapshot();desk.layout()}
-                if(!editor.visible&&plain&&!started&&desk.multi.length<2)win.inspect(tile.targetAt(m.y))
+                if(testing&&!editor.visible&&plain&&!started&&desk.multi.length<2)win.inspect(tile.targetAt(m.y))
                 return
             }
             if(editor.docked){
@@ -180,6 +206,8 @@ Paper {
                 id:section
                 property var row:modelData
                 readonly property bool compact:win.advanced&&desk.semantic
+                readonly property bool hideBody:win.titlesOnly||win.cardDisplayMode==="titles"||section.compact
+                readonly property bool onlyChecked:!section.hideBody&&win.cardDisplayMode==="checked"
                 readonly property string thumbnail:compact&&row.kind==="image"&&!win.titlesOnly?
                     (row.body.match(/!\[[^\]]*\]\(\s*<?((?:\.\.\/)?assets\/[^)>]+)>?\s*\)/)?.[1]||""):""
                 property bool quote:row.kind==="excerpt"&&!!row.source
@@ -192,10 +220,28 @@ Paper {
                 property real space:attached?33:0
                 Behavior on space {NumberAnimation{duration:win.reduced?0:140;easing.type:Easing.OutCubic}}
                 width:stack.width;height:contents.height+2*vertical+space
-                property int vertical:desk.small?13:question?17:row.kind==="image"?16:quote?22:18
+                property int vertical:section.hideBody?11:(desk.small?13:question?17:row.kind==="image"?16:quote?22:18)
                 transform:[Scale{xScale:section.sx},Translate{x:section.dx;y:section.dy}]
+                function logicalLines(s){
+                    let rows=[],math=false
+                    s.split("\n").forEach((line,i)=>{
+                        if(!math)rows.push({n:i,text:line})
+                        else rows[rows.length-1].text+="\n"+line
+                        if((line.match(/\$\$/g)||[]).length%2)math=!math
+                    })
+                    return rows.filter(r=>r.text.trim())
+                }
+                function isLineChecked(lineObj){
+                    return ((section.row.checkedLines||[]).includes(lineObj.n))||
+                        /^\s*(?:[-*+]\s*)?\[[xX✓]\]|^\s*[✓★]/.test(lineObj.text)
+                }
+                readonly property var allLines:section.logicalLines(section.row.body||"")
+                readonly property var visibleLines:section.onlyChecked?section.allLines.filter(section.isLineChecked):section.allLines
+                readonly property string checkedBodyText:section.visibleLines.map(r=>r.text).join("\n")
+                readonly property bool linesShown:win.advanced&&!section.row.reference&&!section.hideBody&&section.visibleLines.length>0
+                readonly property bool bodyShown:!!section.row.body&&!win.advanced&&!section.hideBody&&(!section.onlyChecked||section.checkedBodyText.trim().length>0)
                 function locateLine(y){
-                    if(!win.advanced||compact||win.titlesOnly||!lineItems.count)return null
+                    if(!win.advanced||section.hideBody||!lineItems.count)return null
                     for(let j=0;j<lineItems.count;++j){
                         const item=lineItems.itemAt(j),pt=item.mapToItem(section,0,0)
                         if(y>=pt.y&&y<pt.y+item.height&&item.body.trim())
@@ -204,6 +250,7 @@ Paper {
                     return null
                 }
                 function stopMotion(){motion.stop();dx=0;dy=0;sx=1;opacity=1}
+                function flushLayout(){linesCol.forceLayout();metaRow.forceLayout();contents.forceLayout()}
                 function settle(x,y,born,ratio=1){
                     stopMotion();dx=x;dy=y;sx=ratio;opacity=born?.05:1
                     motion.ms=born?205:G.duration(x,y)
@@ -225,7 +272,7 @@ Paper {
                 Column {
                     id:contents;x:section.pad;y:section.vertical+section.space;width:section.width-2*x;spacing:desk.small?7:12
                     Row {
-                        visible:section.quote&&!win.titlesOnly&&!win.advanced;spacing:8;height:18
+                        visible:section.quote&&!section.hideBody&&!win.advanced;spacing:8;height:18
                         Glyph {symbol:"quote";tint:win.muted}
                         Text {text:section.row.source?.page?"第 "+section.row.source.page+" 页   "+(section.row.source.locator?.section||""):"摘录";color:win.muted;font.pixelSize:12}
                         Glyph {symbol:"glass";width:14;tint:win.muted}
@@ -246,35 +293,46 @@ Paper {
                         Image{objectName:"thumb-"+section.row.id;anchors.fill:parent;fillMode:Image.PreserveAspectFit;source:section.thumbnail?store.asset(section.thumbnail):""}
                     }
                     Content {
-                        width:parent.width;hostPart:section.row;body:visible?section.row.body:"";visible:!!section.row.body&&!win.titlesOnly&&!win.advanced
+                        width:parent.width;hostPart:section.row;body:section.onlyChecked?section.checkedBodyText:section.row.body;visible:section.bodyShown
                         excerpt:section.quote;px:desk.fs+(section.quote?2:0)
                         emphasis:section.row.source?.locator?.emphasis||""
                         ink:win.dark?"#dedede":"#303632"
                     }
                     Column {
-                        width:parent.width;spacing:3;visible:win.advanced&&!win.titlesOnly&&!section.row.reference
-                        opacity:section.compact?0:1;enabled:!section.compact
-                        height:section.thumbnail?0:implicitHeight
-                        function logicalLines(s){
-                            let rows=[],math=false
-                            s.split("\n").forEach((line,i)=>{
-                                if(!math)rows.push({n:i,text:line})
-                                else rows[rows.length-1].text+="\n"+line
-                                if((line.match(/\$\$/g)||[]).length%2)math=!math
-                            })
-                            return rows.filter(r=>r.text.trim())
-                        }
+                        id:linesCol;width:parent.width;spacing:3;visible:section.linesShown
+                        height:section.linesShown?implicitHeight:0
                         Repeater {
-                            id:lineItems;model:parent.visible?parent.logicalLines(section.row.body||""):[]
-                            Content{lineNumber:modelData.n;hostPart:section.row;objectName:"line-"+section.row.id+"-"+lineNumber
-                                width:parent.width;body:modelData.text;px:14;ink:win.dark?"#dedede":"#303632"}
+                            id:lineItems;model:win.advanced&&!section.row.reference?section.visibleLines:[]
+                            delegate:Item{
+                                id:lineRow;width:parent.width;height:Math.max(bodyText.implicitHeight,checkBox.height)
+                                property int lineNumber:modelData.n
+                                property string body:modelData.text
+                                readonly property bool checked:section.isLineChecked(modelData)
+                                readonly property bool showCheck:lineRow.checked||lineHover.hovered||section.onlyChecked
+                                HoverHandler{id:lineHover}
+                                Rectangle{
+                                    id:checkBox;width:16;height:16;radius:4;anchors.left:parent.left;anchors.top:parent.top;anchors.topMargin:2
+                                    color:lineRow.checked?win.accent:"transparent";border.color:lineRow.checked?win.accent:win.muted
+                                    visible:lineRow.showCheck
+                                    Glyph{anchors.centerIn:parent;symbol:"check";tint:"#ffffff";width:10;height:10;visible:lineRow.checked}
+                                    MouseArea{
+                                        anchors.fill:parent;preventStealing:true;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
+                                        onClicked:store.apply("toggleCheckedLine",{id:section.row.id,line:modelData.n})
+                                    }
+                                }
+                                Content{
+                                    id:bodyText;anchors.left:lineRow.showCheck?checkBox.right:parent.left;anchors.leftMargin:lineRow.showCheck?7:0
+                                    width:parent.width-anchors.leftMargin-(lineRow.showCheck?2:0)
+                                    lineNumber:modelData.n;hostPart:section.row;objectName:"line-"+section.row.id+"-"+modelData.n
+                                    body:modelData.text;px:14;ink:win.dark?"#dedede":"#303632";allowPeek:!section.hideBody
+                                }
+                            }
                         }
                     }
-                    Text{visible:!!section.row.lost&&!win.titlesOnly;opacity:section.compact?0:1;text:"引用行有变动，已展开原文";color:win.muted;font.pixelSize:13}
-                    Content{visible:!!body&&!win.titlesOnly;opacity:section.compact?0:1;enabled:!section.compact;width:parent.width;body:section.row.context||"";ink:win.muted;px:13}
+                    Text{visible:!!section.row.lost&&!section.hideBody;text:"引用行有变动，已展开原文";color:win.muted;font.pixelSize:13}
+                    Content{visible:!!section.row.context&&!section.hideBody;width:parent.width;body:section.row.context||"";ink:win.muted;px:13}
                     Row{
-                        visible:win.advanced;width:parent.width;spacing:3
-                        opacity:section.compact?0:1;enabled:!section.compact
+                        id:metaRow;visible:win.advanced&&!section.hideBody;width:parent.width;spacing:3
                         Tool{
                             visible:win.advanced&&!!desk.tree?.parents.includes(section.row.sid)
                             objectName:"branch-"+section.row.id;symbol:section.row.collapsed?"right":"down"
@@ -292,7 +350,7 @@ Paper {
         }
     }
     Tool{
-        objectName:"details-"+tile.part.id;visible:win.advanced&&!tile.held;symbol:"dots";hint:"碎片详情"
+        objectName:"details-"+tile.part.id;visible:testing&&win.advanced&&!tile.held;symbol:"dots";hint:"碎片详情"
         x:tile.width-width-12;y:tile.height-height-14
         onClicked:win.inspect(tile.members.find(p=>p.id===desk.selected)||tile.part)
     }
@@ -300,23 +358,25 @@ Paper {
         model:desk.knowledge?4:0
         Rectangle{
             id:port;objectName:"port-"+index+"-"+tile.part.id
-            visible:!tile.held&&(tile.chosen||grab.containsMouse||portDrag.containsMouse||portDrag.pressed)
+            visible:!tile.held&&(tile.chosen||tile.hoveredAny||portDrag.pressed)
             width:14;height:14;radius:7;z:5;border.color:win.accent;color:portDrag.containsMouse?win.accent:win.card
             x:[tile.width/2,tile.width,tile.width/2,0][index]-7;y:[0,tile.height/2,tile.height,tile.height/2][index]-7
             ToolTip.visible:portDrag.containsMouse&&!portDrag.pressed;ToolTip.delay:220
             ToolTip.text:["向前拼接","层级关联","推导关联","层级关联"][index]
             MouseArea{
                 id:portDrag;anchors.fill:parent;anchors.margins:-4;hoverEnabled:true;preventStealing:true;cursorShape:Qt.CrossCursor
+                onContainsMouseChanged:if(containsMouse)tile.hoveredPortCount++;else tile.hoveredPortCount=Math.max(0,tile.hoveredPortCount-1)
                 onPressed:m=>desk.beginWire(tile.part.id,index,mapToItem(page,m.x,m.y))
                 onPositionChanged:m=>{if(pressed)desk.updateWire(mapToItem(page,m.x,m.y))}
                 onReleased:desk.endWire()
                 onCanceled:desk.cancel()
             }
+            Component.onDestruction:if(portDrag.containsMouse)tile.hoveredPortCount=Math.max(0,tile.hoveredPortCount-1)
         }
     }
     Row{
         id:actions
-        visible:!tile.held&&(tile.members.some(p=>!!p.formula)||tile.chosen||grab.containsMouse||toolsHover.hovered)
+        visible:!(win.advanced&&win.scatter)&&!tile.held&&(tile.members.some(p=>!!p.formula)||tile.chosen||tile.hoveredAny)
         x:parent.width-width-8;y:11
         HoverHandler{id:toolsHover}
         Repeater {
