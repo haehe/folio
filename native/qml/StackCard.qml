@@ -3,8 +3,9 @@ import QtQuick.Controls
 import "Geometry.js" as G
 Paper {
     id:tile
-    property var members:modelData
-    property var part:members[0]
+    property string groupKey: model ? model.groupKey : ""
+    property var members: desk.groupMap[groupKey] || []
+    property var part: members.length ? members[0] : ({ id:"", sid:"", title:"", body:"", tags:[], color:"mint", kind:"text", placementTitle:"", checkedLines:[], aliases:[] })
     property int rank:["position-quote","position-question","position-vector","position-rotation"].indexOf(part.sid)
     property real homeX:0
     property real homeY:0
@@ -52,7 +53,11 @@ Paper {
         if(win.reduced)return
         for(let i=0;i<sections.count;i++){
             let node=sections.itemAt(i),old=snapshot[members[i].id]
-            if(old)node.settle(old.x-x,old.y-y-node.y,false,node.width>0&&old.w>0?old.w/node.width:1)
+            if(old){
+                const dx=old.x-x,dy=old.y-y-node.y,ratio=node.width>0&&old.w>0?old.w/node.width:1
+                if(Math.hypot(dx,dy)<1&&Math.abs(ratio-1)<0.005)continue
+                node.settle(dx,dy,false,ratio)
+            }
             else if(Object.keys(snapshot).length)node.settle(0,10,true)
         }
     }
@@ -162,7 +167,7 @@ Paper {
                 started=true;desk.dragging=tile;if(win.advanced)desk.startMove(tile)
             }
             if(!tile.held)return
-            if(editor.docked){if(editor.dragLine(grab,m.x,m.y)<0)desk.ghostAt(grab,m,"拖到书写页的正文行");else desk.clearGhost();return}
+            if(testing&&editor.docked){if(editor.dragLine(grab,m.x,m.y)<0)desk.ghostAt(grab,m,"拖到书写页的正文行");else desk.clearGhost();return}
             if(win.advanced){
                 desk.shift(point.x-start.x,dy)
                 desk.preview(point)
@@ -187,7 +192,7 @@ Paper {
                 if(testing&&!editor.visible&&plain&&!started&&desk.multi.length<2)win.inspect(tile.targetAt(m.y))
                 return
             }
-            if(editor.docked){
+            if(testing&&editor.docked){
                 const linked=tile.targetAt(grip.y).id,line=editor.dragLine(grab,m.x,m.y)
                 desk.cancel();editor.hoverLine=-1;editor.bindRow(linked,line);return
             }
@@ -304,25 +309,12 @@ Paper {
                         Repeater {
                             id:lineItems;model:win.advanced&&!section.row.reference?section.visibleLines:[]
                             delegate:Item{
-                                id:lineRow;width:parent.width;height:Math.max(bodyText.implicitHeight,checkBox.height)
+                                id:lineRow;width:parent.width;height:bodyText.implicitHeight
                                 property int lineNumber:modelData.n
                                 property string body:modelData.text
-                                readonly property bool checked:section.isLineChecked(modelData)
-                                readonly property bool showCheck:lineRow.checked||lineHover.hovered||section.onlyChecked
-                                HoverHandler{id:lineHover}
-                                Rectangle{
-                                    id:checkBox;width:16;height:16;radius:4;anchors.left:parent.left;anchors.top:parent.top;anchors.topMargin:2
-                                    color:lineRow.checked?win.accent:"transparent";border.color:lineRow.checked?win.accent:win.muted
-                                    visible:lineRow.showCheck
-                                    Glyph{anchors.centerIn:parent;symbol:"check";tint:"#ffffff";width:10;height:10;visible:lineRow.checked}
-                                    MouseArea{
-                                        anchors.fill:parent;preventStealing:true;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
-                                        onClicked:store.apply("toggleCheckedLine",{id:section.row.id,line:modelData.n})
-                                    }
-                                }
                                 Content{
-                                    id:bodyText;anchors.left:lineRow.showCheck?checkBox.right:parent.left;anchors.leftMargin:lineRow.showCheck?7:0
-                                    width:parent.width-anchors.leftMargin-(lineRow.showCheck?2:0)
+                                    id:bodyText;anchors.left:parent.left
+                                    width:parent.width
                                     lineNumber:modelData.n;hostPart:section.row;objectName:"line-"+section.row.id+"-"+modelData.n
                                     body:modelData.text;px:14;ink:win.dark?"#dedede":"#303632";allowPeek:!section.hideBody
                                 }

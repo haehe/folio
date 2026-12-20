@@ -12,6 +12,7 @@ ApplicationWindow {
     title: "嵌念 · Tessera  ·  "+dataSet.title+"  —  "+store.folder.split("/").pop()
     property var placement
     property var pdfPlacement
+    property var navTrail: []
     Shortcut{sequence:"F11";enabled:win.active&&!testing;onActivated:win.placement.toggle()}
     onDetachedChanged:{
         if(!ready)return
@@ -307,23 +308,62 @@ ApplicationWindow {
         return {doc:doc,sheet:sheet,name:name,sheetName:sheetName}
     }
     function fragmentFor(url){
-        let name=decodeURIComponent(url.slice(6)).split("#")[0].trim()
+        let decoded=decodeURIComponent(url.slice(6))
+        let line=-1
+        const lm=decoded.match(/#L(\d+)$/i)
+        if(lm){line=Math.max(0,parseInt(lm[1],10)-1);decoded=decoded.slice(0,decoded.length-lm[0].length)}
+        let name=decoded.split("#")[0].trim()
         if(!name)return null
         let frags=store.allFragments()||[]
         let current=frags.filter(f=>f.docId===dataSet.id)
-        return current.find(f=>f.title.toLowerCase()===name.toLowerCase())||frags.find(f=>f.title.toLowerCase()===name.toLowerCase())||null
+        const matchName=f=>f.title.toLowerCase()===name.toLowerCase()||(f.aliases||[]).some(a=>a.toLowerCase()===name.toLowerCase())
+        let found=current.find(matchName)||frags.find(matchName)||null
+        return found?Object.assign({},found,{line:line}):null
     }
     function showSheet(name){
         mode=1;drawer=false;advanced=false;manuscript=false
         conceptPage.activate(name)
     }
+    function openFragmentAt(docId,pid,line){
+        if(docId&&docId!==dataSet.id)side.go(docId,pid)
+        else if(pid)focusCard(pid)
+        afterPage(()=>{
+            let part=dataSet.items.find(p=>p.id===pid)
+            if(!part)return
+            editor.hoverLine=line>=0?line:-1
+            win.edit(part)
+        })
+    }
+    function jumpTrail(index){
+        navTrail=navTrail.slice(0,index+1)
+        const entry=navTrail[index]
+        if(!entry)return
+        if(editor.visible)editor.finish()
+        openFragmentAt(entry.docId,entry.id,entry.line??-1)
+    }
     function openLink(url){
         clearPreview()
+        const sourceId=(editor.visible&&editor.pid)?editor.pid:(board.selected||"")
         if((editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
         const frag=fragmentFor(url)
         if(frag){
-            if(frag.docId===dataSet.id)focusCard(frag.id)
-            else side.go(frag.docId,frag.id)
+            if(!testing){
+                if(sourceId){
+                    const source=dataSet.items.find(p=>p.id===sourceId)
+                    const last=navTrail[navTrail.length-1]
+                    const lastIsSource=source&&last&&last.docId===dataSet.id&&last.id===source.id
+                    if(source&&!lastIsSource)navTrail=navTrail.concat([{docId:dataSet.id,id:source.id,title:source.title,line:-1}])
+                }
+                const target={docId:frag.docId,id:frag.id,title:frag.title,line:frag.line}
+                const last=navTrail[navTrail.length-1]
+                if(last&&last.docId===frag.docId&&last.id===frag.id)navTrail=navTrail.slice(0,-1).concat([target])
+                else navTrail=navTrail.concat([target])
+                navTrail=navTrail.slice(-12)
+                openFragmentAt(frag.docId,frag.id,frag.line)
+            }else{
+                if(frag.docId===dataSet.id)focusCard(frag.id)
+                else side.go(frag.docId,frag.id)
+            }
             return
         }
         let result=conceptFor(url)
@@ -752,6 +792,32 @@ ApplicationWindow {
                 Tool{text:gateway.port?"停止服务":"启动本地服务";fill:win.hover;onClicked:{if(gateway.port)gateway.stop();else if(!gateway.start())win.notify("本地端口不可用")}}
                 Tool{text:"完成";onClicked:connection.close()}
             }
+        }
+    }
+    Paper{
+        id:trailBar
+        parent:win.contentItem;z:950;y:8;height:32;radius:10;lift:true
+        width:Math.min(trailRow.implicitWidth+16,Math.max(60,win.width-win.rail-24))
+        x:win.rail+Math.max(12,(win.width-win.rail-width)/2)
+        visible:!testing&&win.navTrail.length>1
+        Row{
+            id:trailRow;anchors.centerIn:parent;spacing:2
+            Glyph{symbol:"brand";width:15;anchors.verticalCenter:parent.verticalCenter}
+            Repeater{
+                model:win.navTrail
+                Row{spacing:2
+                    Text{visible:index>0;text:"→";color:win.muted;font.pixelSize:13;anchors.verticalCenter:parent.verticalCenter}
+                    Tool{
+                        text:modelData.title;hint:"返回 "+modelData.title
+                        width:Math.min(140,implicitWidth);height:24;size:12;aligned:true;inset:7;endInset:7;microMotion:true
+                        tint:index===win.navTrail.length-1?win.accent:win.ink
+                        font.weight:index===win.navTrail.length-1?Font.DemiBold:Font.Normal
+                        Accessible.checked:index===win.navTrail.length-1
+                        onClicked:if(index<win.navTrail.length-1)win.jumpTrail(index)
+                    }
+                }
+            }
+            Tool{width:24;height:24;text:"×";hint:"清除路径";onClicked:win.navTrail=[]}
         }
     }
     Paper {

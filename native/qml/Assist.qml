@@ -22,6 +22,7 @@ RowLayout {
     property string dismissed:""
     property var link:mathOnly?null:prefix.match(/\[\[([^\[\]\n|]*)$/)
     property bool linking:!!link
+    property var expandedFrag:null
     property int pageSize:8
     property var choices:{
         if(!link||allChoices.length<=pageSize)return allChoices
@@ -35,18 +36,42 @@ RowLayout {
         if(!prefix||dismissed===prefix)return []
         if(link){
             if(!testing){
+                if(expandedFrag){
+                    return (expandedFrag.lines||[]).map(l=>({
+                        isLine:true,lineIndex:l.n,lineText:l.text,
+                        targetTitle:expandedFrag.aliasUsed||expandedFrag.sheetTitle,
+                        fragTitle:expandedFrag.sheetTitle,docTitle:expandedFrag.conceptTitle,
+                        insertText:(expandedFrag.aliasUsed||expandedFrag.sheetTitle)+"#L"+(l.n+1)+"|"+l.text.replace(/[\[\]|]/g," ").trim(),
+                        previewLines:[l.text]
+                    }))
+                }
                 const q=link[1].trim().toLowerCase()
                 const frags=store.allFragments()||[]
-                const contains=t=>[t.title,t.docTitle,t.body].some(v=>v&&v.toLowerCase().includes(q))
-                const rank=f=>{
+                const aliases=f=>(f.aliases||[]).map(a=>a.toLowerCase())
+                const matchedAlias=f=>{
+                    const list=aliases(f),exact=list.indexOf(q),prefix=list.findIndex(a=>a.startsWith(q))
+                    const at=exact>=0?exact:(prefix>=0?prefix:-1)
+                    return at>=0?(f.aliases||[])[at]:null
+                }
+                const contains=f=>{
                     const t=(f.title||"").toLowerCase()
-                    if(t===q)return 0
-                    if(t.startsWith(q))return 1
-                    return 2
+                    return t.includes(q)||(f.docTitle||"").toLowerCase().includes(q)||(f.body||"").toLowerCase().includes(q)||(f.aliases||[]).some(a=>a.toLowerCase().includes(q))
+                }
+                const rank=f=>{
+                    const t=(f.title||"").toLowerCase(),list=aliases(f)
+                    if(list.includes(q))return -1
+                    if(list.some(a=>a.startsWith(q)))return 0
+                    if(t===q)return 1
+                    if(t.startsWith(q))return 2
+                    return 3
                 }
                 const sorted=frags.filter(contains).slice().sort((a,b)=>rank(a)-rank(b))
-                const out=sorted.map(f=>({insertText:f.title,sheetTitle:f.title,conceptTitle:f.docTitle,previewLines:f.previewLines,docId:f.docId,id:f.id}))
-                if(q&&!sorted.some(f=>f.title&&f.title.toLowerCase()===q))
+                const out=sorted.map(f=>{
+                    const alias=matchedAlias(f)
+                    return {insertText:alias||f.title,aliasUsed:alias||null,sheetTitle:f.title,conceptTitle:f.docTitle,
+                        previewLines:f.previewLines,docId:f.docId,id:f.id,aliases:f.aliases||[],lines:f.lines||[]}
+                })
+                if(q&&!sorted.some(f=>(f.title||"").toLowerCase()===q||(f.aliases||[]).some(a=>a.toLowerCase()===q)))
                     out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"]})
                 return out
             }
@@ -63,12 +88,12 @@ RowLayout {
     property var target:null
     onFieldChanged:reset()
     onChoicesChanged:if(pick>=choices.length)pick=0
-    onPrefixChanged:{pick=0;pageSize=8;if(dismissed&&dismissed!==prefix)dismissed=""}
+    onPrefixChanged:{pick=0;pageSize=8;expandedFrag=null;if(dismissed&&dismissed!==prefix)dismissed=""}
     visible:choices.length>0
     Layout.fillWidth:true
     Layout.preferredHeight:Math.min(128,choices.length*32)
     Layout.minimumHeight:32
-    function reset(){stops=[];stop=-1;target=null;dismissed=""}
+    function reset(){stops=[];stop=-1;target=null;dismissed="";expandedFrag=null}
     function selectStop(n){
         let delta=field.length-previous
         if(stop>=0){
@@ -110,6 +135,7 @@ RowLayout {
         if(link){
             let after=field.text.slice(end)
             replaceAt(end-link[1].length,end+(after.startsWith("]]")?2:0),entry.insertText+"]]",[])
+            if(entry.isLine)expandedFrag=null
         }else replaceAt(entry.at,end,entry.text,entry.slots)
     }
     function insert(value,plain){
@@ -126,6 +152,18 @@ RowLayout {
         if(!field||field.readOnly||field.inputMethodComposing)return false
         let k=e.key,shift=e.modifiers&Qt.ShiftModifier,tab=k===Qt.Key_Tab||k===Qt.Key_Backtab
         if(e.modifiers&(Qt.ControlModifier|Qt.AltModifier|Qt.MetaModifier))return false
+        if(choices.length&&linking&&!testing){
+            if(k===Qt.Key_Down||k===Qt.Key_Up){pick=(pick+(k===Qt.Key_Down?1:choices.length-1))%choices.length;return true}
+            if(k===Qt.Key_Escape){
+                if(expandedFrag){expandedFrag=null;pick=0;return true}
+                dismissed=prefix;return true
+            }
+            if(k===Qt.Key_Return||k===Qt.Key_Enter||tab){
+                if(!expandedFrag&&tab&&choices[pick]?.lines?.length){expandedFrag=choices[pick];pick=0;return true}
+                accept(pick);return true
+            }
+            return false
+        }
         if(choices.length){
             if(k===Qt.Key_Down||k===Qt.Key_Up)pick=(pick+(k===Qt.Key_Down?1:choices.length-1))%choices.length
             else if(tab||k===Qt.Key_Return||k===Qt.Key_Enter)accept(pick)
@@ -144,20 +182,33 @@ RowLayout {
         }
         return false
     }
-    ListView{
-        id:menu;clip:true;Layout.fillWidth:true;Layout.fillHeight:true
-        model:assist.choices;currentIndex:assist.pick
-        onCurrentIndexChanged:if(currentIndex>=0)positionViewAtIndex(currentIndex,ListView.Contain)
-        ScrollBar.vertical:ScrollBar{}
-        delegate:Tool{
-            objectName:"candidate"+index
-            width:menu.width-10;aligned:true;focusPolicy:Qt.NoFocus
-            text:assist.linking?(modelData.create?"＋ "+modelData.create+"  ":"")+modelData.insertText:
-                (index<9?index+1+"    ":"      ")+(modelData.command||"")+"    "+(modelData.name||"")
-            fill:assist.pick===index?win.hover:"transparent"
-            tint:assist.pick===index?win.accent:win.ink
-            onHoveredChanged:if(hovered&&assist.linking)assist.pick=index
-            onClicked:assist.accept(index)
+    ColumnLayout{
+        Layout.fillWidth:true;Layout.fillHeight:true;spacing:0
+        Text{
+            visible:assist.linking&&!!assist.expandedFrag&&!testing
+            Layout.fillWidth:true;font.pixelSize:12;color:win.muted;textFormat:Text.PlainText
+            padding:8;leftPadding:10;rightPadding:10
+            text:"← Esc 返回   ·   "+(assist.expandedFrag?.sheetTitle||"")+"（↑↓ 选行，Enter 关联）"
+        }
+        ListView{
+            id:menu;clip:true;Layout.fillWidth:true;Layout.fillHeight:true
+            model:assist.choices;currentIndex:assist.pick
+            onCurrentIndexChanged:if(currentIndex>=0)positionViewAtIndex(currentIndex,ListView.Contain)
+            ScrollBar.vertical:ScrollBar{}
+            delegate:Tool{
+                objectName:"candidate"+index
+                width:menu.width-10;aligned:true;focusPolicy:Qt.NoFocus
+                text:assist.linking?
+                    (modelData.create?"＋ "+modelData.create+"  ":"")+
+                    (modelData.isLine?(modelData.lineIndex+1)+"   "+modelData.lineText.replace(/\s+/g," "):
+                     modelData.aliasUsed?modelData.aliasUsed+"  ·  "+modelData.sheetTitle:modelData.insertText)
+                    :
+                    (index<9?index+1+"    ":"      ")+(modelData.command||"")+"    "+(modelData.name||"")
+                fill:assist.pick===index?win.hover:"transparent"
+                tint:assist.pick===index?win.accent:win.ink
+                onHoveredChanged:if(hovered&&assist.linking)assist.pick=index
+                onClicked:assist.accept(index)
+            }
         }
     }
     ScrollView{
@@ -169,6 +220,9 @@ RowLayout {
             Text{width:parent.width;elide:Text.ElideRight;textFormat:Text.PlainText;font.bold:true;color:win.link
                 text:parent.selected?.sheetTitle||parent.selected?.conceptTitle||parent.selected?.create||""}
             Content{width:parent.width;body:parent.selected?.previewLines?.join("\n")||(parent.selected?.more?"继续查看候选":parent.selected?.create?"保存后创建":"暂无定义");px:14}
+            Text{width:parent.width;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+                visible:assist.linking&&!assist.expandedFrag&&!testing
+                text:"Enter 关联碎片   ·   Tab 展开选行"}
         }
     }
 }

@@ -3,6 +3,8 @@
 #include <QLibrary>
 #include <QFile>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 
 class Pdf final : public QQuickImageProvider {
     using Handle=void*;
@@ -62,6 +64,8 @@ class Graphics final : public QQuickImageProvider {
     Q_OBJECT
     QJsonObject icons;
     QCache<QString,QSize> metrics{512};
+    QCache<QString,QImage> imageCache{640};
+    mutable QMutex cacheMutex;
     std::unique_ptr<MathLayout> typesetter;
 public:
     Graphics();

@@ -92,17 +92,19 @@ Rectangle {
         if(testing){
             if(row.section==="paper")papersOpen=!papersOpen
             else if(row.section==="notes")notesOpen=!notesOpen
-            else go(row.doc||row.id,row.doc?row.id:"")
+            else {win.navTrail=[];go(row.doc||row.id,row.doc?row.id:"")}
             return
         }
         if(row.section==="ws"){toggleWs(row.wsId);return}
         if(row.section==="inbox"){
             if(store.apply("openInbox",{})){
+                win.navTrail=[]
                 win.hideSidePanels();show(false,false);win.drawer=false;win.advanced=false;win.manuscript=false;board.reset();board.selected="";board.forceActiveFocus()
             }
             return
         }
         if(row.section==="ungrouped")return
+        win.navTrail=[]
         go(row.doc||row.id,row.doc?row.id:"")
     }
     function favorite(id){return settings.favorites.includes(id)}

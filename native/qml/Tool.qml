@@ -11,6 +11,7 @@ AbstractButton {
     property int inset: 8
     property int endInset: 6
     property color iconTint:tint
+    property bool microMotion: false
     Accessible.name: hint
     implicitWidth: Math.max(32, row.implicitWidth + inset*2)
     implicitHeight: 32
@@ -50,7 +51,17 @@ AbstractButton {
             anchors.verticalCenter: parent.verticalCenter
             x: control.aligned?control.inset:Math.round((parent.width-width)/2)
             spacing: control.aligned?10:9
-            Glyph { visible: !!control.symbol; symbol: control.symbol; width:control.aligned?16:17;tint: control.iconTint; anchors.verticalCenter: parent.verticalCenter }
+            Glyph {
+                visible: !!control.symbol; symbol: control.symbol; width:control.aligned?16:17;tint: control.iconTint; anchors.verticalCenter: parent.verticalCenter
+                scale: control.microMotion && control.hovered && control.enabled && !control.pressed && !win.reduced ? 1.13 : 1
+                rotation: control.microMotion && control.hovered && control.enabled && !control.pressed && !win.reduced ? -5 : 0
+                transform: Translate {
+                    y: control.microMotion && control.hovered && control.enabled && !control.pressed && !win.reduced ? -1.5 : 0
+                    Behavior on y { enabled: !win.reduced; NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
+                }
+                Behavior on scale { enabled: !win.reduced; NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
+                Behavior on rotation { enabled: !win.reduced; NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            }
             Text {
                 visible: !!control.text; text: control.text; font.pixelSize: control.size
                 color: control.tint; font.weight: control.font.weight

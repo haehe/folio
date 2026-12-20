@@ -54,6 +54,8 @@ Rectangle {
     property var dragging:null
     property var candidate:null
     property var previous:({})
+    property var groupMap:({})
+    property bool skipNextSettle:false
     property int fs:Math.round(G.clamp(page.width*.0222,14,17))
     property bool small:page.width<545
     property var frames:win.advanced&&win.scatter?win.dataSet.frames:[]
@@ -98,7 +100,7 @@ Rectangle {
     }
     function preview(point){
         rowHit=null
-        if(moving.length===1&&!win.titlesOnly){
+        if(testing&&moving.length===1&&!win.titlesOnly){
             const target=tiles().find(t=>t!==dragging&&point.x>=t.x&&point.x<=t.x+t.width&&point.y>=t.y&&point.y<=t.y+t.height)
             if(target)rowHit=target.rowAt(point.y-target.y)
         }
@@ -286,6 +288,20 @@ Rectangle {
     }
     property var staged:win.filtered.filter(p=>p.knowledgeStaged)
     function tiles(){let items=[];for(let i=0;i<stacks.count;i++)if(stacks.itemAt(i))items.push(stacks.itemAt(i));return items}
+    function syncStackModel(){
+        const keys=groups.map(g=>g.map(p=>p.id).join(","))
+        const nextMap={}
+        for(let i=0;i<groups.length;i++)nextMap[keys[i]]=groups[i]
+        groupMap=nextMap
+        if(stackModel.count===keys.length){
+            let same=true
+            for(let i=0;i<keys.length;i++)if(stackModel.get(i).groupKey!==keys[i]){same=false;break}
+            if(same)return false
+        }
+        stackModel.clear()
+        for(let i=0;i<keys.length;i++)stackModel.append({groupKey:keys[i]})
+        return true
+    }
     function reset(){cancel();pan=false;spotlight=false;shelf=!testing&&prefs.knowledgeTray;multi=[];moving=[];wire=null;frameDrag=null;semanticAnchor=null;zoom=1;scroll.contentX=0;scroll.contentY=0;linking="";previous={};Qt.callLater(layout)}
     // Tabbing into an off-screen card must also clear the fixed lower toolbar.
     function showCardControl(tile,control){
@@ -312,7 +328,26 @@ Rectangle {
     function layout(){
         if(dragging || frameDrag || page.width<100)return
         let list=tiles(),bounds=G.place(list,page.width,win.advanced,win.advanced&&win.scatter)
-        if(win.advanced&&list.length>1){
+        if(skipNextSettle){
+            if(win.advanced&&list.length>1){
+                let overlapping=false
+                for(let i=0;i<list.length&&!overlapping;i++){
+                    for(let j=i+1;j<list.length;j++){
+                        const a=list[i],b=list[j]
+                        if(a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y){overlapping=true;break}
+                    }
+                }
+                if(overlapping&&knowledge){
+                    const adjusted=arrange(list,"avoid")
+                    for(let t of list){
+                        const pt=adjusted[t.part.id]
+                        if(!pt)continue
+                        t.homeX=t.x=Math.max(4,pt.x);t.homeY=t.y=Math.max(4,pt.y)
+                        bounds.right=Math.max(bounds.right,t.x+t.width);bounds.bottom=Math.max(bounds.bottom,t.y+t.height)
+                    }
+                }
+            }
+        }else if(win.advanced&&list.length>1){
             const adjusted=arrange(list,"avoid")
             for(let t of list){
                 const pt=adjusted[t.part.id]
@@ -328,8 +363,13 @@ Rectangle {
             if(f){bounds.bottom=Math.max(bounds.bottom,f.y+f.height);bounds.right=Math.max(bounds.right,f.x+f.width)}
         }
         maxY=bounds.bottom;maxX=bounds.right
-        for(let t of list)t.animateFrom(previous)
-        previous={}
+        if(skipNextSettle){
+            previous={}
+            skipNextSettle=false
+        }else{
+            if(Object.keys(previous).length>0)for(let t of list)t.animateFrom(previous)
+            previous={}
+        }
         lines.requestPaint()
     }
     function snapshot(){
@@ -339,10 +379,10 @@ Rectangle {
     }
     function cancel(){
         editor.hoverLine=-1
-        marquee=null;frameTool=false;dropFrame="";rowHit=null;linking="";multi=[];wire=null;moving=[];clearGhost();lines.requestPaint()
+        marquee=null;frameTool=false;dropFrame="";rowHit=null;linking="";multi=[];wire=null;moving=[];clearGhost();requestLinesPaint()
         if(frameDrag){frameDrag=null;layout()}
         candidate=null
-        if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}
+        if(preMerge){preMerge=null;requestFxPaint()}
         if(dragging){
             let t=dragging
             snapshot();dragging=null
@@ -350,8 +390,10 @@ Rectangle {
         }
     }
     function commit(action,args){
-        snapshot();candidate=null;rowHit=null;dropFrame="";dragging=null;moving=[];frameDrag=null
-        if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}
+        snapshot()
+        if(action==="move"||action==="batch"){skipNextSettle=true;previous={}}
+        candidate=null;rowHit=null;dropFrame="";dragging=null;moving=[];frameDrag=null
+        if(preMerge){preMerge=null;requestFxPaint()}
         store.apply(action,args)
         Qt.callLater(layout)
     }
@@ -377,7 +419,8 @@ Rectangle {
         }
         scroll.contentX=px*zoom+page.x-x;scroll.contentY=py*zoom-y;scroll.returnToBounds()
     }
-    onGroupsChanged: {if(!groups.some(g=>g.some(p=>p.id===selected)))selected="";rowHit=null;dropFrame="";candidate=null;dragging=null;wire=null;moving=[];frameDrag=null;multi=multi.filter(id=>groups.some(g=>g[0].id===id));Qt.callLater(layout);polish.restart()}
+    Component.onCompleted:syncStackModel()
+    onGroupsChanged: {if(!groups.some(g=>g.some(p=>p.id===selected)))selected="";rowHit=null;dropFrame="";candidate=null;dragging=null;wire=null;moving=[];frameDrag=null;multi=multi.filter(id=>groups.some(g=>g[0].id===id));const structural=syncStackModel();if(skipNextSettle)Qt.callLater(layout);else{Qt.callLater(layout);if(structural)polish.restart()}}
     Timer{id:polish;interval:40;onTriggered:desk.layout()}
     Timer{id:mergeTimer;interval:16;repeat:true;onTriggered:{
         if(desk.mergeTrace&&Date.now()-desk.mergeTrace.start>=(desk.mergeTrace.duration||720)){desk.mergeTrace=null;stop()}
@@ -653,8 +696,9 @@ Rectangle {
                 width:desk.rowHit?.w||0;height:desk.rowHit?.h||0;border.color:win.accent;radius:5;color:Qt.rgba(win.accent.r,win.accent.g,win.accent.b,.12)
                 Tool{text:"松开以关联这一行";fill:win.card;tint:win.accent;y:-32;anchors.horizontalCenter:parent.horizontalCenter}
             }
+            ListModel { id: stackModel }
             Repeater {
-                id:stacks;model:desk.groups
+                id:stacks;model:stackModel
                 StackCard {}
             }
             Item {
@@ -727,7 +771,6 @@ Rectangle {
         objectName:"boardTools";visible:desk.toolsVisible
         color:win.advanced&&!win.dark?"#252b2f":win.card
         width:Math.min(toolsRow.implicitWidth+16,parent.width-24);height:44;y:parent.height-62;x:parent.width<600?8:(parent.width-width)/2
-        property bool tight:desk.width<900
         Row {
             id:toolsRow;anchors.centerIn:parent;spacing:4
             Rectangle {
@@ -735,20 +778,20 @@ Rectangle {
                 Rectangle {width:32;height:32;x:desk.pan?36:0;radius:7;color:win.advanced?"#455359":win.hover
                     Behavior on x { NumberAnimation{duration:win.reduced?0:132;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease} }
                 }
-                Tool{tint:win.advanced?"#e3eaeb":win.ink;symbol:"select";hint:"选择";Accessible.checked:!desk.pan;onClicked:desk.pan=false}
-                Tool{tint:win.advanced?"#e3eaeb":win.ink;x:36;symbol:"hand";hint:"平移";Accessible.checked:desk.pan;onClicked:desk.pan=true}
+                Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;symbol:"t-select";hint:"选择";Accessible.checked:!desk.pan;onClicked:desk.pan=false}
+                Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;x:36;symbol:"t-hand";hint:"平移";Accessible.checked:desk.pan;onClicked:desk.pan=true}
             }
             Rectangle{width:1;height:18;y:7;color:win.advanced?"#485052":win.line}
-            Tool{tint:win.advanced?"#e3eaeb":win.ink;symbol:"pencil";hint:"编辑碎片";onClicked:win.edit(win.dataSet.items.find(p=>p.id===desk.selected))}
-            Tool{tint:win.advanced?"#e3eaeb":win.ink;objectName:"newFormula";symbol:"sigma";hint:"新建公式";onClicked:win.edit(null,"formula")}
-            Tool{symbol:"magnet";Accessible.checked:win.magnet;tint:win.advanced?(win.magnet?"#a4dcd0":"#ccc"):(win.magnet?win.accent:win.muted);hint:"磁吸拼接";onClicked:win.magnet=!win.magnet}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;symbol:"t-edit";hint:"编辑碎片";onClicked:win.edit(win.dataSet.items.find(p=>p.id===desk.selected))}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;objectName:"newFormula";symbol:"t-formula";hint:"新建公式";onClicked:win.edit(null,"formula")}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;symbol:"t-magnet";Accessible.checked:win.magnet;tint:win.advanced?(win.magnet?"#a4dcd0":"#ccc"):(win.magnet?win.accent:win.muted);hint:"磁吸拼接";onClicked:win.magnet=!win.magnet}
             Rectangle{visible:desk.width>=600;width:1;height:18;y:7;color:win.advanced?"#485052":win.line}
             Repeater{
-                model:[{key:"full",label:"全文"},{key:"titles",label:"仅标题"},{key:"checked",label:"仅勾选"}]
+                model:[{key:"full",label:"全文",sym:"t-full"},{key:"titles",label:"仅标题",sym:"t-titles"},{key:"checked",label:"仅勾选",sym:"t-checked"}]
                 Tool{
                     visible:desk.width>=600
-                    objectName:"cardMode-"+modelData.key;height:28;size:12;inset:boardToolsBar.tight?6:10
-                    text:boardToolsBar.tight?(modelData.label==="仅标题"?"题":modelData.label==="仅勾选"?"勾":"全"):modelData.label
+                    objectName:"cardMode-"+modelData.key;width:32;height:32;inset:6;text:"";microMotion:true
+                    symbol:modelData.sym
                     hint:"显示模式："+modelData.label
                     Accessible.checked:win.cardDisplayMode===modelData.key
                     tint:win.cardDisplayMode===modelData.key?"white":(win.advanced?"#e3eaeb":win.ink)
@@ -757,14 +800,14 @@ Rectangle {
                 }
             }
             Rectangle{visible:win.advanced&&desk.width>=600;width:1;height:18;y:7;color:"#485052"}
-            Tool{size:12;inset:6;height:28;objectName:"boxTool";visible:win.advanced&&win.scatter;text:boardToolsBar.tight?"框":"框选成组";hint:"框选成组，或按住 Shift 拖动空白处";tint:desk.frameTool?"#84b7ff":"#e3eaeb";fill:hovered||desk.frameTool?"#455359":"transparent";onClicked:{desk.frameTool=!desk.frameTool;desk.pan=false;desk.forceActiveFocus()}}
-            Tool{size:12;inset:6;height:28;objectName:"makeFrame";visible:win.advanced&&win.scatter;text:boardToolsBar.tight?"区":"分类区";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
-            Tool{size:12;inset:6;height:28;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;text:boardToolsBar.tight?"空":"空区";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
-            Tool{size:12;inset:6;height:28;objectName:"spotlight";visible:win.advanced;text:boardToolsBar.tight?"光":"聚光";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
-            Tool{size:12;inset:6;height:28;objectName:"relationEdit";visible:win.advanced&&!win.scatter&&desk.width>515;text:boardToolsBar.tight?"联":"关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
-            Tool{size:12;inset:6;height:28;objectName:"cluster";visible:desk.knowledge;text:boardToolsBar.tight?(desk.width<510?"局":"簇"):(desk.width<510?"局部":"理顺当前簇");hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
-            Tool{size:12;inset:6;height:28;objectName:"autoLayout";visible:win.advanced;text:boardToolsBar.tight?(win.scatter?"排":"理"):(win.scatter?"自动排列":"全局理序");tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
-            Tool{size:12;inset:6;height:28;visible:win.advanced;symbol:"fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"boxTool";visible:win.advanced&&win.scatter;symbol:"t-box";hint:"框选成组，或按住 Shift 拖动空白处";tint:desk.frameTool?"#84b7ff":"#e3eaeb";fill:hovered||desk.frameTool?"#455359":"transparent";onClicked:{desk.frameTool=!desk.frameTool;desk.pan=false;desk.forceActiveFocus()}}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"makeFrame";visible:win.advanced&&win.scatter;symbol:"t-zone";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;symbol:"t-empty-zone";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"spotlight";visible:win.advanced;symbol:"t-spotlight";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"cluster";visible:desk.knowledge;symbol:"t-cluster";hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;visible:win.advanced;symbol:"t-fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
         }
     }
     Paper {

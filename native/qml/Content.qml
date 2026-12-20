@@ -26,6 +26,18 @@ Column {
     function escapeText(s){
         return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
     }
+    function renderLineLinkInner(label){
+        let s=String(label||"").replace(/^[-*]\s+/,"")
+        let tokens=s.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g)
+        return tokens.map((t,i)=>{
+            if(i%2===0)return escapeText(t)
+            const latex=t.startsWith("$$")?t.slice(2,-2):t.slice(1,-1)
+            const size=graphicMetrics.measure(latex)
+            const ratio=Math.min(scaled/38,Math.max(px*2,width-5)/Math.max(1,size.width))
+            const w=Math.max(1,Math.round(size.width*ratio)),h=Math.max(1,Math.round(size.height*ratio))
+            return "<img src='"+win.math(latex,true,content.ink).replace(/'/g,"%27")+"' width='"+w+"' height='"+h+"' align='middle'/>"
+        }).join("")
+    }
     function html(s) {
         let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\])/g)
         return tokens.map((t,i)=>{
@@ -37,7 +49,12 @@ Column {
             if(t.startsWith("\x60"))return "<code>"+escapeText(t.slice(1,-1))+"</code>"
             if(t.startsWith("[[")){
                 let key=t.slice(2,-2).split("|")
-                return "<a href='folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")+"'>"+escapeText(key.pop())+"</a>"
+                let href="folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")
+                if(/#L\d+$/i.test(key[0])){
+                    let inner=renderLineLinkInner(key.slice(1).join("|"))
+                    return "<a href='"+href+"' style='text-decoration:underline;color:"+content.ink+";'><font color='"+content.ink+"'><u>"+inner+"</u></font></a>"
+                }
+                return "<a href='"+href+"'>"+escapeText(key.pop())+"</a>"
             }
             const latex=t.slice(1,-1),size=graphicMetrics.measure(latex)
             const ratio=Math.min(scaled/38,Math.max(px*2,width-5)/Math.max(1,size.width))
@@ -46,13 +63,36 @@ Column {
         }).join("")
     }
     function pieces(s) {
-        let tokens=s.split(/(\$\$[\s\S]*?\$\$|!\[[^\]]*\]\((?:\.\.\/)?assets\/[^)]+\))/g)
-        return tokens.map(t=>t.trim()).filter(Boolean).map(t=>{
-            if(t.startsWith("$$"))return {type:1,value:t.slice(2,-2)}
-            if(t.startsWith("!["))return {type:2,value:t.split("](").pop().slice(0,-1)}
-            let custom=prefs.extension?author.run("pluginRender",[t]):null
-            return {type:0,value:custom?.text||t,quote:!!custom?.quote}
-        })
+        // 先保护 [[...]] 双链（可能内嵌 $$...$$），仅在其外侧按公式 / 插图切分；
+        // 相邻纯文本（含双链）合并为同一段，保持段落与空白不被破坏。
+        const linkRe=/(\[\[[^\]\n]+\]\])/g
+        const blockRe=/(\$\$[\s\S]*?\$\$|!\[[^\]]*\]\((?:\.\.\/)?assets\/[^)]+\))/
+        let out=[],text=""
+        const flush=()=>{
+            let v=text.trim()
+            if(v){
+                let custom=prefs.extension?author.run("pluginRender",[v]):null
+                out.push({type:0,value:custom?.text||v,quote:!!custom?.quote})
+            }
+            text=""
+        }
+        const scan=seg=>{
+            for(let t of seg.split(blockRe)){
+                if(!t)continue
+                if(t.startsWith("$$")){flush();out.push({type:1,value:t.slice(2,-2)})}
+                else if(t.startsWith("![")){flush();out.push({type:2,value:t.split("](").pop().slice(0,-1)})}
+                else text+=t
+            }
+        }
+        let last=0,m
+        while((m=linkRe.exec(s))){
+            scan(s.slice(last,m.index))
+            text+=m[0]
+            last=m.index+m[0].length
+        }
+        scan(s.slice(last))
+        flush()
+        return out
     }
     Repeater {
         model: content.pieces(content.body)

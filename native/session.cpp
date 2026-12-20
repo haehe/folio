@@ -63,6 +63,7 @@ QString Session::addImage(const QImage &image){
 void Session::setup(){
     debounce.stop();
     cachedView.clear();
+    cachedFragments.clear();
     const auto generation=++libraryEpoch;
     book=std::make_unique<DraftBook>(folder());
     QTimer::singleShot(0,this,[this,generation]{if(generation==libraryEpoch)resumeOcr();});
@@ -265,7 +266,7 @@ void Session::finishOcr(QString result){
         // an undone crop which may only exist in a future state.
         auto next=lib;
         bool changedHere=update(next);
-        if(changedHere){vault.save(lib,next);lib=next;cachedView.clear();}
+        if(changedHere){vault.save(lib,next);lib=next;cachedView.clear();cachedFragments.clear();}
         for(auto &state:past)update(state.lib);
         for(auto &state:future)update(state.lib);
         if(copied&&success&&promote&&!changedHere){
@@ -364,12 +365,14 @@ bool Session::openFormulaSource(QString attachmentId){
     }
     data.remove("doc");data.remove("verified");
     cachedView.clear();
+    cachedFragments.clear();
     transientPdf=Json::fromVariantMap(data);path=target;
     ++revision;emit pageChanged();emit changed();return true;
 }
 void Session::closeFormulaSource(){if(!transientPdf.isEmpty())refresh();}
 void Session::refresh(){
     cachedView.clear();
+    cachedFragments.clear();
     transientPdf={};
     const auto src=lib.meta("documents",current)["pdfSource"].toObject();
     path=vault.asset(src["path"].toString());
@@ -592,6 +595,7 @@ QVariantList Session::sources() const{
     return list;
 }
 QVariantList Session::allFragments() const{
+    if(!cachedFragments.isEmpty())return cachedFragments;
     QVariantList list;
     for(const auto &docId:lib.order){
         const auto &doc=lib.docs[docId];
@@ -603,10 +607,42 @@ QVariantList Session::allFragments() const{
                 auto t=line.trimmed();
                 if(!t.isEmpty()){preview<<t;if(preview.size()>=4)break;}
             }
+            // 引用缩略别名（Title Alias）。
+            const auto aliases=lib.meta("segments",p.segment).value("aliases").toArray().toVariantList();
+            // 最多 40 条非空逻辑行：多行 $$...$$ 归并为同一逻辑行，n 为起始 0-based 行号。
+            QVariantList lines;
+            {
+                const auto raw=p.body.split('\n');
+                bool math=false;
+                for(int i=0;i<raw.size();++i){
+                    const auto line=raw[i];
+                    if(!math){
+                        QVariantMap row;
+                        row["n"]=i;
+                        row["text"]=line;
+                        lines.append(row);
+                    }else if(!lines.isEmpty()){
+                        auto m=lines.last().toMap();
+                        m["text"]=m["text"].toString()+"\n"+line;
+                        lines.last()=m;
+                    }
+                    if((line.count("$$")%2)!=0)math=!math;
+                }
+                QVariantList out;
+                for(const auto &v:lines){
+                    auto m=v.toMap();
+                    if(m["text"].toString().trimmed().isEmpty())continue;
+                    out.append(m);
+                    if(out.size()>=40)break;
+                }
+                lines=out;
+            }
             list.append(QVariantMap{{"id",pid},{"sid",p.segment},{"docId",docId},{"docTitle",doc.title},
-                {"title",p.title},{"body",p.body.left(400)},{"previewLines",preview}});
+                {"title",p.title},{"body",p.body.left(400)},{"previewLines",preview},
+                {"aliases",aliases},{"lines",lines}});
         }
     }
+    cachedFragments=list;
     return list;
 }
 QVariantMap Session::view() const {
@@ -632,7 +668,7 @@ QVariantMap Session::view() const {
             if(lib.parts[pid].reference)uses[p.segment]++;
             else {ownerIds[p.segment]=id;tags<<p.tags();itemCount++;}
             paper|=lib.meta("segments",p.segment)["source"].toObject()["type"]=="pdf";
-            text+=p.title+"\n"+p.body+"\n";
+            if(QCoreApplication::applicationName()!="FolioNative")text+=p.title+"\n"+p.body+"\n";
             if(d.conceptPage()&&!lib.parts[pid].reference)sheets.append(Json{{"id",pid},{"title",p.title},{"body",p.body.left(1024)}});
         }
         docs.append(Json{{"id",id},{"title",d.title},{"concept",d.conceptPage()},{"sheets",sheets},{"text",text},
@@ -672,6 +708,7 @@ QVariantMap Session::view() const {
         v["color"]=s["color"];
         v["usage"]=uses.value(part.segment);
         v["checkedLines"]=v.value("checkedLines").toArray();
+        v["aliases"]=s.value("aliases").toArray();
         if(!part.reference)affected+=uses.value(part.segment);
         if(attachments.contains(part.segment)){
             auto &list=attachments[part.segment];
@@ -781,6 +818,7 @@ bool Session::commit(std::function<void(Library&)> work,QString group,bool copyO
     future.clear();
     lib=next;
     cachedView.clear();
+    cachedFragments.clear();
     watch();
     if(!lib.docs.contains(current))current=lib.order.first();
     emit changed();
@@ -797,6 +835,7 @@ void Session::undo(bool redo){
     src.removeLast();dst.append({lib,current});
     lib=state.lib;
     cachedView.clear();
+    cachedFragments.clear();
     watch();
     current=state.current;
     auto source=lib.meta("documents",current)["pdfSource"].toObject();
@@ -1153,6 +1192,24 @@ bool Session::apply(QString action,QVariantMap args){
             auto seg=w.meta("segments",sid);
             const QStringList colors{"mint","sand","lavender","blue","rose","peach"};
             if(colors.contains(a["color"].toString()))seg["color"]=a["color"];
+            w.setMeta("segments",sid,seg);
+        }
+        if((action=="create"||action=="edit")&&a.contains("aliases")){
+            auto sid=w.parts.value(action=="edit"?id:focus).segment;
+            auto seg=w.meta("segments",sid);
+            QStringList aliases;
+            const QRegularExpression bad(R"([\[\]#|\r\n])");
+            for(auto val:a["aliases"].toArray()){
+                auto name=val.toString().trimmed();
+                if(name.isEmpty()||name.contains(bad))continue;
+                if(!aliases.contains(name))aliases<<name;
+            }
+            if(aliases.isEmpty())seg.remove("aliases");
+            else {
+                QJsonArray arr;
+                for(const auto &n:aliases)arr.append(n);
+                seg["aliases"]=arr;
+            }
             w.setMeta("segments",sid,seg);
         }
         if(!focus.isEmpty()&&a.contains("derivations"))w.setDerivations(focus,a["derivations"].toArray());

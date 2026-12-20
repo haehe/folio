@@ -13,6 +13,21 @@ Item {
     readonly property var kinds:[["text","思考笔记","align"],["formula","公式推导","sigma"],["excerpt","阅读摘录","quote"],["image","图像资料","addImage"]]
     readonly property var kindInfo:kinds.find(k=>k[0]===editPopup.kind)||kinds[0]
     readonly property var tags:tagField.text.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
+    readonly property var pendingAlias:{
+        const m=title.text.match(/(?:\*\*([^\s*\[\]#|]+)(?:\*\*)?|\[\[([^\[\]#|\n]+)(?:\]\])?)\s*$/)
+        return m?(m[1]||m[2]).trim():null
+    }
+    function commitAlias(){
+        if(!addAlias.text||addAlias.inputMethodComposing)return
+        let next=editPopup.aliases.slice()
+        for(let v of addAlias.text.split(/[,，、]/)){
+            let name=v.trim().replace(/^#/,"")
+            if(name&&!next.includes(name)&&!/[\[\]#|\r\n]/.test(name))next.push(name)
+        }
+        editPopup.aliases=next
+        addAlias.clear()
+        editPopup.changed()
+    }
     function reset(){addTag.clear();resetScroll()}
     function resetScroll(){scroll.contentY=0}
     function rest(){restFocus.forceActiveFocus()}
@@ -106,6 +121,15 @@ Item {
                 FolioOption{visible:!!editPopup.pid;height:visible?implicitHeight:0;objectName:"removeCard";symbol:"trash";text:"删除碎片…";destructive:true;onTriggered:editPopup.removeCurrent()}
             }
         }
+        Action{
+            objectName:"togglePickLines"
+            symbol:"t-pick-lines"
+            microMotion:true
+            hint:editPopup.pickingLines?"完成勾选展示行":"勾选「仅勾选」模式下展示的行"
+            tint:editPopup.pickingLines?win.accent:win.writerMuted
+            fill:editPopup.pickingLines?Qt.alpha(win.accent,0.14):"transparent"
+            onClicked:editPopup.pickingLines=!editPopup.pickingLines
+        }
         Action{objectName:"closeWriter";hint:"关闭书写页";symbol:"close";onClicked:editPopup.finish()}
     }
     Rectangle{y:47;width:parent.width;height:1;color:win.writerLine}
@@ -130,6 +154,12 @@ Item {
                 Tool{text:"继续编辑";onClicked:editPopup.discard=false}
                 Tool{objectName:"discardWriter";text:"确认放弃修改";tint:"#cc6556";onClicked:editPopup.cancel()}
             }
+            Row{
+                visible:editPopup.pickingLines;spacing:8;width:parent.width;bottomPadding:8
+                Rectangle{width:16;height:16;radius:4;color:Qt.alpha(win.accent,.16);border.width:1.5;border.color:win.accent;anchors.verticalCenter:parent.verticalCenter}
+                Text{text:"勾选模式：点击每行左侧方框，选择在「仅勾选」画布模式下展示的内容";color:win.writerMuted;font.pixelSize:12;width:parent.width-72;wrapMode:Text.Wrap;anchors.verticalCenter:parent.verticalCenter}
+                Tool{text:"完成";tint:win.accent;onClicked:editPopup.pickingLines=false}
+            }
             Text{
                 visible:editPopup.recovered||!!editPopup.sourcePart?.usage
                 text:editPopup.recovered?"已找回草稿，请核对后保存":"此碎片的变化会同步到 "+editPopup.sourcePart?.usage+" 处引用"
@@ -145,13 +175,21 @@ Item {
                 autoScroll:activeFocus
                 opacity:!activeFocus&&text&&contentWidth>width?0:1
                 onTextChanged:editPopup.changed()
-                onAccepted:if(!inputMethodComposing){editPopup.flushPage();writing.focusBody()}
-                onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.flushPage()}
+                onAccepted:if(!inputMethodComposing){editPopup.extractTitleAliases();editPopup.flushPage();writing.focusBody()}
+                onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.extractTitleAliases();editPopup.flushPage()}
             }
             Text{
                 visible:title.opacity===0;text:title.text;textFormat:Text.PlainText;color:win.writerInk
                 width:title.width;font:title.font;elide:Text.ElideRight;topPadding:2;bottomPadding:8
                 TapHandler{onTapped:ev=>{title.forceActiveFocus();title.cursorPosition=title.positionAt(ev.position.x)}}
+            }
+            Tool{
+                visible:!!pageRoot.pendingAlias&&!editPopup.pickingLines
+                objectName:"pendingAlias"
+                size:11;height:22;aligned:true;inset:8;width:parent.width
+                text:"按 Enter 确认引用缩略："+pageRoot.pendingAlias+"（其他碎片可用 [["+pageRoot.pendingAlias+"]] 关联）"
+                tint:win.accent;fill:Qt.alpha(win.accent,.12)
+                onClicked:editPopup.extractTitleAliases()
             }
             Flow{
                 width:parent.width;spacing:6;topPadding:4;bottomPadding:18
@@ -166,6 +204,22 @@ Item {
                         Tool{objectName:"deleteTag"+index;hint:"移除标签 "+modelData;x:label.width;width:22;height:23;text:"×";tint:win.writerMuted
                             onClicked:tagField.text=pageRoot.tags.filter((_,i)=>i!==index).join("，")}
                     }
+                }
+                Repeater{model:editPopup.aliases||[]
+                    Rectangle{height:23;width:Math.min(paper.width,aliasMeasure.implicitWidth+38);radius:6;color:"transparent";border.width:1;border.color:Qt.alpha(win.accent,.6)
+                        Text{id:aliasMeasure;text:"缩略 · "+modelData;font.pixelSize:11;visible:false;textFormat:Text.PlainText}
+                        Tool{id:aliasLabel;size:11;height:23;width:parent.width-22;text:"缩略 · "+modelData;tint:win.accent;aligned:true
+                            onClicked:win.openLink("folio:"+encodeURIComponent(modelData))}
+                        Tool{objectName:"deleteAlias"+index;hint:"移除缩略 "+modelData;x:aliasLabel.width;width:22;height:23;text:"×";tint:win.writerMuted
+                            onClicked:{editPopup.aliases=editPopup.aliases.filter((_,i)=>i!==index);editPopup.changed()}}
+                    }
+                }
+                TextField{
+                    id:addAlias;objectName:"addAlias";height:23;width:Math.min(paper.width,Math.max(96,implicitWidth,contentWidth+20))
+                    placeholderText:"+ 添加缩略";color:win.writerInk;placeholderTextColor:win.writerMuted;padding:4;font.pixelSize:11
+                    background:Rectangle{radius:6;color:addAlias.activeFocus?win.soft:"transparent";border.width:1;border.color:addAlias.activeFocus?Qt.alpha(win.accent,.5):"transparent"}
+                    onAccepted:pageRoot.commitAlias()
+                    onActiveFocusChanged:if(!activeFocus)pageRoot.commitAlias()
                 }
                 TextField{
                     id:addTag;objectName:"addTag";height:23;width:Math.min(paper.width,Math.max(86,implicitWidth,contentWidth+20))

@@ -49,6 +49,34 @@ Popup {
     readonly property bool deriving:writing.deriving
     property int pickedLine:-1
     onPickedLineChanged:changed()
+    property bool pickingLines:false
+    property var aliases:[]
+    function toggleLineCheck(lineNum){
+        if(!pid){
+            if(!flushPage()||!pid){win.notify("请先输入标题以保存碎片");return}
+        }
+        if(store.apply("toggleCheckedLine",{id:pid,line:lineNum}))
+            sourcePart=win.dataSet.items.find(p=>p.id===pid)||sourcePart
+    }
+    function extractTitleAliases(){
+        if(naming||reference)return false
+        const f=titleField
+        if(!f||!f.text)return false
+        let text=f.text
+        const valid=a=>a&&!/[\[\]#|\r\n]/.test(a)
+        let next=aliases.slice(),changed=false,guard=0
+        while(guard++<8){
+            const m=text.match(/(?:\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?|\s*\[\[([^\[\]#|\n]+)(?:\]\])?)\s*$/)
+            if(!m)break
+            const alias=(m[1]||m[2]).trim()
+            text=text.slice(0,text.length-m[0].length)
+            if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
+        }
+        if(!changed)return false
+        aliases=next
+        if(text!==f.text)f.text=text.replace(/\s+$/,"")
+        return true
+    }
     function rowLabels(text){
         return ["引用整个碎片"].concat(text.split("\n").map((v,i)=>(i+1)+"   "+(v.trim()||"空行").slice(0,65)))
     }
@@ -175,11 +203,11 @@ Popup {
         if(editPopup.deriving||editPopup.composing||board.dragging||formulaReview.visible){restart();return}
         if(editPopup.snapshot()!==editPopup.initial)editPopup.save(true)
     }}
-    onClosed:{flush.stop();aux.end(false);if(again){again=false;win.nextWriter()}}
+    onClosed:{flush.stop();aux.end(false);pickingLines=false;hoverLine=-1;if(again){again=false;win.nextWriter()}}
     FileDialog{id:imagePicker;nameFilters:["图片 (*.jpg *.jpeg *.png *.bmp *.webp *.gif *.svg)"]
         onAccepted:{let value=store.importImage(selectedFile);if(value)writing.insertImage(value)}}
     function configure(){writing.configure()}
-    function snapshot(){return JSON.stringify([kind,titleField.text,bodyField.text,tagField.text,contextField.text,pickedLine,sheetName.text,writing.marks,swatch,descriptionField.text])}
+    function snapshot(){return JSON.stringify([kind,titleField.text,bodyField.text,tagField.text,contextField.text,pickedLine,sheetName.text,writing.marks,swatch,aliases,descriptionField.text])}
     function cancel(){
         flush.stop()
         if(!discard&&(snapshot()!==initial||liveSaved)){discard=true;if(page)sheet.resetScroll();return}
@@ -238,6 +266,7 @@ Popup {
         group=store.beginWrite();liveSaved=false;recovered=false;swatch=p?.color||"mint"
         sourceLines=[]
         sourcePart=p||null;sheetName.text="";pickedLine=p?.sliceLine??-1;writeSource=false;position=point||null;discard=false
+        pickingLines=false;aliases=Array.isArray(p?.aliases)?p.aliases.slice():[]
         pid=p?.id||"";kind=p?.kind||k||"text";clipRect=r||null
         baseStamp=kind==="rename"&&aux.supported?store.editStamp(""):stampFor(pid)
         descriptionField.text=kind==="rename"?win.dataSet.description||"":""
@@ -270,6 +299,7 @@ Popup {
         if(composing||deriving)return false
         Qt.inputMethod.commit()
         if(page)sheet.commitTag()
+        extractTitleAliases()
         flush.stop()
         if(origin!==win.dataSet.id||libraryPath!==store.folder||(clipRect&&originPage!==store.reader.page)){
             win.notify("来源已切换，请核对文档和页码。草稿已保留")
@@ -283,6 +313,7 @@ Popup {
         if(!naming&&!reference){args.color=swatch;args.writeGroup=group;args.live=!!live}
         args.tags=tagField.text.split(/[,，、]/).map(s=>s.trim().replace(/^#/,"")).filter(Boolean)
         args.context=contextField.text;args.writeSource=writeSource
+        if(!naming&&!reference)args.aliases=aliases.slice()
         if(kind==="rename"&&descriptionField.text!==win.dataSet.description)args.description=descriptionField.text
         if(reference&&pickedLine!==(sourcePart?.sliceLine??-1))args.line=pickedLine
         if(kind==="concept"&&sheetName.text.trim())args.sheet=sheetName.text.trim()

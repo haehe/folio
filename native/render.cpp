@@ -267,19 +267,47 @@ Graphics::Graphics():QQuickImageProvider(Image),typesetter(std::make_unique<Math
     icon("redo",R"(<path d="M15 4l5 5-5 5m4-5H9a5 5 0 0 0 0 10h9"/>)");
     icon("motion",R"(<circle cx="16" cy="12" r="5"/><path d="M4 8h4m-6 4h6m-4 4h4"/>)");
     icon("scatter",R"(<rect x="3" y="3" width="8" height="7" rx="1.5"/><rect x="14" y="8" width="7" height="12" rx="1.5"/><rect x="5" y="14" width="5" height="6" rx="1"/>)");
+    // 七巧板 45° 几何风底部工具栏图标（契合 Tessera Logo D 视觉语言）。
+    icon("t-select",R"(<path d="M5 3l14 6-5 2-2 5-2-6z"/>)");
+    icon("t-hand",R"(<path d="M12 2l-2.5 4h5zM12 22l-2.5-4h5zM2 12l4-2.5v5zM22 12l-4-2.5v5z"/>)");
+    icon("t-edit",R"(<path d="M4 20l4-1 11-11-3-3L5 16zM13.5 6.5l3 3"/>)");
+    icon("t-formula",R"(<path d="M5 5h12M6 5l3 7-3 7M6 19h11"/>)");
+    icon("t-magnet",R"(<path d="M7 4v6a5 5 0 0 0 10 0V4M8 4v5a4 4 0 0 0 8 0V4M11 4v3M13 4v3"/>)");
+    icon("t-full",R"(<path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h3"/>)");
+    icon("t-titles",R"(<path d="M4 5h16M12 5v6M4 15h10M4 19h7"/>)");
+    icon("t-checked",R"(<path d="M4 4h16v16H4zM7 12l3.5 3.5L17 9"/>)");
+    icon("t-spotlight",R"(<path d="M12 4l9 10h-3l-6 8-6-8H3z"/>)");
+    icon("t-link",R"(<path d="M10 4H6a2 2 0 0 0-2 2v4M14 20h4a2 2 0 0 0 2-2v-4M20 10l-6 6M10 14L4 8"/>)");
+    icon("t-cluster",R"(<path d="M4 6h4v4H4zM16 6h4v4h-4zM4 14h4v4H4zM16 14h4v4h-4zM8 8h8M8 16h8M12 8v8"/>)");
+    icon("t-layout",R"(<path d="M4 4h16v16H4zM12 4v16M4 12h16"/>)");
+    icon("t-box",R"(<path d="M4 8V4h4M20 4h-4M4 16v4h4M20 16v4h-4M4 4h16v16H4z"/>)");
+    icon("t-zone",R"(<path d="M4 4h16v16H4zM4 4v5h16"/>)");
+    icon("t-empty-zone",R"(<path d="M4 5h16v14H4zM12 9v6M9 12h6"/>)");
+    icon("t-fit",R"(<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z"/>)");
+    icon("t-pick-lines",R"(<path d="M4 5h16M4 12h16M4 19h16M6 3h2v2H6zM6 10h2v2H6zM6 17h2v2H6z"/>)");
 }
 Graphics::~Graphics()=default;
 bool Graphics::originalMath(QString latex){
     return latex.size()<=4096&&!typesetter->draw(latex,Qt::black,true).isNull();
 }
 QSize Graphics::measure(QString latex){
-    if(auto value=metrics.object(latex))return *value;
+    {
+        QMutexLocker lock(&cacheMutex);
+        if(auto value=metrics.object(latex))return *value;
+    }
     QSize size;
     requestImage("inline/000000/"+QUrl::toPercentEncoding(latex),&size,{});
-    if(latex.size()<=4096)metrics.insert(latex,new QSize(size));
+    if(latex.size()<=4096){
+        QMutexLocker lock(&cacheMutex);
+        metrics.insert(latex,new QSize(size));
+    }
     return size;
 }
 QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
+    {
+        QMutexLocker lock(&cacheMutex);
+        if(auto *cached=imageCache.object(key)){*size=cached->size();return *cached;}
+    }
     auto name=key.section('/',0,0);
     if(name=="shadow"){
         const int blur=qBound(1,key.section('/',1,1).toInt(),48);
@@ -315,6 +343,10 @@ QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
             }
         }
         *size=image.size();
+        {
+            QMutexLocker lock(&cacheMutex);
+            imageCache.insert(key,new QImage(image),1);
+        }
         return image;
     }
     auto color=QColor("#"+key.section('/',1,1));
@@ -331,6 +363,10 @@ QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
         QImage image(64,64,QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter p(&image); renderer.render(&p); *size=image.size();
+        {
+            QMutexLocker lock(&cacheMutex);
+            imageCache.insert(key,new QImage(image),1);
+        }
         return image;
     }
     QString input=QUrl::fromPercentEncoding(key.section('/',2).toUtf8()).trimmed();
@@ -346,7 +382,12 @@ QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
         if(!invalid && !depth){
             auto precise=typesetter->draw(input,color,name=="math");
             if(precise.isNull())precise=typesetter->drawComplex(input,color,name=="math");
-            if(!precise.isNull()){*size=precise.size();return precise;}
+            if(!precise.isNull()){
+                *size=precise.size();
+                QMutexLocker lock(&cacheMutex);
+                imageCache.insert(key,new QImage(precise),1);
+                return precise;
+            }
         }
     }catch(...){}
     QImage fallback(420,54,QImage::Format_ARGB32_Premultiplied);

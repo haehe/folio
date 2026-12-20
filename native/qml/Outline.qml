@@ -17,6 +17,10 @@ FocusScope {
     function clear(){
         items=[];current=0;input=null;folds=[];selected=[];past=[];future=[];proposal=-1;editGroup=-1
     }
+    readonly property bool hasEditor: typeof editPopup !== "undefined" && !!editPopup
+    function isRowChecked(srcLine){
+        return hasEditor && (editPopup.sourcePart?.checkedLines||[]).includes(srcLine)
+    }
     readonly property real naturalHeight:Math.max(32,column.height)
     function lineAt(item,x,y){
         let p=item.mapToItem(column,x,y)
@@ -229,16 +233,30 @@ FocusScope {
                     HoverHandler{id:hover}
                     Repeater{model:row.page?Math.min(14,modelDataDepth):0
                         property int modelDataDepth:Math.floor(row.indent/22)
-                        Rectangle{x:22+index*22;width:1;height:row.height;color:win.writerLine}
+                        Rectangle{x:22+row.gutter+index*22;width:1;height:row.height;color:win.writerLine}
                     }
                     property real indent:Math.min(width*.38,modelData.depth*22)
+                    readonly property real gutter:row.page&&treeRoot.hasEditor&&editPopup.pickingLines?20:0
+                    Rectangle{
+                        id:lineCheck;visible:row.page&&treeRoot.hasEditor&&editPopup.pickingLines
+                        x:row.indent;y:Math.round((row.height-16)/2);width:16;height:16;radius:3
+                        color:treeRoot.isRowChecked(row.sourceLine)?win.accent:"transparent"
+                        border.width:treeRoot.isRowChecked(row.sourceLine)?0:1.5;border.color:win.writerMuted
+                        Glyph{visible:treeRoot.isRowChecked(row.sourceLine);anchors.centerIn:parent;symbol:"check";width:11;tint:"white"}
+                        MouseArea{anchors.fill:parent;preventStealing:true;cursorShape:Qt.PointingHandCursor
+                            onClicked:if(treeRoot.hasEditor)editPopup.toggleLineCheck(row.sourceLine)}
+                    }
+                    Rectangle{
+                        visible:row.page&&(!treeRoot.hasEditor||!editPopup.pickingLines)&&treeRoot.isRowChecked(row.sourceLine)
+                        x:0;y:0;width:3;height:row.height;color:win.accent
+                    }
                     Tool{
-                        x:row.indent;width:row.page?15:32;height:row.page?28:32;visible:row.childrenBelow;opacity:!row.page||hover.hovered||visualFocus||treeRoot.folds.includes(modelData.id)?1:0;objectName:"fold"+index
+                        x:row.indent+row.gutter;width:row.page?15:32;height:row.page?28:32;visible:row.childrenBelow;opacity:!row.page||hover.hovered||visualFocus||treeRoot.folds.includes(modelData.id)?1:0;objectName:"fold"+index
                         text:treeRoot.folds.includes(modelData.id)?"›":"⌄";hint:"折叠或展开子块"
                         onClicked:treeRoot.fold(index)
                     }
                     Text{
-                        x:row.indent+(row.page?15:32);y:row.page?0:6;width:row.page?16:26;height:28;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
+                        x:row.indent+(row.page?15:32)+row.gutter;y:row.page?0:6;width:row.page?16:26;height:28;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
                         color:handle.containsMouse||area.activeFocus||modelData.mode?win.accent:Qt.alpha(win.writerMuted,.75)
                         text:modelData.mode?"∑":handle.containsMouse?"⠿":"•";font.pixelSize:17
                         MouseArea{
@@ -276,7 +294,7 @@ FocusScope {
                     Content{
                         id:display;objectName:"blockView"+index;visible:row.preview
                         x:area.x+2;y:2;width:Math.max(1,area.width-8);pageText:row.page
-                        hostPart:row.page?editPopup.sourcePart:null
+                        hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
                         lineNumber:row.sourceLine
                         body:row.preview?area.text:"";ink:win.writerInk;px:15
                     }
@@ -296,7 +314,7 @@ FocusScope {
                         visible:!row.summary
                         opacity:row.preview?0:1;z:row.preview?-1:1
                         activeFocusOnPress:!row.preview
-                        x:row.indent+(row.page?35:60);width:row.width-x-(modelData.mode?62:0)
+                        x:row.indent+(row.page?35:60)+row.gutter;width:row.width-x-(modelData.mode?62:0)
                         padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
                         onActiveFocusChanged:{

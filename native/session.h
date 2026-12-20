@@ -50,6 +50,7 @@ class Session : public QObject {
     QString path;
     folio::Json transientPdf;
     mutable QVariantMap cachedView;
+    mutable QVariantList cachedFragments;
     folio::Json readerSource() const;
     QByteArray workerImageHash;
     QString settingsKey;
