@@ -178,7 +178,7 @@ Popup{
                     LineText{width:parent.width;text:services.changelog;lineHeight:1.45}
                 }
                 LineText{visible:settingsPage.tab===6;width:parent.width;lineHeight:1.8
-                    text:"F11    当前窗口进入或退出全屏\nCtrl+Shift+P    独立阅读或放回工作台\nCtrl+K    搜索文库\nCtrl+N    新建碎片\nCtrl+S    写回并关闭\nCtrl+Z / Ctrl+Y    撤销与重做\nCtrl+Shift+L    学习伴侣\nCtrl+,    偏好设置\nCtrl+F    搜索 PDF\nCtrl+Enter    摘录选区\nShift 拖动    临时按图表裁切或精确选字\nCtrl+滚轮    围绕指针缩放\nF2    编辑已选碎片\nAlt+Enter    查看详情\nCtrl+Shift+F    筛选与复习\nEsc    取消当前操作"}
+                    text:"F11    当前窗口进入或退出全屏\nCtrl+Shift+P    独立阅读或放回工作台\nCtrl+K    搜索文库\nCtrl+N    新建碎片\nCtrl+S    写回并关闭\nCtrl+Z / Ctrl+Y    撤销与重做\nCtrl+Shift+L    学习伴侣\nCtrl+,    偏好设置\nCtrl+F    搜索 PDF\nCtrl+Enter    摘录选区\nShift 拖动    临时按图表裁切或精确选字\nCtrl+滚轮    围绕指针缩放\n[[    双链引用，弹出左侧选行面板；Enter 关联碎片，Tab 展开选行\n\"\"\" 或 :::    插入代码块 / 推导块；Tab 缩进或切换推导原因，Ctrl+Enter 退出块\n**缩略    标题末尾添加别名；标题可直接写 [[双链]] 关联\nF2    编辑已选碎片\nAlt+Enter    查看详情\nCtrl+Shift+F    筛选与复习\nEsc    取消当前操作"}
             }
         }
     }

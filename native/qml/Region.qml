@@ -8,16 +8,16 @@ Rectangle {
         let members=desk.tiles().filter(t=>t.members.some(p=>info.memberIds.includes(p.id)))
         let left=info.anchor?.x||0,top=info.anchor?.y||0,w=info.minSize?.width||400,h=info.minSize?.height||260
         if(members.length){
-            left=Math.max(0,Math.min(...members.map(t=>t.homeX))-19)
-            top=Math.max(0,Math.min(...members.map(t=>t.homeY))-50)
+            left=Math.min(...members.map(t=>t.homeX))-19
+            top=Math.min(...members.map(t=>t.homeY))-50
             w=Math.max(w,Math.max(...members.map(t=>t.homeX+t.width))+19-left)
             h=Math.max(h,Math.max(...members.map(t=>t.homeY+t.height))+20-top)
         }
         if(info.collapsed&&info.memberIds.length){
             const coords=win.dataSet.items.filter(p=>info.memberIds.includes(p.id)).map(p=>p.scatterPos||p)
             if(coords.length){
-                left=Math.max(0,Math.min(...coords.map(p=>p.x))-19)
-                top=Math.max(0,Math.min(...coords.map(p=>p.y))-50)
+                left=Math.min(...coords.map(p=>p.x))-19
+                top=Math.min(...coords.map(p=>p.y))-50
             }
         }
         return {x:left,y:top,w:w,h:h}
@@ -42,7 +42,7 @@ Rectangle {
         onPositionChanged:m=>{
             if(!pressed||!area.moving)return
             let p=mapToItem(page,m.x,m.y)
-            dx=Math.max(-area.box.x,p.x-start.x);dy=Math.max(-area.box.y,p.y-start.y)
+            dx=p.x-start.x;dy=p.y-start.y
             desk.shift(dx,dy)
         }
         onReleased:if(area.moving){

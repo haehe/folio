@@ -103,7 +103,8 @@ Paper {
         }
     }
     function moveTo(px,py){
-        desk.commit("move",{id:part.id,x:Math.max(4,win.advanced?px:Math.min(px,page.width-width-4)),y:Math.max(4,py),scatter:win.advanced&&win.scatter})
+        if(win.advanced)desk.commit("move",{id:part.id,x:px,y:py,scatter:win.scatter})
+        else desk.commit("move",{id:part.id,x:Math.max(4,Math.min(px,page.width-width-4)),y:Math.max(4,py),scatter:false})
     }
     function attach(){
         if(members.length>1)desk.commit("split",{id:members[members.length-1].id})
@@ -228,13 +229,39 @@ Paper {
                 property int vertical:section.hideBody?11:(desk.small?13:question?17:row.kind==="image"?16:quote?22:18)
                 transform:[Scale{xScale:section.sx},Translate{x:section.dx;y:section.dy}]
                 function logicalLines(s){
-                    let rows=[],math=false
+                    // 将多行围栏块（$$…$$、"""…"""、:::…::: 与 ：：：…：：：）作为单一逻辑块保持完整，
+                    // 不拆散内部行；n 保留原始 0-based 起始行号。
+                    let rows=[],mode=null
+                    const codeOpen=l=>/^\s*"""\s*$/.test(l)
+                    const derivOpen=l=>/^\s*(?::::|：：：)\s*$/.test(l)
                     s.split("\n").forEach((line,i)=>{
-                        if(!math)rows.push({n:i,text:line})
-                        else rows[rows.length-1].text+="\n"+line
-                        if((line.match(/\$\$/g)||[]).length%2)math=!math
+                        if(mode){
+                            rows[rows.length-1].text+="\n"+line
+                            if(mode==="code"&&codeOpen(line))mode=null
+                            else if(mode==="deriv"&&derivOpen(line))mode=null
+                            else if(mode==="math"&&(line.match(/\$\$/g)||[]).length%2)mode=null
+                            return
+                        }
+                        rows.push({n:i,text:line})
+                        if(codeOpen(line))mode="code"
+                        else if(derivOpen(line))mode="deriv"
+                        else if((line.match(/\$\$/g)||[]).length%2)mode="math"
                     })
-                    return rows.filter(r=>r.text.trim())
+                    return rows.filter(r=>r.text.trim()&&!/^\s*[-*+]\s*$/.test(r.text))
+                }
+                function displayCardLine(text){
+                    const line=String(text||"")
+                    if(/^\s*"""[ \t]*(?:\n|$)/.test(line)||/^\s*(?::::|：：：)[ \t]*(?:\n|$)/.test(line)||line.trim().startsWith("$$"))return line
+                    const m=line.match(/^(\s*)[-*+]\s+/)
+                    return m?m[1]+line.slice(m[0].length):line
+                }
+                readonly property var compareNames:{
+                    if(section.row.kind!=="compare"||!(section.row.compareTargets||[]).length)return []
+                    const frags=store.allFragments()||[]
+                    return section.row.compareTargets.map(sid=>{
+                        const f=frags.find(x=>x.sid===sid)
+                        return f?(f.title||""):(sid||"")
+                    }).filter(Boolean)
                 }
                 function isLineChecked(lineObj){
                     return ((section.row.checkedLines||[]).includes(lineObj.n))||
@@ -242,7 +269,7 @@ Paper {
                 }
                 readonly property var allLines:section.logicalLines(section.row.body||"")
                 readonly property var visibleLines:section.onlyChecked?section.allLines.filter(section.isLineChecked):section.allLines
-                readonly property string checkedBodyText:section.visibleLines.map(r=>r.text).join("\n")
+                readonly property string checkedBodyText:section.visibleLines.map(r=>section.displayCardLine(r.text)).join("\n")
                 readonly property bool linesShown:win.advanced&&!section.row.reference&&!section.hideBody&&section.visibleLines.length>0
                 readonly property bool bodyShown:!!section.row.body&&!win.advanced&&!section.hideBody&&(!section.onlyChecked||section.checkedBodyText.trim().length>0)
                 function locateLine(y){
@@ -311,12 +338,12 @@ Paper {
                             delegate:Item{
                                 id:lineRow;width:parent.width;height:bodyText.implicitHeight
                                 property int lineNumber:modelData.n
-                                property string body:modelData.text
+                                property string body:section.displayCardLine(modelData.text)
                                 Content{
                                     id:bodyText;anchors.left:parent.left
                                     width:parent.width
                                     lineNumber:modelData.n;hostPart:section.row;objectName:"line-"+section.row.id+"-"+modelData.n
-                                    body:modelData.text;px:14;ink:win.dark?"#dedede":"#303632";allowPeek:!section.hideBody
+                                    body:lineRow.body;px:14;ink:win.dark?"#dedede":"#303632";allowPeek:!section.hideBody
                                 }
                             }
                         }
@@ -336,6 +363,15 @@ Paper {
                             width:parent.width-105;anchors.verticalCenter:parent.verticalCenter;elide:Text.ElideRight;color:win.muted;font.pixelSize:12;textFormat:Text.PlainText
                             text:section.row.reference?section.row.originTitle:section.row.tags[0]?"# "+section.row.tags[0]:section.row.source?.page?"第 "+section.row.source.page+" 页":section.row.groupId?"已拼接":""
                         }
+                    }
+                    Row{
+                        id:compareRow;visible:win.advanced&&!section.hideBody&&section.compareNames.length>0
+                        width:parent.width;spacing:4
+                        Repeater{
+                            model:Math.min(3,section.compareNames.length)
+                            Tool{objectName:"comparePill-"+section.row.id+"-"+index;text:section.compareNames[index];tint:win.accent;size:11;height:20;fill:Qt.alpha(win.accent,.12);inset:7}
+                        }
+                        Tool{visible:section.compareNames.length>3;text:"+"+(section.compareNames.length-3);tint:win.muted;size:11;height:20}
                     }
                 }
             }

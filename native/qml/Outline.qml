@@ -21,6 +21,107 @@ FocusScope {
     function isRowChecked(srcLine){
         return hasEditor && (editPopup.sourcePart?.checkedLines||[]).includes(srcLine)
     }
+    function isCodeBlock(text){return /^\s*"""[ \t]*(?:\n|$)/.test(text)}
+    function isDerivationBlock(text){return /^\s*(?::::|：：：)[ \t]*(?:\n|$)/.test(text)}
+    function blockFence(text){
+        const m=String(text||"").match(/^[ \t]*("""+|:::+|：：：+)/)
+        return m?m[1]:null
+    }
+    function ensureFence(text){
+        const fence=blockFence(text)
+        if(!fence)return text
+        const lines=text.split("\n")
+        if(lines.length>1&&lines[lines.length-1].trim()===fence)return text
+        return text.replace(/[ \t]*$/,"")+"\n"+fence
+    }
+    readonly property bool mathLine:{
+        if(!input||!items[current])return false
+        if(!isDerivationBlock(items[current].text))return false
+        const before=input.text.slice(0,input.cursorPosition)
+        const line=before.slice(before.lastIndexOf("\n")+1)
+        return !/^[ \t]/.test(line)
+    }
+    function indentCodeLines(field,back){
+        if(!field)return
+        const start=field.selectionStart,end=field.selectionEnd
+        const ls=field.text.slice(0,start).lastIndexOf("\n")+1
+        let le=field.text.indexOf("\n",end)
+        if(le<0)le=field.text.length
+        const seg=field.text.slice(ls,le)
+        const out=back?seg.split("\n").map(l=>{const m=l.match(/^( {1,4}|\t)/);return m?l.slice(m[0].length):l}).join("\n")
+                     :seg.split("\n").map(l=>"    "+l).join("\n")
+        if(out===seg)return
+        field.remove(ls,le)
+        field.insert(ls,out)
+        field.cursorPosition=Math.max(ls,end+(out.length-seg.length))
+    }
+    function toggleDerivationLine(field,back){
+        if(!field)return
+        const pos=field.cursorPosition
+        const before=field.text.slice(0,pos)
+        const lineStart=before.lastIndexOf("\n")+1
+        if(lineStart===0)return
+        let lineEnd=field.text.indexOf("\n",pos)
+        if(lineEnd<0)lineEnd=field.text.length
+        const line=field.text.slice(lineStart,lineEnd)
+        if(back){
+            const m=line.match(/^[ \t]+/)
+            if(m){field.remove(lineStart,lineStart+m[0].length);field.cursorPosition=Math.max(lineStart,pos-m[0].length)}
+        }else if(!/^[ \t]/.test(line)){
+            field.insert(lineStart,"    ");field.cursorPosition=pos+4
+        }
+    }
+    function exitBlock(i,field){
+        const list=items.slice()
+        list[i]=Object.assign({},items[i],{text:ensureFence(items[i].text)})
+        const entry=author.run("newRow",["",items[i].depth,items[i].marker||"- "])
+        list.splice(i+1,0,entry)
+        change(list,i+1,0)
+    }
+    function routeCode(e,i,field,ctrl,shift,k){
+        if(k===Qt.Key_Return||k===Qt.Key_Enter){
+            if(ctrl){exitBlock(i,field);return true}
+            if(!field)return false
+            const pos=field.cursorPosition
+            const before=field.text.slice(0,pos)
+            const lineStart=before.lastIndexOf("\n")+1
+            const indent=(before.slice(lineStart).match(/^[ \t]*/)||[""])[0]
+            field.insert(pos,"\n"+indent)
+            field.cursorPosition=pos+1+indent.length
+            return true
+        }
+        if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indentCodeLines(field,k===Qt.Key_Backtab||shift);return true}
+        return false
+    }
+    function routeDerivation(e,i,field,ctrl,shift,k){
+        if(k===Qt.Key_Return||k===Qt.Key_Enter){
+            if(ctrl){exitBlock(i,field);return true}
+            if(!field)return false
+            const pos=field.cursorPosition
+            let lineEnd=field.text.indexOf("\n",pos)
+            if(lineEnd<0)lineEnd=field.text.length
+            field.insert(lineEnd,"\n")
+            field.cursorPosition=lineEnd+1
+            return true
+        }
+        if(k===Qt.Key_Tab||k===Qt.Key_Backtab){toggleDerivationLine(field,k===Qt.Key_Backtab||shift);return true}
+        if(k===Qt.Key_Backspace&&field&&field.selectionStart===field.selectionEnd){
+            const pos=field.cursorPosition
+            const before=field.text.slice(0,pos)
+            const lineStart=before.lastIndexOf("\n")+1
+            if(lineStart===0)return false
+            let lineEnd=field.text.indexOf("\n",pos)
+            if(lineEnd<0)lineEnd=field.text.length
+            if(field.text.slice(lineStart,lineEnd).trim()===""){
+                const removeEnd=Math.min(lineEnd+1,field.text.length)
+                field.remove(lineStart,removeEnd)
+                field.cursorPosition=Math.min(lineStart,field.text.length)
+                return true
+            }
+            return false
+        }
+        return false
+    }
     readonly property real naturalHeight:Math.max(32,column.height)
     function lineAt(item,x,y){
         let p=item.mapToItem(column,x,y)
@@ -80,6 +181,17 @@ FocusScope {
         if(i<0||!items[i]||items[i].text===value)return
         if(editGroup!==i){checkpoint();editGroup=i}
         groupTimer.restart()
+        const fence=value.trim()
+        if(fence==="\"\"\""||fence===":::"||fence==="：：："){
+            const target=fence,idx=i
+            Qt.callLater(()=>{
+                if(idx<0||!items[idx])return
+                const next=items.slice()
+                next[idx]=Object.assign({},items[idx],{text:target+"\n\n"+target})
+                change(next,idx,target.length+1)
+            })
+            return
+        }
         items[i].text=value
         proposal=-1;writer.sync(items)
         Qt.callLater(reveal)
@@ -176,6 +288,9 @@ FocusScope {
         if(field?.inputMethodComposing)return false
         if(field&&writer.keys(e))return true
         if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
+        const blockText=items[i]?.text||""
+        if(isCodeBlock(blockText))return routeCode(e,i,field,ctrl,shift,k)
+        if(isDerivationBlock(blockText))return routeDerivation(e,i,field,ctrl,shift,k)
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(shift&&field)return false
@@ -315,7 +430,7 @@ FocusScope {
                         opacity:row.preview?0:1;z:row.preview?-1:1
                         activeFocusOnPress:!row.preview
                         x:row.indent+(row.page?35:60)+row.gutter;width:row.width-x-(modelData.mode?62:0)
-                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:treeRoot.isCodeBlock(modelData.text)?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
                         onActiveFocusChanged:{
                             if(activeFocus){treeRoot.current=index;treeRoot.input=area;treeRoot.selected=[]}
@@ -326,6 +441,11 @@ FocusScope {
                         Keys.onPressed:e=>e.accepted=treeRoot.route(e,index,area)
                     }
                     Tool{visible:!!modelData.mode;anchors.right:parent.right;text:"推导";tint:win.accent;onClicked:treeRoot.derive(index)}
+                    Text{
+                        visible:row.page&&area.activeFocus&&(treeRoot.isCodeBlock(modelData.text)||treeRoot.isDerivationBlock(modelData.text))
+                        anchors.right:parent.right;anchors.rightMargin:6;y:2;font.pixelSize:10;color:win.writerMuted;textFormat:Text.PlainText
+                        text:treeRoot.isCodeBlock(modelData.text)?"代码块 · Tab 缩进 · Shift+Tab 反缩进 · Ctrl+Enter 退出":"推导块 · 每行纯 LaTeX · Tab 切换原因 · Ctrl+Enter 退出"
+                    }
                     Rectangle{
                         visible:treeRoot.dest===index
                         x:row.indent+(treeRoot.placement==="child"?54:30);width:row.width-x

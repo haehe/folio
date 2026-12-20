@@ -18,6 +18,20 @@ ColumnLayout {
     function selectFormula(){if(tree.input)tree.input.select(2,Math.max(2,tree.input.length-2))}
     function hitLine(item,x,y){return tree.lineAt(item,x,y)}
     function insertSnippet(key){if(!assist.field)focusBody();assist.insert(key)}
+    function insertBlock(fence){
+        if(!outline){
+            if(!assist.field)focusBody()
+            assist.insert((assist.field.cursorPosition?"\n":"")+fence+"\n\n"+fence+"\n",true)
+            return
+        }
+        const entry=author.run("newRow",[fence+"\n\n"+fence,0,"- "])
+        const list=tree.items.slice()
+        const at=Math.max(0,Math.min(tree.current+1,list.length))
+        list.splice(at,0,entry)
+        tree.change(list,at,fence.length+1)
+    }
+    function insertCodeBlock(){insertBlock("\"\"\"")}
+    function insertDerivationBlock(){insertBlock(":::")}
     function unmark(){tree.unmark()}
     readonly property bool marked:!!tree.items[tree.current]?.mode
     property bool definition:false
@@ -132,8 +146,9 @@ ColumnLayout {
     }
     Assist{host:writer;
         id:assist;objectName:"mathCompletion"
-        floating:linking&&win.width>=1000
-        field:writer.outline?tree.input:raw
+        floating:linking&&(!testing||win.width>=1000)
+        field:(typeof editPopup!=="undefined"&&typeof sheet!=="undefined"&&editPopup.page&&sheet.titleInput.activeFocus)?sheet.titleInput:(writer.outline?tree.input:raw)
+        mathOnly:tree.mathLine
     }
     ScrollView{
         visible:writer.showPreview&&!writer.definition&&!assist.visible&&win.height>590&&!!raw.text&&tree.proposal<0

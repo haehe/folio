@@ -51,6 +51,7 @@ Popup {
     onPickedLineChanged:changed()
     property bool pickingLines:false
     property var aliases:[]
+    property var compareTargets:[]
     function toggleLineCheck(lineNum){
         if(!pid){
             if(!flushPage()||!pid){win.notify("请先输入标题以保存碎片");return}
@@ -66,9 +67,9 @@ Popup {
         const valid=a=>a&&!/[\[\]#|\r\n]/.test(a)
         let next=aliases.slice(),changed=false,guard=0
         while(guard++<8){
-            const m=text.match(/(?:\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?|\s*\[\[([^\[\]#|\n]+)(?:\]\])?)\s*$/)
+            const m=text.match(/(\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?)\s*$/)
             if(!m)break
-            const alias=(m[1]||m[2]).trim()
+            const alias=(m[2]||"").trim()
             text=text.slice(0,text.length-m[0].length)
             if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
         }
@@ -146,7 +147,7 @@ Popup {
         restoring=true
         begin(target,newConcept?"concept":"text",null,"",null)
         recovered=true
-        if(page&&["text","image","formula","excerpt"].includes(d.kind))kind=d.kind
+        if(page&&["text","image","formula","excerpt","concept","compare"].includes(d.kind))kind=d.kind
         if(reference){
             writeSource=!!d.writeSource
             contextField.text=d.context||""
@@ -156,6 +157,7 @@ Popup {
         titleField.text=d.title||""
         tagField.text=d.tags||""
         swatch=d.color||"mint"
+        compareTargets=Array.isArray(d.compareTargets)?d.compareTargets.slice():[]
         let content=d.mode==="review"?"$$"+(d.latex||"")+"$$":(d.body||"")+extra
         writing.load(content,d.mode==="review"?[]:d.marks||[])
         writing.touched=true
@@ -195,7 +197,7 @@ Popup {
         if(snapshot()===initial){flush.stop();store.draft({});return}
         const mode=reference?"reference":kind==="concept"?"concept":win.dataSet.concept?"sheet":"card"
         checkpoint(mode==="card"?null:sourcePart,{id:pid,mode:mode,title:titleField.text,body:bodyField.text,tags:tagField.text,color:swatch,
-            kind:kind,marks:writing.resolvedMarks(),sheet:sheetName.text,context:contextField.text,line:pickedLine,writeSource:writeSource})
+            kind:kind,marks:writing.resolvedMarks(),sheet:sheetName.text,context:contextField.text,line:pickedLine,writeSource:writeSource,compareTargets:compareTargets.slice()})
         if(!recovered&&mode==="card")flush.restart()
     }
     Timer{id:flush;interval:600;onTriggered:{
@@ -207,7 +209,7 @@ Popup {
     FileDialog{id:imagePicker;nameFilters:["图片 (*.jpg *.jpeg *.png *.bmp *.webp *.gif *.svg)"]
         onAccepted:{let value=store.importImage(selectedFile);if(value)writing.insertImage(value)}}
     function configure(){writing.configure()}
-    function snapshot(){return JSON.stringify([kind,titleField.text,bodyField.text,tagField.text,contextField.text,pickedLine,sheetName.text,writing.marks,swatch,aliases,descriptionField.text])}
+    function snapshot(){return JSON.stringify([kind,titleField.text,bodyField.text,tagField.text,contextField.text,pickedLine,sheetName.text,writing.marks,swatch,aliases,descriptionField.text,compareTargets])}
     function cancel(){
         flush.stop()
         if(!discard&&(snapshot()!==initial||liveSaved)){discard=true;if(page)sheet.resetScroll();return}
@@ -267,6 +269,7 @@ Popup {
         sourceLines=[]
         sourcePart=p||null;sheetName.text="";pickedLine=p?.sliceLine??-1;writeSource=false;position=point||null;discard=false
         pickingLines=false;aliases=Array.isArray(p?.aliases)?p.aliases.slice():[]
+        compareTargets=Array.isArray(p?.compareTargets)?p.compareTargets.slice():[]
         pid=p?.id||"";kind=p?.kind||k||"text";clipRect=r||null
         baseStamp=kind==="rename"&&aux.supported?store.editStamp(""):stampFor(pid)
         descriptionField.text=kind==="rename"?win.dataSet.description||"":""
@@ -314,6 +317,7 @@ Popup {
         args.tags=tagField.text.split(/[,，、]/).map(s=>s.trim().replace(/^#/,"")).filter(Boolean)
         args.context=contextField.text;args.writeSource=writeSource
         if(!naming&&!reference)args.aliases=aliases.slice()
+        if(!naming&&!reference)args.compareTargets=compareTargets.slice()
         if(kind==="rename"&&descriptionField.text!==win.dataSet.description)args.description=descriptionField.text
         if(reference&&pickedLine!==(sourcePart?.sliceLine??-1))args.line=pickedLine
         if(kind==="concept"&&sheetName.text.trim())args.sheet=sheetName.text.trim()
@@ -322,6 +326,11 @@ Popup {
         if(position)args.position=position
         if(!pid&&!naming)args.scatter=win.advanced&&win.scatter
         if(clipRect){args.rect=clipRect;args.lines=sourceLines}
+        if(!testing&&!live&&kind==="compare"&&compareTargets.length<2){
+            win.notify("对比总结需至少选择 2 个「概念学习」碎片")
+            if(sheet)sheet.openComparePicker()
+            return
+        }
         if(!titleField.text.trim()){titleField.forceActiveFocus();win.notify("请填写标题");return}
         if(!naming)board.snapshot()
         if(store.apply(kind==="rename"?"rename":naming?"document":pid?"edit":"create",args)){

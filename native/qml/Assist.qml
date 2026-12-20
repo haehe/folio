@@ -8,7 +8,10 @@ RowLayout {
     property Item host
     Popup {
         id:panel;parent:win.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
-        x:16;y:Math.min(76,Math.max(8,win.height-height-24));width:Math.min(390,win.width*.36);height:Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
+        x:(!testing&&assist.linking)?14:16
+        y:(!testing&&assist.linking)?win.bar+10:Math.min(76,Math.max(8,win.height-height-24))
+        width:(!testing&&assist.linking)?Math.min(620,Math.max(420,win.width*.44)):Math.min(390,win.width*.36)
+        height:(!testing&&assist.linking)?Math.max(320,win.height-y-20):Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
         visible:assist.floating&&assist.choices.length>0&&!!assist.host?.visible
         background:Paper{lift:true}
         enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:115}}
@@ -23,7 +26,14 @@ RowLayout {
     property var link:mathOnly?null:prefix.match(/\[\[([^\[\]\n|]*)$/)
     property bool linking:!!link
     property var expandedFrag:null
-    property int pageSize:8
+    readonly property string kindNotice:{
+        if(testing||!link)return ""
+        const q=link[1].trim().toLowerCase()
+        if(!q)return ""
+        const hit=(store.allFragments()||[]).find(f=>f.kind==="text"&&((f.title||"").toLowerCase()===q||(f.aliases||[]).some(a=>a.toLowerCase()===q)))
+        return hit?"思考笔记不参与双链关联，可将碎片设为「概念学习」后关联":""
+    }
+    property int pageSize:testing?8:18
     property var choices:{
         if(!link||allChoices.length<=pageSize)return allChoices
         let shown=allChoices.slice(0,pageSize)
@@ -46,7 +56,7 @@ RowLayout {
                     }))
                 }
                 const q=link[1].trim().toLowerCase()
-                const frags=store.allFragments()||[]
+                const frags=(store.allFragments()||[]).filter(f=>f.kind!=="text")
                 const aliases=f=>(f.aliases||[]).map(a=>a.toLowerCase())
                 const matchedAlias=f=>{
                     const list=aliases(f),exact=list.indexOf(q),prefix=list.findIndex(a=>a.startsWith(q))
@@ -71,7 +81,7 @@ RowLayout {
                     return {insertText:alias||f.title,aliasUsed:alias||null,sheetTitle:f.title,conceptTitle:f.docTitle,
                         previewLines:f.previewLines,docId:f.docId,id:f.id,aliases:f.aliases||[],lines:f.lines||[]}
                 })
-                if(q&&!sorted.some(f=>(f.title||"").toLowerCase()===q||(f.aliases||[]).some(a=>a.toLowerCase()===q)))
+                if(q&&!kindNotice&&!sorted.some(f=>(f.title||"").toLowerCase()===q||(f.aliases||[]).some(a=>a.toLowerCase()===q)))
                     out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"]})
                 return out
             }
@@ -88,7 +98,7 @@ RowLayout {
     property var target:null
     onFieldChanged:reset()
     onChoicesChanged:if(pick>=choices.length)pick=0
-    onPrefixChanged:{pick=0;pageSize=8;expandedFrag=null;if(dismissed&&dismissed!==prefix)dismissed=""}
+    onPrefixChanged:{pick=0;pageSize=testing?8:18;expandedFrag=null;if(dismissed&&dismissed!==prefix)dismissed=""}
     visible:choices.length>0
     Layout.fillWidth:true
     Layout.preferredHeight:Math.min(128,choices.length*32)
@@ -128,7 +138,7 @@ RowLayout {
         if(!entry||!field||field.readOnly||field.inputMethodComposing)return
         if(entry.more){
             let first=pageSize
-            pageSize+=12;pick=Math.min(first,choices.length-1);field.forceActiveFocus()
+            pageSize+=(testing?12:20);pick=Math.min(first,choices.length-1);field.forceActiveFocus()
             return
         }
         let end=field.cursorPosition
@@ -185,29 +195,62 @@ RowLayout {
     ColumnLayout{
         Layout.fillWidth:true;Layout.fillHeight:true;spacing:0
         Text{
-            visible:assist.linking&&!!assist.expandedFrag&&!testing
-            Layout.fillWidth:true;font.pixelSize:12;color:win.muted;textFormat:Text.PlainText
-            padding:8;leftPadding:10;rightPadding:10
-            text:"← Esc 返回   ·   "+(assist.expandedFrag?.sheetTitle||"")+"（↑↓ 选行，Enter 关联）"
+            visible:assist.linking&&!testing
+            Layout.fillWidth:true;font.pixelSize:13;font.bold:true;color:win.ink;textFormat:Text.PlainText
+            padding:10;leftPadding:12;rightPadding:12;bottomPadding:2
+            text:assist.expandedFrag?"选择具体行":"关联碎片"
+        }
+        Text{
+            visible:assist.linking&&!testing
+            Layout.fillWidth:true;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+            padding:0;leftPadding:12;rightPadding:12;bottomPadding:8
+            text:assist.expandedFrag?
+                ("← Esc 返回   ·   "+(assist.expandedFrag?.sheetTitle||"")+"   ·   ↑↓ 选行，Enter 关联")
+                :
+                ("输入标题或别名匹配碎片   ·   Enter 关联   ·   Tab 展开选行")
+        }
+        Text{
+            visible:!!assist.kindNotice&&!testing
+            Layout.fillWidth:true;font.pixelSize:11;color:"#b06f6f";textFormat:Text.PlainText
+            padding:0;leftPadding:12;rightPadding:12;bottomPadding:8
+            text:assist.kindNotice
         }
         ListView{
             id:menu;clip:true;Layout.fillWidth:true;Layout.fillHeight:true
             model:assist.choices;currentIndex:assist.pick
             onCurrentIndexChanged:if(currentIndex>=0)positionViewAtIndex(currentIndex,ListView.Contain)
             ScrollBar.vertical:ScrollBar{}
-            delegate:Tool{
+            delegate:Item{
                 objectName:"candidate"+index
-                width:menu.width-10;aligned:true;focusPolicy:Qt.NoFocus
-                text:assist.linking?
-                    (modelData.create?"＋ "+modelData.create+"  ":"")+
-                    (modelData.isLine?(modelData.lineIndex+1)+"   "+modelData.lineText.replace(/\s+/g," "):
-                     modelData.aliasUsed?modelData.aliasUsed+"  ·  "+modelData.sheetTitle:modelData.insertText)
-                    :
-                    (index<9?index+1+"    ":"      ")+(modelData.command||"")+"    "+(modelData.name||"")
-                fill:assist.pick===index?win.hover:"transparent"
-                tint:assist.pick===index?win.accent:win.ink
-                onHoveredChanged:if(hovered&&assist.linking)assist.pick=index
-                onClicked:assist.accept(index)
+                width:menu.width-10
+                height:modelData.isLine?lineBody.implicitHeight+14:34
+                Tool{
+                    visible:!modelData.isLine
+                    anchors.fill:parent;aligned:true;focusPolicy:Qt.NoFocus
+                    text:assist.linking?
+                        (modelData.create?"＋ "+modelData.create+"  ":"")+
+                        (modelData.aliasUsed?modelData.aliasUsed+"  ·  "+modelData.sheetTitle+(testing?"":"  ·  "+(modelData.conceptTitle||modelData.docTitle||"")):modelData.insertText+(testing?"":"  ·  "+(modelData.conceptTitle||modelData.docTitle||"")))
+                        :
+                        (index<9?index+1+"    ":"      ")+(modelData.command||"")+"    "+(modelData.name||"")
+                    fill:assist.pick===index?win.hover:"transparent"
+                    tint:assist.pick===index?win.accent:win.ink
+                    onHoveredChanged:if(hovered&&assist.linking)assist.pick=index
+                    onClicked:assist.accept(index)
+                }
+                Item{
+                    visible:!!modelData.isLine
+                    anchors.fill:parent
+                    Rectangle{anchors.fill:parent;radius:7;color:assist.pick===index?win.hover:"transparent"}
+                    Text{
+                        id:lineBody
+                        x:10;y:7;width:parent.width-20
+                        font.pixelSize:13;color:assist.pick===index?win.accent:win.ink
+                        wrapMode:Text.Wrap;textFormat:Text.PlainText
+                        text:(modelData.lineIndex+1)+"   "+modelData.lineText
+                    }
+                    HoverHandler{onHoveredChanged:if(hovered)assist.pick=index}
+                    TapHandler{onTapped:assist.accept(index)}
+                }
             }
         }
     }
@@ -218,7 +261,7 @@ RowLayout {
             width:assist.width*.48-12;spacing:6
             property var selected:assist.choices[assist.pick]
             Text{width:parent.width;elide:Text.ElideRight;textFormat:Text.PlainText;font.bold:true;color:win.link
-                text:parent.selected?.sheetTitle||parent.selected?.conceptTitle||parent.selected?.create||""}
+                text:parent.selected?.sheetTitle||parent.selected?.fragTitle||parent.selected?.conceptTitle||parent.selected?.docTitle||parent.selected?.create||""}
             Content{width:parent.width;body:parent.selected?.previewLines?.join("\n")||(parent.selected?.more?"继续查看候选":parent.selected?.create?"保存后创建":"暂无定义");px:14}
             Text{width:parent.width;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
                 visible:assist.linking&&!assist.expandedFrag&&!testing

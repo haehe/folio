@@ -149,7 +149,7 @@ Rectangle {
         id:nav;x:12;y:filter.y+filter.height+18;width:parent.width-25
         Tool {objectName:"allDocs";aligned:true;width:parent.width;height:36;text:"文档工作台";symbol:"library"
             onClicked:{win.hideSidePanels();library.show(false,false);win.drawer=false;library.revealCurrent()}}
-        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;visible:testing;height:visible?36:0;text:"核心碎片";symbol:"concept"
+        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:testing?"核心碎片":"概念整理";symbol:"concept"
             tint:win.catalog?win.link:win.ink;fill:win.catalog?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.catalog
             onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.catalog=next}}
         Tool {objectName:"readPaper";aligned:true;Accessible.checked:reader.visible&&!win.detached&&!win.catalog

@@ -10,12 +10,23 @@ Item {
     readonly property bool tagActive:addTag.activeFocus
     readonly property bool popupOpen:colors.visible||types.visible||extras.visible||snippets.visible
     readonly property var tones:[["mint","竹青","#c7d3b8"],["sand","古宣","#e5d9b8"],["lavender","烟紫","#d3c9dd"],["blue","花青","#bfd3dc"],["rose","淡朱磦","#e3c4b8"],["peach","淡赭","#e0cab0"]]
-    readonly property var kinds:[["text","思考笔记","align"],["formula","公式推导","sigma"],["excerpt","阅读摘录","quote"],["image","图像资料","addImage"]]
-    readonly property var kindInfo:kinds.find(k=>k[0]===editPopup.kind)||kinds[0]
+    readonly property var kinds:testing?
+        [["text","思考笔记","align"],["formula","公式推导","sigma"],["excerpt","阅读摘录","quote"],["image","图像资料","addImage"]]
+        :[["text","思考笔记","align","阅读中的草稿"],["concept","概念学习","concept","特定概念"],["compare","对比总结","t-cluster","多个概念对比"]]
+    readonly property var allKinds:[["text","思考笔记","align","阅读中的草稿"],["concept","概念学习","concept","特定概念"],["compare","对比总结","t-cluster","多个概念对比"],["formula","公式推导","sigma"],["excerpt","阅读摘录","quote"],["image","图像资料","addImage"]]
+    readonly property var kindInfo:allKinds.find(k=>k[0]===editPopup.kind)||allKinds[0]
+    readonly property bool titleLinked:!!title.text&&title.text.includes("[[")
+    readonly property var compareConcepts:{
+        const frags=store.allFragments()||[]
+        return (editPopup.compareTargets||[]).map(sid=>{
+            const f=frags.find(x=>x.sid===sid)
+            return {sid:sid,title:f?.title||sid,docTitle:f?.docTitle||""}
+        })
+    }
     readonly property var tags:tagField.text.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
     readonly property var pendingAlias:{
-        const m=title.text.match(/(?:\*\*([^\s*\[\]#|]+)(?:\*\*)?|\[\[([^\[\]#|\n]+)(?:\]\])?)\s*$/)
-        return m?(m[1]||m[2]).trim():null
+        const m=title.text.match(/\*\*([^\s*\[\]#|]+)(?:\*\*)?\s*$/)
+        return m?(m[1]||"").trim():null
     }
     function commitAlias(){
         if(!addAlias.text||addAlias.inputMethodComposing)return
@@ -29,6 +40,7 @@ Item {
         editPopup.changed()
     }
     function reset(){addTag.clear();resetScroll()}
+    function openComparePicker(){comparePicker.query="";comparePicker.open()}
     function resetScroll(){scroll.contentY=0}
     function rest(){restFocus.forceActiveFocus()}
     function reveal(item,y,h){
@@ -83,7 +95,7 @@ Item {
             FolioMenu{
                 id:types;objectName:"typeOptions";y:29;width:158
                 Repeater{model:pageRoot.kinds
-                    FolioOption{objectName:"kind-"+modelData[0];symbol:modelData[2];text:modelData[1]
+                    FolioOption{objectName:"kind-"+modelData[0];symbol:modelData[2];text:modelData[1];shortcutLabel:modelData[3]||""
                         checkable:true;checked:editPopup.kind===modelData[0]
                         onTriggered:{editPopup.kind=modelData[0];editPopup.changed()}}
                 }
@@ -104,6 +116,8 @@ Item {
                 Repeater{model:[["frac","分式"],["sqrt","根号"],["matrix","矩阵"],["[[","概念双链"]]
                     FolioOption{text:modelData[1];onTriggered:writing.insertSnippet(modelData[0])}}
                 MenuRule{}
+                FolioOption{objectName:"insertCodeBlock";text:"插入代码块 (\"\"\")";symbol:"align";onTriggered:writing.insertCodeBlock()}
+                FolioOption{objectName:"insertDerivationBlock";text:"插入推导块 (:::)";symbol:"sigma";onTriggered:writing.insertDerivationBlock()}
                 FolioOption{objectName:"derive";text:"开启公式推导";symbol:"sigma";onTriggered:writing.openDerivation()}
                 FolioOption{visible:writing.marked;height:visible?implicitHeight:0;text:"转普通块";symbol:"align";onTriggered:writing.unmark()}
             }
@@ -173,15 +187,30 @@ Item {
                 placeholderTextColor:Qt.alpha(win.writerMuted,.6);color:win.writerInk;selectByMouse:true
                 background:null
                 autoScroll:activeFocus
-                opacity:!activeFocus&&text&&contentWidth>width?0:1
+                opacity:!activeFocus&&text&&(contentWidth>width||pageRoot.titleLinked)?0:1
                 onTextChanged:editPopup.changed()
-                onAccepted:if(!inputMethodComposing){editPopup.extractTitleAliases();editPopup.flushPage();writing.focusBody()}
+                Keys.onPressed:e=>{if(writing.suggesting&&writing.keys(e))e.accepted=true}
+                onAccepted:if(!inputMethodComposing&&!writing.suggesting){editPopup.extractTitleAliases();editPopup.flushPage();writing.focusBody()}
                 onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.extractTitleAliases();editPopup.flushPage()}
             }
             Text{
-                visible:title.opacity===0;text:title.text;textFormat:Text.PlainText;color:win.writerInk
+                visible:title.opacity===0&&!pageRoot.titleLinked;text:title.text;textFormat:Text.PlainText;color:win.writerInk
                 width:title.width;font:title.font;elide:Text.ElideRight;topPadding:2;bottomPadding:8
                 TapHandler{onTapped:ev=>{title.forceActiveFocus();title.cursorPosition=title.positionAt(ev.position.x)}}
+            }
+            Item{
+                id:titlePreviewWrap
+                visible:pageRoot.titleLinked&&!title.activeFocus
+                width:title.width;height:titlePreviewContent.height
+                MouseArea{anchors.fill:parent;onClicked:title.forceActiveFocus()}
+                Content{
+                    id:titlePreviewContent
+                    width:parent.width
+                    body:title.text
+                    strong:true
+                    px:Math.max(22,Math.min(31,title.width*.056))/Math.max(1,win.fontScale)
+                    allowPeek:true
+                }
             }
             Tool{
                 visible:!!pageRoot.pendingAlias&&!editPopup.pickingLines
@@ -190,6 +219,33 @@ Item {
                 text:"按 Enter 确认引用缩略："+pageRoot.pendingAlias+"（其他碎片可用 [["+pageRoot.pendingAlias+"]] 关联）"
                 tint:win.accent;fill:Qt.alpha(win.accent,.12)
                 onClicked:editPopup.extractTitleAliases()
+            }
+            Column{
+                visible:!testing&&editPopup.kind==="compare"
+                width:parent.width;spacing:6;bottomPadding:12
+                Text{
+                    width:parent.width;wrapMode:Text.Wrap;font.pixelSize:12
+                    color:editPopup.compareTargets.length<2?"#cc6556":win.writerMuted
+                    textFormat:Text.PlainText
+                    text:"对比总结需至少选择 2 个「概念学习」碎片（已选 "+editPopup.compareTargets.length+" 个）"
+                }
+                Flow{
+                    width:parent.width;spacing:6
+                    Repeater{model:pageRoot.compareConcepts
+                        Rectangle{height:23;width:Math.min(paper.width,compareTagMeasure.implicitWidth+38);radius:6;color:Qt.alpha(win.accent,.12);border.width:1;border.color:Qt.alpha(win.accent,.5)
+                            Text{id:compareTagMeasure;text:modelData.title;font.pixelSize:11;visible:false;textFormat:Text.PlainText}
+                            Tool{id:compareTagLabel;size:11;height:23;width:parent.width-22;text:modelData.title;tint:win.accent;aligned:true
+                                onClicked:win.openLink("folio:"+encodeURIComponent(modelData.title))}
+                            Tool{objectName:"removeCompare"+index;hint:"移除对比对象 "+modelData.title;x:compareTagLabel.width;width:22;height:23;text:"×";tint:win.writerMuted
+                                onClicked:editPopup.compareTargets=editPopup.compareTargets.filter(s=>s!==modelData.sid)}
+                        }
+                    }
+                    Tool{
+                        objectName:"addCompare";size:11;height:23;text:"+ 添加概念";tint:win.accent
+                        fill:Qt.alpha(win.accent,.1)
+                        onClicked:pageRoot.openComparePicker()
+                    }
+                }
             }
             Flow{
                 width:parent.width;spacing:6;topPadding:4;bottomPadding:18
@@ -253,5 +309,58 @@ Item {
         }}
         onCanceled:{prefs.writerWidth=previous;prefs.writerWide=wide}
         Rectangle{width:3;height:parent.height;x:2;color:win.accent;opacity:parent.containsMouse||parent.pressed?.45:0}
+    }
+    Popup{
+        id:comparePicker
+        objectName:"comparePicker"
+        parent:win.contentItem
+        x:Math.round((win.width-width)/2);y:Math.round((win.height-height)/2)
+        width:Math.min(430,win.width-24);height:Math.min(420,win.height-24)
+        padding:14;focus:true;modal:true
+        background:Paper{lift:true}
+        property string query:""
+        onOpened:{query="";compareSearch.forceActiveFocus()}
+        contentItem:Column{spacing:10
+            Text{color:win.ink;font.bold:true;font.pixelSize:16;text:"添加对比概念";textFormat:Text.PlainText}
+            InkField{id:compareSearch;width:parent.width;placeholderText:"搜索概念学习碎片…";onTextChanged:comparePicker.query=text}
+            ScrollView{
+                width:parent.width
+                height:Math.max(60,Math.min(300,comparePicker.height-160))
+                clip:true
+                Column{
+                    id:compareList
+                    width:parent.width
+                    spacing:2
+                    readonly property var list:{
+                        const q=comparePicker.query.trim().toLowerCase()
+                        const frags=(store.allFragments()||[]).filter(f=>f.kind==="concept")
+                        if(!q)return frags
+                        return frags.filter(f=>(f.title||"").toLowerCase().includes(q)||(f.docTitle||"").toLowerCase().includes(q)||(f.aliases||[]).some(a=>a.toLowerCase().includes(q)))
+                    }
+                    Repeater{
+                        model:compareList.list
+                        Tool{
+                            readonly property bool chosen:(editPopup.compareTargets||[]).includes(modelData.sid)
+                            width:compareList.width;height:32;aligned:true;symbol:chosen?"check":"concept";text:modelData.title
+                            tint:chosen?win.accent:win.ink
+                            fill:chosen?Qt.alpha(win.accent,.12):"transparent"
+                            Accessible.checked:chosen
+                            hint:(modelData.docTitle||"")
+                            onClicked:{
+                                const cur=(editPopup.compareTargets||[]).slice()
+                                const idx=cur.indexOf(modelData.sid)
+                                if(idx>=0)cur.splice(idx,1)
+                                else cur.push(modelData.sid)
+                                editPopup.compareTargets=cur
+                            }
+                        }
+                    }
+                    Text{visible:compareList.list.length===0;width:compareList.width;color:win.writerMuted;font.pixelSize:12;text:"没有匹配的「概念学习」碎片";textFormat:Text.PlainText}
+                }
+            }
+            Row{spacing:8
+                Tool{text:"完成（已选 "+editPopup.compareTargets.length+"）";fill:win.hover;tint:editPopup.compareTargets.length>=2?win.accent:win.ink;onClicked:comparePicker.close()}
+            }
+        }
     }
 }

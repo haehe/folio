@@ -796,28 +796,44 @@ ApplicationWindow {
     }
     Paper{
         id:trailBar
-        parent:win.contentItem;z:950;y:8;height:32;radius:10;lift:true
-        width:Math.min(trailRow.implicitWidth+16,Math.max(60,win.width-win.rail-24))
+        parent:win.contentItem;z:950;y:8;height:36;radius:11;lift:true;clip:true
+        width:Math.min(trailRow.implicitWidth+28,Math.max(180,win.width-win.rail-28))
         x:win.rail+Math.max(12,(win.width-win.rail-width)/2)
         visible:!testing&&win.navTrail.length>1
-        Row{
-            id:trailRow;anchors.centerIn:parent;spacing:2
-            Glyph{symbol:"brand";width:15;anchors.verticalCenter:parent.verticalCenter}
-            Repeater{
-                model:win.navTrail
-                Row{spacing:2
-                    Text{visible:index>0;text:"→";color:win.muted;font.pixelSize:13;anchors.verticalCenter:parent.verticalCenter}
-                    Tool{
-                        text:modelData.title;hint:"返回 "+modelData.title
-                        width:Math.min(140,implicitWidth);height:24;size:12;aligned:true;inset:7;endInset:7;microMotion:true
-                        tint:index===win.navTrail.length-1?win.accent:win.ink
-                        font.weight:index===win.navTrail.length-1?Font.DemiBold:Font.Normal
-                        Accessible.checked:index===win.navTrail.length-1
-                        onClicked:if(index<win.navTrail.length-1)win.jumpTrail(index)
+        Flickable{
+            id:trailScroll
+            anchors.fill:parent;anchors.margins:2
+            contentWidth:Math.max(width,trailRow.implicitWidth)
+            contentHeight:height
+            boundsBehavior:Flickable.StopAtBounds
+            interactive:trailRow.implicitWidth>width
+            Row{
+                id:trailRow;height:trailScroll.height;spacing:2
+                x:Math.max(0,(trailScroll.contentWidth-trailRow.implicitWidth)/2)
+                Glyph{symbol:"brand";width:15;anchors.verticalCenter:parent.verticalCenter}
+                Repeater{
+                    model:win.navTrail
+                    Row{spacing:2
+                        TextMetrics{
+                            id:crumbMetrics
+                            font.pixelSize:13
+                            font.weight:index===win.navTrail.length-1?Font.DemiBold:Font.Normal
+                            text:modelData.title
+                        }
+                        Text{visible:index>0;text:"→";color:win.muted;font.pixelSize:13;anchors.verticalCenter:parent.verticalCenter}
+                        Tool{
+                            text:modelData.title;hint:"返回 "+modelData.title
+                            width:Math.min(220,Math.max(48,Math.ceil(crumbMetrics.width)+22));height:26;size:13;aligned:false;inset:7;endInset:7;microMotion:true
+                            tint:index===win.navTrail.length-1?win.accent:win.ink
+                            fill:index===win.navTrail.length-1?Qt.alpha(win.accent,0.12):"transparent"
+                            font.weight:index===win.navTrail.length-1?Font.DemiBold:Font.Normal
+                            Accessible.checked:index===win.navTrail.length-1
+                            onClicked:if(index<win.navTrail.length-1)win.jumpTrail(index)
+                        }
                     }
                 }
+                Tool{width:24;height:26;text:"×";hint:"清除路径";onClicked:win.navTrail=[]}
             }
-            Tool{width:24;height:24;text:"×";hint:"清除路径";onClicked:win.navTrail=[]}
         }
     }
     Paper {

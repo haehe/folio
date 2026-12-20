@@ -668,7 +668,7 @@ void Library::remove(QString doc,QString pid){
 }
 QString Library::create(QString doc,QString title,QString body,QString kind,Json source){
     require(docs.contains(doc),"没有选中文档");
-    require(QStringList{"text","formula","image","excerpt"}.contains(kind),"无效的碎片类型");
+    require(QStringList{"text","concept","compare","formula","image","excerpt"}.contains(kind),"无效的碎片类型");
     QString id=uid("p-"),sid=uid("s-");
     auto &p=parts[id];
     owners[sid]=id;

@@ -39,9 +39,11 @@ function group(items,knowledge){
 }
 function place(tiles,w,advanced,scatter){
     const small=w<545
-    let bounds={},placed=[],bottom=0,right=0
+    let bounds={},placed=[],bottom=0,right=0,minX=Infinity,minY=Infinity
     for(let t of tiles){
-        let p=t.part,pos=(scatter&&p.scatterPos)||p,x=pos.x||4,y=pos.y||4
+        let p=t.part,pos=(scatter&&p.scatterPos)||p
+        let x=(pos&&pos.x!==undefined&&pos.x!==null)?pos.x:4
+        let y=(pos&&pos.y!==undefined&&pos.y!==null)?pos.y:4
         if(!advanced && !p.reference && p.x===p.capture?.x && p.y===p.capture?.y){
             switch(t.rank){
             case 0:x=w*(small?.04:.067);y=w*.059;break
@@ -55,11 +57,14 @@ function place(tiles,w,advanced,scatter){
             let hit
             while((hit=placed.find(o=>x<o.x+o.width+6 && o.x<x+t.width+6 && y<o.y+o.height+6 && o.y<y+t.height+6)))y=hit.y+hit.height+20
         }
-        t.homeX=Math.max(4,x);t.homeY=Math.max(4,y)
+        t.homeX=advanced?x:Math.max(4,x);t.homeY=advanced?y:Math.max(4,y)
         t.x=t.homeX;t.y=t.homeY
         placed.push(t)
         bounds[t.rank]=t.y+t.height
         bottom=Math.max(bottom,bounds[t.rank]);right=Math.max(right,t.x+t.width)
+        minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
     }
-    return {bottom:bottom,right:right}
+    if(minX===Infinity)minX=0
+    if(minY===Infinity)minY=0
+    return {minX:minX,minY:minY,bottom:bottom,right:right}
 }

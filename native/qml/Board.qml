@@ -140,7 +140,7 @@ Rectangle {
         moving=tiles().filter(t=>t===tile||multi.includes(t.part.id)).map(t=>({tile:t,x:t.x,y:t.y}))
     }
     function shift(dx,dy){
-        for(let item of moving){dx=Math.max(dx,4-item.x);dy=Math.max(dy,4-item.y)}
+        if(!win.advanced){for(let item of moving){dx=Math.max(dx,4-item.x);dy=Math.max(dy,4-item.y)}}
         for(let item of moving){item.tile.x=item.x+dx;item.tile.y=item.y+dy}
         requestLinesPaint()
     }
@@ -197,8 +197,10 @@ Rectangle {
         Qt.callLater(fit)
     }
     function fit(){
-        zoom=G.clamp(Math.min((width-shelfWidth-42)/Math.max(maxX,1),(height-108)/Math.max(maxY,1)),.25,1)
-        scroll.contentX=0;scroll.contentY=0
+        const spanX=Math.max(1,maxX-minX),spanY=Math.max(1,maxY-minY)
+        zoom=G.clamp(Math.min((width-shelfWidth-42)/spanX,(height-108)/spanY),.25,1)
+        scroll.contentX=G.clamp(minX*zoom-(width-shelfWidth-spanX*zoom)/2,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
+        scroll.contentY=G.clamp(minY*zoom-(height-spanY*zoom)/2,-scroll.topMargin,scroll.contentHeight-scroll.height+scroll.bottomMargin)
     }
     function paperPoint(item,x,y){
         const d=item.mapToItem(desk,x,y)
@@ -280,6 +282,8 @@ Rectangle {
     }
     property real maxY:0
     property real maxX:0
+    property real minX:0
+    property real minY:0
     readonly property real shelfWidth:knowledge&&shelf&&width>=860?252:0
     property bool shelf:!testing&&prefs.knowledgeTray
     function toggleShelf(){
@@ -321,8 +325,8 @@ Rectangle {
         if(!t)return
         if(visible&&!editor.visible)t.forceActiveFocus()
         if(t.y*zoom<scroll.contentY || (t.y+t.height)*zoom>scroll.contentY+height-80)
-            scroll.contentY=Math.max(0,t.y*zoom-35)
-        if(t.x*zoom<scroll.contentX || (t.x+t.width)*zoom+page.x>scroll.contentX+width)scroll.contentX=Math.max(0,t.x*zoom-30)
+            scroll.contentY=G.clamp(t.y*zoom-35,-scroll.topMargin,scroll.contentHeight-scroll.height+scroll.bottomMargin)
+        if(t.x*zoom<scroll.contentX || (t.x+t.width)*zoom+page.x>scroll.contentX+width)scroll.contentX=G.clamp(t.x*zoom-30,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
         scroll.returnToBounds()
     }
     function layout(){
@@ -342,7 +346,7 @@ Rectangle {
                     for(let t of list){
                         const pt=adjusted[t.part.id]
                         if(!pt)continue
-                        t.homeX=t.x=Math.max(4,pt.x);t.homeY=t.y=Math.max(4,pt.y)
+                        t.homeX=t.x=pt.x;t.homeY=t.y=pt.y
                         bounds.right=Math.max(bounds.right,t.x+t.width);bounds.bottom=Math.max(bounds.bottom,t.y+t.height)
                     }
                 }
@@ -352,7 +356,7 @@ Rectangle {
             for(let t of list){
                 const pt=adjusted[t.part.id]
                 if(!pt)continue
-                t.homeX=t.x=Math.max(4,pt.x);t.homeY=t.y=Math.max(4,pt.y)
+                t.homeX=t.x=pt.x;t.homeY=t.y=pt.y
                 bounds.right=Math.max(bounds.right,t.x+t.width);bounds.bottom=Math.max(bounds.bottom,t.y+t.height)
             }
         }
@@ -362,6 +366,15 @@ Rectangle {
             let f=areas.itemAt(i)
             if(f){bounds.bottom=Math.max(bounds.bottom,f.y+f.height);bounds.right=Math.max(bounds.right,f.x+f.width)}
         }
+        let minX=Infinity,minY=Infinity
+        for(let t of list){minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)}
+        for(let i=0;i<areas.count;i++){
+            let f=areas.itemAt(i)
+            if(f){minX=Math.min(minX,f.x);minY=Math.min(minY,f.y)}
+        }
+        if(minX===Infinity)minX=0
+        if(minY===Infinity)minY=0
+        desk.minX=minX;desk.minY=minY
         maxY=bounds.bottom;maxX=bounds.right
         if(skipNextSettle){
             previous={}
@@ -456,25 +469,34 @@ Rectangle {
             for(let x=10;x<width;x+=20)for(let y=10;y<height;y+=20)c.fillRect(x,y,1.5,1.5)
         }
     }
-    // Flickable reparents child handlers into contentItem. Use viewport coordinates.
-    PinchHandler{
-        target:null
-        onScaleChanged:delta=>desk.resizeZoom(desk.zoom*delta,centroid.position.x,centroid.position.y)
-    }
-    WheelHandler {
-        target:null;acceptedModifiers:Qt.ControlModifier
-        onWheel:event=>{desk.resizeZoom(desk.zoom*Math.exp(G.clamp((event.pixelDelta.y||event.angleDelta.y)/100,-.1,.1)),event.x,event.y);event.accepted=true}
-    }
     Flickable {
         id:scroll;anchors.fill:parent;clip:true;boundsBehavior:Flickable.StopAtBounds
-        leftMargin:win.advanced?width:0;topMargin:win.advanced?height:0
-        rightMargin:leftMargin;bottomMargin:topMargin
+        leftMargin:win.advanced?Math.max(width,Math.max(0,-desk.minX)*desk.zoom+width*.5):0
+        topMargin:win.advanced?Math.max(height,Math.max(0,-desk.minY)*desk.zoom+height*.5):0
+        rightMargin:win.advanced?width:0
+        bottomMargin:win.advanced?height:0
         contentWidth:Math.max(width,(win.advanced?desk.maxX+350:page.width)*desk.zoom)
         contentHeight:Math.max(height,(desk.maxY+ (win.advanced?350:105))*desk.zoom)
         ScrollBar.vertical:ScrollBar{}
         ScrollBar.horizontal:ScrollBar{}
+        // Handlers live inside the Flickable so Ctrl+wheel / pinch reach them before
+        // the Flickable swallows the wheel. Qt 6 reparents Flickable child handlers into
+        // contentItem, so subtract scroll.contentX / contentY to get viewport coords.
+        PinchHandler{
+            target:null
+            onScaleChanged:delta=>desk.resizeZoom(desk.zoom*delta,centroid.position.x-scroll.contentX,centroid.position.y-scroll.contentY)
+        }
+        WheelHandler {
+            target:null;acceptedModifiers:Qt.ControlModifier;grabPermissions:PointerHandler.CanTakeOverFromAnything
+            onWheel:event=>{
+                desk.resizeZoom(desk.zoom*Math.exp(G.clamp((event.pixelDelta.y||event.angleDelta.y)/100,-.1,.1)),event.x-scroll.contentX,event.y-scroll.contentY);event.accepted=true
+            }
+        }
         MouseArea {
-            width:scroll.contentWidth;height:scroll.contentHeight;acceptedButtons:Qt.LeftButton|Qt.MiddleButton
+            x:-scroll.leftMargin;y:-scroll.topMargin
+            width:scroll.contentWidth+scroll.leftMargin+scroll.rightMargin
+            height:scroll.contentHeight+scroll.topMargin+scroll.bottomMargin
+            acceptedButtons:Qt.LeftButton|Qt.MiddleButton
             preventStealing:true
             property point origin
             property point sc
@@ -751,10 +773,26 @@ Rectangle {
                     Repeater {model:desk.staged
                         Tool{id:stagedCard;objectName:"stage-"+modelData.id;Accessible.name:text;text:modelData.placementTitle;aligned:true;width:180;implicitHeight:51;symbol:"plus"
                             property var area:win.dataSet.frames.find(f=>f.memberIds.includes(modelData.id))
+                            readonly property color zoneColor:area?(desk.colors[area.color]||desk.colors.blue):"transparent"
+                            fill:area?Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,win.dark?.22:.25):"transparent"
                             hint:text+"  "+(area?.title||"")+"\n"+(modelData.body||"").slice(0,130)
                             topPadding:0;bottomPadding:17
-                            Text{x:35;y:28;width:137;font.pixelSize:12;color:win.muted;elide:Text.ElideRight;textFormat:Text.PlainText
-                                text:(stagedCard.area?.title?stagedCard.area.title+"   ":"")+(modelData.body||"").replace(/\s+/g," ")}
+                            Rectangle{visible:!!area;anchors.fill:parent;radius:7;color:"transparent";border.width:1.5;border.color:Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,.72)}
+                            Rectangle{visible:!!area;x:0;y:0;width:4;height:parent.height;color:zoneColor}
+                            Row{
+                                x:35;y:27;spacing:4;width:137
+                                Rectangle{
+                                    visible:!!stagedCard.area;height:16;radius:4
+                                    color:Qt.rgba(stagedCard.zoneColor.r,stagedCard.zoneColor.g,stagedCard.zoneColor.b,win.dark?.3:.32)
+                                    width:Math.min(64,areaPill.implicitWidth+12)
+                                    Text{id:areaPill;anchors.centerIn:parent;text:stagedCard.area?.title||"";font.pixelSize:10;color:win.ink;textFormat:Text.PlainText}
+                                }
+                                Text{
+                                    width:137-(stagedCard.area?Math.min(64,areaPill.implicitWidth+12)+4:0)
+                                    font.pixelSize:12;color:win.muted;elide:Text.ElideRight;textFormat:Text.PlainText
+                                    text:(modelData.body||"").replace(/\s+/g," ")
+                                }
+                            }
                             onClicked:store.apply("stage",{id:modelData.id,value:false})
                             DragHandler{target:null;onActiveChanged:{
                                 if(!active){desk.clearGhost();desk.dropAt(stagedCard,centroid.position.x,centroid.position.y,modelData,true)}
@@ -782,32 +820,72 @@ Rectangle {
                 Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;x:36;symbol:"t-hand";hint:"平移";Accessible.checked:desk.pan;onClicked:desk.pan=true}
             }
             Rectangle{width:1;height:18;y:7;color:win.advanced?"#485052":win.line}
-            Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;symbol:"t-edit";hint:"编辑碎片";onClicked:win.edit(win.dataSet.items.find(p=>p.id===desk.selected))}
-            Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;objectName:"newFormula";symbol:"t-formula";hint:"新建公式";onClicked:win.edit(null,"formula")}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;tint:win.advanced?"#e3eaeb":win.ink;objectName:"newFormula";visible:testing;symbol:"t-formula";hint:"新建公式";onClicked:win.edit(null,"formula")}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;symbol:"t-magnet";Accessible.checked:win.magnet;tint:win.advanced?(win.magnet?"#a4dcd0":"#ccc"):(win.magnet?win.accent:win.muted);hint:"磁吸拼接";onClicked:win.magnet=!win.magnet}
             Rectangle{visible:desk.width>=600;width:1;height:18;y:7;color:win.advanced?"#485052":win.line}
-            Repeater{
-                model:[{key:"full",label:"全文",sym:"t-full"},{key:"titles",label:"仅标题",sym:"t-titles"},{key:"checked",label:"仅勾选",sym:"t-checked"}]
-                Tool{
-                    visible:desk.width>=600
-                    objectName:"cardMode-"+modelData.key;width:32;height:32;inset:6;text:"";microMotion:true
-                    symbol:modelData.sym
-                    hint:"显示模式："+modelData.label
-                    Accessible.checked:win.cardDisplayMode===modelData.key
-                    tint:win.cardDisplayMode===modelData.key?"white":(win.advanced?"#e3eaeb":win.ink)
-                    fill:win.cardDisplayMode===modelData.key?(win.dark?"#335c94":"#355f56"):"transparent"
-                    onClicked:win.cardDisplayMode=modelData.key
-                }
+            Tool{
+                id:cardModeMenu
+                objectName:"cardModeMenu"
+                visible:desk.width>=420
+                width:44;height:32;inset:6;text:"";microMotion:true
+                symbol:win.cardDisplayMode==="titles"?"t-titles":win.cardDisplayMode==="checked"?"t-checked":"t-full"
+                hint:"显示模式："+(win.cardDisplayMode==="titles"?"仅显示标题":win.cardDisplayMode==="checked"?"仅显示勾选":"显示全文")+"（点击切换）"
+                tint:win.advanced?"#e3eaeb":win.ink
+                onClicked:cardModePopup.open()
             }
             Rectangle{visible:win.advanced&&desk.width>=600;width:1;height:18;y:7;color:"#485052"}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"boxTool";visible:win.advanced&&win.scatter;symbol:"t-box";hint:"框选成组，或按住 Shift 拖动空白处";tint:desk.frameTool?"#84b7ff":"#e3eaeb";fill:hovered||desk.frameTool?"#455359":"transparent";onClicked:{desk.frameTool=!desk.frameTool;desk.pan=false;desk.forceActiveFocus()}}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"makeFrame";visible:win.advanced&&win.scatter;symbol:"t-zone";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;symbol:"t-empty-zone";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"spotlight";visible:win.advanced;symbol:"t-spotlight";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
-            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:testing&&win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"cluster";visible:desk.knowledge;symbol:"t-cluster";hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;visible:win.advanced;symbol:"t-fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
+        }
+    }
+    Popup{
+        id:cardModePopup
+        parent:win.contentItem
+        objectName:"cardModePopup"
+        padding:6
+        width:170
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:{
+            const pt=cardModeMenu.mapToItem(win.contentItem,cardModeMenu.width/2-width/2,0)
+            x=Math.max(8,Math.min(win.width-width-8,pt.x))
+            y=Math.max(8,pt.y-height-8)
+        }
+        background:Rectangle{
+            radius:12;color:win.surface;border.color:win.writerLine
+            Shade{blur:26;rise:8;strength:win.dark?.28:.11}
+            Shade{blur:3;rise:1;strength:.08}
+        }
+        contentItem:Column{spacing:2
+            Tool{
+                objectName:"cardMode-full";width:158;height:34;aligned:true;symbol:"t-full";text:"显示全文"
+                Accessible.checked:win.cardDisplayMode==="full"
+                tint:win.cardDisplayMode==="full"?win.accent:win.ink
+                fill:win.cardDisplayMode==="full"?(win.dark?"#335c94":"#e4eeea"):"transparent"
+                Glyph{anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;width:14;symbol:"check";visible:win.cardDisplayMode==="full";tint:win.accent}
+                onClicked:{win.cardDisplayMode="full";cardModePopup.close()}
+            }
+            Tool{
+                objectName:"cardMode-titles";width:158;height:34;aligned:true;symbol:"t-titles";text:"仅显示标题"
+                Accessible.checked:win.cardDisplayMode==="titles"
+                tint:win.cardDisplayMode==="titles"?win.accent:win.ink
+                fill:win.cardDisplayMode==="titles"?(win.dark?"#335c94":"#e4eeea"):"transparent"
+                Glyph{anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;width:14;symbol:"check";visible:win.cardDisplayMode==="titles";tint:win.accent}
+                onClicked:{win.cardDisplayMode="titles";cardModePopup.close()}
+            }
+            Tool{
+                objectName:"cardMode-checked";width:158;height:34;aligned:true;symbol:"t-checked";text:"仅显示勾选"
+                Accessible.checked:win.cardDisplayMode==="checked"
+                tint:win.cardDisplayMode==="checked"?win.accent:win.ink
+                fill:win.cardDisplayMode==="checked"?(win.dark?"#335c94":"#e4eeea"):"transparent"
+                Glyph{anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;width:14;symbol:"check";visible:win.cardDisplayMode==="checked";tint:win.accent}
+                onClicked:{win.cardDisplayMode="checked";cardModePopup.close()}
+            }
         }
     }
     Paper {
@@ -819,8 +897,9 @@ Rectangle {
             onVisibleChanged:requestPaint()
             onPaint:{
                 let c=getContext("2d");c.reset()
-                let k=Math.min(width/Math.max(1,desk.maxX),height/Math.max(1,desk.maxY))
-                c.translate((width-desk.maxX*k)/2,(height-desk.maxY*k)/2)
+                const spanX=Math.max(1,desk.maxX-desk.minX),spanY=Math.max(1,desk.maxY-desk.minY)
+                let k=Math.min(width/spanX,height/spanY)
+                c.translate((width-spanX*k)/2-desk.minX*k,(height-spanY*k)/2-desk.minY*k)
                 for(let t of desk.tiles()){
                     c.fillStyle=desk.colors[t.part.color]||desk.colors.blue
                     c.fillRect(t.homeX*k,t.homeY*k,t.width*k,Math.max(2,t.height*k))

@@ -597,18 +597,58 @@ QVariantList Session::sources() const{
 QVariantList Session::allFragments() const{
     if(!cachedFragments.isEmpty())return cachedFragments;
     QVariantList list;
+    // 入向引用计数（usage）：① 指向该 segment 的 reference 放置；② 其他非自身碎片
+    // title/body 中的 [[title]] / [[alias]] / [[title#L...]] 精确匹配；③ 其他碎片 compareTargets 包含该 sid。
+    QMap<QString,int> usage;
+    for(const auto &docId:lib.order)
+        for(const auto &pid:lib.docs[docId].order){
+            const auto &p=lib.parts.value(pid);
+            if(p.reference)usage[p.segment]++;
+        }
+    QMap<QString,QString> nameToSeg;
+    for(const auto &docId:lib.order)
+        for(const auto &pid:lib.docs[docId].order){
+            const auto &p=lib.parts.value(pid);
+            if(p.reference)continue;
+            const auto seg=p.segment;
+            nameToSeg[p.title.trimmed().toLower()]=seg;
+            const auto aliases=lib.meta("segments",seg).value("aliases").toArray();
+            for(const auto &av:aliases)nameToSeg[av.toString().trimmed().toLower()]=seg;
+        }
+    static const QRegularExpression linkRe(R"(\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\])");
+    for(const auto &docId:lib.order)
+        for(const auto &pid:lib.docs[docId].order){
+            const auto &p=lib.parts.value(pid);
+            if(p.reference)continue;
+            const auto text=p.title+"\n"+p.body;
+            auto it=linkRe.globalMatch(text);
+            while(it.hasNext()){
+                const auto name=it.next().captured(1).trimmed().toLower();
+                const auto seg=nameToSeg.value(name);
+                if(!seg.isEmpty()&&seg!=p.segment)usage[seg]++;
+            }
+        }
+    for(const auto &docId:lib.order)
+        for(const auto &pid:lib.docs[docId].order){
+            const auto &p=lib.parts.value(pid);
+            if(p.reference)continue;
+            const auto targets=lib.meta("segments",p.segment).value("compareTargets").toArray();
+            for(const auto &tv:targets)if(!tv.toString().isEmpty())usage[tv.toString()]++;
+        }
     for(const auto &docId:lib.order){
         const auto &doc=lib.docs[docId];
         for(const auto &pid:doc.order){
             const auto &p=lib.parts.value(pid);
             if(p.reference)continue;
+            const auto segMeta=lib.meta("segments",p.segment);
+            const auto fragKind=segMeta["kind"].toString();
             QStringList preview;
             for(const auto &line:p.body.split('\n')){
                 auto t=line.trimmed();
                 if(!t.isEmpty()){preview<<t;if(preview.size()>=4)break;}
             }
             // 引用缩略别名（Title Alias）。
-            const auto aliases=lib.meta("segments",p.segment).value("aliases").toArray().toVariantList();
+            const auto aliases=segMeta.value("aliases").toArray().toVariantList();
             // 最多 40 条非空逻辑行：多行 $$...$$ 归并为同一逻辑行，n 为起始 0-based 行号。
             QVariantList lines;
             {
@@ -639,7 +679,13 @@ QVariantList Session::allFragments() const{
             }
             list.append(QVariantMap{{"id",pid},{"sid",p.segment},{"docId",docId},{"docTitle",doc.title},
                 {"title",p.title},{"body",p.body.left(400)},{"previewLines",preview},
-                {"aliases",aliases},{"lines",lines}});
+                {"aliases",aliases},{"lines",lines},
+                {"kind",fragKind.isEmpty()?QString("text"):fragKind},
+                {"usage",usage.value(p.segment)},
+                {"workspaceId",lib.meta("documents",docId)["workspaceId"].toString()},
+                {"tags",QJsonArray::fromStringList(p.tags()).toVariantList()},
+                {"emptyBody",p.body.trimmed().isEmpty()},
+                {"compareTargets",segMeta.value("compareTargets").toArray().toVariantList()}});
         }
     }
     cachedFragments=list;
@@ -717,7 +763,10 @@ QVariantMap Session::view() const {
             for(const auto &a:std::as_const(list))all.append(a);
             v["formula"]=all.first();v["formulas"]=all;
         }
-        v["kind"]=s["kind"]; v["source"]=s["source"];
+        const auto kind=s["kind"].toString();
+        v["kind"]=kind.isEmpty()?QString("text"):kind;
+        v["compareTargets"]=s.value("compareTargets").toArray();
+        v["source"]=s["source"];
         v["context"]=part.context();
         v["extra"]=extra.contains(id);
         for(auto frame:frames)if(frame.toObject()["memberIds"].toArray().contains(id))
@@ -863,6 +912,7 @@ bool Session::apply(QString action,QVariantMap args){
         emit failed("来源已发生变化，请先核对原文，未覆盖现有内容");return false;
     }
     QString nextDoc, focus, recognizeId;
+    int removedCount=0;
     const auto previousSid=lib.parts.value(id).segment;
     const auto targetSid=lib.parts.value(a["target"].toString()).segment;
     const auto originalDoc=current;
@@ -920,7 +970,7 @@ bool Session::apply(QString action,QVariantMap args){
             }
             if(id==owner&&a.contains("kind")){
                 auto kind=a["kind"].toString();
-                require(QStringList{"text","formula","image","excerpt"}.contains(kind),"无效的碎片类型");
+                require(QStringList{"text","concept","compare","formula","image","excerpt"}.contains(kind),"无效的碎片类型");
                 auto sid=w.parts.value(owner).segment;
                 auto meta=w.meta("segments",sid);meta["kind"]=kind;
                 w.setMeta("segments",sid,meta);
@@ -1185,6 +1235,34 @@ bool Session::apply(QString action,QVariantMap args){
                 w.index["order"]=QJsonArray::fromStringList(w.order);
             }
             if(conceptIds.contains(current))nextDoc=targetDoc;
+        }else if(action=="batchRemoveFragments"){
+            QStringList ids;
+            for(auto val:a["ids"].toArray()){
+                auto s=val.toString().trimmed();
+                if(!s.isEmpty()&&!ids.contains(s))ids<<s;
+            }
+            for(const auto &pid:ids){
+                QString ownerDoc;
+                for(const auto &did:w.order){
+                    if(w.docs.value(did).order.contains(pid)){ownerDoc=did;break;}
+                }
+                if(ownerDoc.isEmpty())continue;
+                const auto part=w.parts.value(pid);
+                if(!part.reference){
+                    bool referenced=false;
+                    for(const auto &other:std::as_const(w.parts))
+                        if(other.id!=pid&&other.segment==part.segment){referenced=true;break;}
+                    if(referenced)continue;
+                    if(w.docs.value(ownerDoc).conceptPage()){
+                        int nonRef=0;
+                        for(const auto &dpid:w.docs.value(ownerDoc).order)
+                            if(!w.parts.value(dpid).reference)++nonRef;
+                        if(nonRef<=1)continue;
+                    }
+                }
+                w.remove(ownerDoc,pid);
+                ++removedCount;
+            }
         } else require(false,"操作不可用");
         if(action=="create"||action=="edit")bindClips(w,action=="edit"?id:focus);
         if((action=="create"||action=="edit")&&a.contains("color")){
@@ -1212,6 +1290,19 @@ bool Session::apply(QString action,QVariantMap args){
             }
             w.setMeta("segments",sid,seg);
         }
+        if((action=="create"||action=="edit")&&a.contains("compareTargets")){
+            auto sid=w.parts.value(action=="edit"?id:focus).segment;
+            auto seg=w.meta("segments",sid);
+            QJsonArray arr;
+            for(auto val:a["compareTargets"].toArray()){
+                auto s=val.toString().trimmed();
+                if(s.isEmpty()||arr.contains(s))continue;
+                arr.append(s);
+            }
+            if(arr.isEmpty())seg.remove("compareTargets");
+            else seg["compareTargets"]=arr;
+            w.setMeta("segments",sid,seg);
+        }
         if(!focus.isEmpty()&&a.contains("derivations"))w.setDerivations(focus,a["derivations"].toArray());
         if(action=="create"&&!focus.isEmpty()&&a["scatter"].toBool()){
             auto pos=w.meta("placements",focus);
@@ -1221,7 +1312,8 @@ bool Session::apply(QString action,QVariantMap args){
         if(!focus.isEmpty()&&a.contains("position")){
             const auto pt=a["position"].toObject();
             auto pos=w.meta("placements",focus);
-            pos["x"]=qMax(4.,pt["x"].toDouble());pos["y"]=qMax(4.,pt["y"].toDouble());
+            pos["x"]=qBound(-100000.,pt["x"].toDouble(),100000.);
+            pos["y"]=qBound(-100000.,pt["y"].toDouble(),100000.);
             pos["capture"]=Json{{"x",pos["x"]},{"y",pos["y"]}};
             if(a["scatter"].toBool())pos["scatterPos"]=pos["capture"].toObject();
             w.setMeta("placements",focus,pos);
@@ -1242,6 +1334,7 @@ bool Session::apply(QString action,QVariantMap args){
             rules->run("emitPlugin",{"document:saved",context});
         }
     }
+    if(ok&&action=="batchRemoveFragments")emit notice(QString("已清理 %1 条碎片").arg(removedCount));
     if(ok&&!copyOnly&&action=="create")emit createdCard();
     if(ok && !nextDoc.isEmpty())select(nextDoc);
     if(ok && !focus.isEmpty()&&!a["live"].toBool())emit reveal(focus);

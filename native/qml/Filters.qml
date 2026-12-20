@@ -18,7 +18,7 @@ Popup {
         }
         return [""].concat(names)
     }
-    readonly property var kinds:["","text","excerpt","formula","image"]
+    readonly property var kinds:testing?["","text","excerpt","formula","image"]:["","text","concept","compare"]
     readonly property var zones:[{id:"",title:"全部分类区"}].concat(win.dataSet.frames)
     readonly property var displayModes:["full","titles","checked"]
     function clear(){kind="";tag="";frame=""}
@@ -34,7 +34,7 @@ Popup {
     contentItem:Column {
         spacing:12
         Text{text:"筛选碎片";font.pixelSize:18;font.bold:true;color:win.ink}
-        Picker{id:types;objectName:"kindFilter";Accessible.name:"碎片类型";width:parent.width;model:["全部类型","思考笔记","阅读摘录","公式推导","图像资料"]}
+        Picker{id:types;objectName:"kindFilter";Accessible.name:"碎片类型";width:parent.width;model:testing?["全部类型","思考笔记","阅读摘录","公式推导","图像资料"]:["全部类型","思考笔记","概念学习","对比总结"]}
         Picker{id:tags;objectName:"tagFilter";Accessible.name:"概念";width:parent.width;model:panel.names.map(n=>n||"全部概念")}
         Picker{id:frames;objectName:"frameFilter";Accessible.name:"分类区";width:parent.width;model:panel.zones;textRole:"title"}
         Picker{id:displayMode;objectName:"displayMode";Accessible.name:"显示模式";width:parent.width;model:["显示全文","仅显示标题","仅显示勾选内容"]

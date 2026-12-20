@@ -65,8 +65,10 @@ Column {
     function pieces(s) {
         // 先保护 [[...]] 双链（可能内嵌 $$...$$），仅在其外侧按公式 / 插图切分；
         // 相邻纯文本（含双链）合并为同一段，保持段落与空白不被破坏。
+        // 围栏块（""" 代码、::: / ：：： 推导）优先整体切分，保护内部不被拆碎。
         const linkRe=/(\[\[[^\]\n]+\]\])/g
         const blockRe=/(\$\$[\s\S]*?\$\$|!\[[^\]]*\]\((?:\.\.\/)?assets\/[^)]+\))/
+        const fenceRe=/(^|\n)[ \t]*("""+|:::+|：：：+)[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g
         let out=[],text=""
         const flush=()=>{
             let v=text.trim()
@@ -76,7 +78,7 @@ Column {
             }
             text=""
         }
-        const scan=seg=>{
+        const scanInline=seg=>{
             for(let t of seg.split(blockRe)){
                 if(!t)continue
                 if(t.startsWith("$$")){flush();out.push({type:1,value:t.slice(2,-2)})}
@@ -84,21 +86,37 @@ Column {
                 else text+=t
             }
         }
+        const scan=seg=>{
+            const parts=seg.split(linkRe)
+            for(let i=0;i<parts.length;i++){
+                if(!parts[i])continue
+                if(i%2===1)text+=parts[i]
+                else scanInline(parts[i])
+            }
+        }
         let last=0,m
-        while((m=linkRe.exec(s))){
+        while((m=fenceRe.exec(s))){
             scan(s.slice(last,m.index))
-            text+=m[0]
+            flush()
+            if(m[2][0]==='"')out.push({type:3,value:m[3]})
+            else out.push({type:4,value:m[3]})
             last=m.index+m[0].length
         }
         scan(s.slice(last))
         flush()
         return out
     }
+    function derivationRows(s){
+        return String(s||"").split("\n").map(line=>{
+            const indented=/^[ \t]+/.test(line)
+            return {kind:indented?"reason":"eq",text:line.replace(/^[ \t]+/,"")}
+        })
+    }
     Repeater {
         model: content.pieces(content.body)
         Item {
             width: content.width
-            height: modelData.type===0?paragraph.implicitHeight:viewport.height
+            height: modelData.type===0?paragraph.implicitHeight:(modelData.type===1||modelData.type===2)?viewport.height:(modelData.type===3?codeView.height:derivView.height)
             readonly property string heading:modelData.type===0?(modelData.value.match(/^#{1,3}(?=\s)/)?.[0]||""):""
             Text {
                 id: paragraph
@@ -184,6 +202,72 @@ Column {
                 ScrollBar.horizontal:ScrollBar{
                     objectName:"mathScroll-"+content.lineNumber
                     height:11;policy:viewport.overflow?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
+                }
+            }
+            Flickable{
+                id:codeView
+                visible:modelData.type===3
+                width:parent.width
+                height:codeText.implicitHeight+18
+                contentWidth:Math.max(width,codeText.implicitWidth+18)
+                contentHeight:height
+                clip:true;interactive:codeText.implicitWidth+18>width
+                flickableDirection:Flickable.HorizontalFlick;boundsBehavior:Flickable.StopAtBounds
+                Rectangle{anchors.fill:parent;radius:8;color:win.dark?"#1e2427":"#f2f3ef";border.color:win.writerLine}
+                Text{
+                    id:codeText
+                    x:9;y:9
+                    text:modelData.value
+                    font.family:"Consolas"
+                    font.pixelSize:Math.round(content.scaled*.92)
+                    color:win.ink
+                    textFormat:Text.PlainText
+                    wrapMode:Text.NoWrap
+                    lineHeight:1.5
+                }
+                ScrollBar.horizontal:ScrollBar{height:9;policy:codeText.implicitWidth+18>codeView.width?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff}
+            }
+            Column{
+                id:derivView
+                visible:modelData.type===4
+                width:parent.width
+                spacing:3
+                Repeater{
+                    model:content.derivationRows(modelData.value)
+                    delegate:Item{
+                        width:derivView.width
+                        height:modelData.kind==="reason"?reasonRow.height:eqImage.height
+                        Image{
+                            id:eqImage
+                            visible:modelData.kind==="eq"&&!!modelData.text
+                            anchors.horizontalCenter:parent.horizontalCenter
+                            source:modelData.kind==="eq"&&modelData.text.trim()?win.math(modelData.text,false,content.ink):""
+                            width:Math.min(parent.width,implicitWidth*content.px/32)
+                            height:implicitWidth?width*implicitHeight/implicitWidth:0
+                            mipmap:true;fillMode:Image.PreserveAspectFit
+                        }
+                        Column{
+                            id:reasonRow
+                            visible:modelData.kind==="reason"
+                            width:parent.width
+                            spacing:0
+                            Text{
+                                anchors.horizontalCenter:parent.horizontalCenter
+                                text:"↓";font.pixelSize:content.scaled;color:win.muted;textFormat:Text.PlainText
+                            }
+                            Text{
+                                width:parent.width
+                                horizontalAlignment:Text.AlignHCenter
+                                text:content.html(modelData.text)
+                                font.pixelSize:Math.round(content.scaled*.86)
+                                color:win.muted
+                                textFormat:Text.StyledText
+                                wrapMode:Text.Wrap
+                                linkColor:win.link
+                                onLinkActivated:link=>{content.linkUnderMouse=true;Qt.callLater(content.releaseLink);win.openLink(link)}
+                            }
+                        }
+                    }
                 }
             }
         }
