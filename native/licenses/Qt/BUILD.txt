@@ -1,0 +1,28 @@
+Qt 6.8.3 corresponding sources for Folio Native R12 Windows x64
+The included archives are upstream sources with build scripts. No Folio patches.
+Folio uses the prebuilt Qt Project windows desktop 6.8.3 win64_mingw release
+archives qtbase, qtdeclarative and qtsvg with the MinGW 13.1.0 x64 toolchain.
+The SDK SPDX files describe the Qt build. See the application components.json
+for actual redistributed file digests. The SDK SBOM SHA1 entries can differ
+from installed binaries. qconfig.pri and qmodule.pri capture SDK feature choices.
+
+To build an ABI-compatible replacement, extract all three archives. Use a
+Windows developer shell with MinGW 13.1 x64, CMake, Ninja, Python and Perl
+in PATH. Example from a short writable work directory with the extracted trees:
+mkdir build-base
+cd build-base
+..\qtbase-everywhere-src-6.8.3\configure.bat -opensource -confirm-license -release -shared -platform win32-g++ -nomake examples -nomake tests -prefix C:/QtReplacement
+cmake --build . --parallel 4
+cmake --install .
+cd ..
+cmake -S qtdeclarative-everywhere-src-6.8.3 -B build-declarative -G Ninja -DCMAKE_PREFIX_PATH=C:/QtReplacement -DCMAKE_INSTALL_PREFIX=C:/QtReplacement -DCMAKE_BUILD_TYPE=Release
+cmake --build build-declarative --parallel 4
+cmake --install build-declarative
+cmake -S qtsvg-everywhere-src-6.8.3 -B build-svg -G Ninja -DCMAKE_PREFIX_PATH=C:/QtReplacement -DCMAKE_INSTALL_PREFIX=C:/QtReplacement -DCMAKE_BUILD_TYPE=Release
+cmake --build build-svg --parallel 4
+cmake --install build-svg
+Match the SDK features for private interfaces or rebuild the affected modules
+together. See https://doc.qt.io/qt-6.8/windows-building.html . Distribute
+the compatible replacement DLLs, plugins and QML with their original relative
+paths, e.g. using windeployqt in a clean copy of the application directory.
+This describes a compatible rebuild, not byte-identical reproduction.

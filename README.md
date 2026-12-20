@@ -1,5 +1,7 @@
 # 拾序 Folio
 
+这个分支用于 Windows 原生版 R12 的开发与评审。构建、测试和许可说明见 [native/README.md](native/README.md)。[main 分支](https://github.com/haehe/folio/tree/main) 保留原来的 Electron 版本。
+
 拾序是一款面向 Windows x64 的本地研究笔记工作台。读论文时，先把摘录、图表和推导记成碎片，再拖动卡片拼成文章。一段定义可以在多篇笔记中引用，修改定义会同步到各处。
 
 ## 交接文档

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.24)
+project(Observer LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick Test)
+qt_standard_project_setup()
+add_library(observer MODULE core-observer.cpp)
+target_compile_options(observer PRIVATE -O0)
+target_link_libraries(observer PRIVATE Qt6::Quick Qt6::Test Qt6::GuiPrivate psapi)

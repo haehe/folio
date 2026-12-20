@@ -1,0 +1,713 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+import QtCore
+
+ApplicationWindow {
+    id: win
+    width: testing?1600:1480
+    height: testing?1000:950
+    minimumWidth:360;minimumHeight:440
+    title: "拾序 Folio  ·  "+dataSet.title+"  —  "+store.folder.split("/").pop()
+    property var placement
+    property var pdfPlacement
+    Shortcut{sequence:"F11";enabled:win.active&&!testing;onActivated:win.placement.toggle()}
+    onDetachedChanged:{
+        if(!ready)return
+        if(detached){
+            if(testing){pdfWindow.x=-4300;pdfWindow.show()}
+            else pdfPlacement.showOn(win)
+        }else {
+            pdfWindow.hide()
+            if(visible&&dataSet.pdf?.path){manuscript=false;advanced=false;main.boardOnly=false}
+        }
+    }
+    onVisibleChanged:if(ready&&!visible&&detached)detached=false
+    Shortcut{sequence:"Ctrl+Shift+P";enabled:win.free&&!!win.dataSet.pdf?.path;onActivated:win.detached=!win.detached}
+    property bool allowQueuedExit:false
+    onClosing:e=>{
+        if(editor.visible&&editor.composing){e.accepted=false;win.notify("请先完成当前输入");return}
+        if(formulaReview.dirty){e.accepted=false;formulaReview.discard=true;return}
+        if(inspector.dirty){e.accepted=false;win.notify("请先保存或放弃引用修改");return}
+        if(conceptPage.editing||editor.deriving){e.accepted=false;win.notify("请先保存或取消当前编辑");return}
+        if(editor.visible&&editor.snapshot()!==editor.initial&&!editor.flushPage()){
+            e.accepted=false
+            editor.discard=true
+            win.notify("编辑尚未保存，请先保存或放弃修改")
+        }else if(store.queued>0&&!allowQueuedExit){
+            e.accepted=false
+            if(!exitQueue.visible)exitQueue.open()
+        }
+    }
+    Popup{
+        id:exitQueue;modal:true;focus:true;anchors.centerIn:parent;padding:20
+        width:Math.min(370,win.width-32);background:Paper{lift:true}
+        contentItem:Column{spacing:16
+            Text{width:parent.width;wrapMode:Text.Wrap;color:win.ink;text:"退出会停止尚未完成的识别。原图已保存，可以稍后重新识别。"}
+            Row{spacing:10
+                Tool{text:"继续识别";onClicked:exitQueue.close()}
+                Tool{objectName:"exitWithQueue";text:"退出";onClicked:{
+                    win.allowQueuedExit=true
+                    try{win.close()}finally{win.allowQueuedExit=false}
+                }}
+            }
+        }
+    }
+    font.family: Qt.platform.os==="windows" ? "Segoe UI":"PingFang SC"
+    font.pixelSize: prefs.fontSize
+    readonly property real fontScale:prefs.fontSize/14
+    property var dataSet: store.view
+    property bool dark: !testing && prefs.dark
+    property bool reduced: reduceMotion||(!testing&&prefs.reduced)
+    property bool titlesOnly:false
+    readonly property var filtered:{
+        if(!filters.active)return dataSet.items
+        const zone=dataSet.frames.find(f=>f.id===filters.frame)
+        return dataSet.items.filter(p=>(!filters.kind||p.kind===filters.kind)&&
+            (!filters.tag||p.concepts.some(n=>n===filters.tag||n.startsWith(filters.tag+"/")))&&
+            (!zone||zone.memberIds.includes(p.id)))
+    }
+    function plan(items){
+        const positions=dataSet.items.map(p=>({id:p.id,sid:p.sid,x:p.x,y:p.y,groupId:p.groupId}))
+        return author.run("chapters",[positions,dataSet.links,dataSet.frames,items.map(p=>p.id)])||[]
+    }
+    function inspect(p){if(p)inspector.begin(p)}
+    function trace(r){
+        if(inspector.dirty)return
+        let owner=dataSet.items.find(p=>p.sid===r.sid)
+        const trail=owner&&inspector.visible?inspector.stack.concat([inspector.part]):[]
+        if(!owner){side.go(r.doc,r.source);owner=dataSet.items.find(p=>p.id===r.source)}
+        if(!owner){notify("未找到引用来源");return}
+        inspector.begin(owner,trail,r.sourceLine)
+        if(!r.whole&&r.sourceLine<0)notify("来源行已变化，已打开原文")
+    }
+    function source(p){
+        if(p.reference){side.go(p.owner,p.ownerId);return}
+        const src=p.source
+        if(src?.type==="web"&&/^https?:\/\//i.test(src.path)){Qt.openUrlExternally(src.path);return}
+        if(src?.path&&src.path===dataSet.pdf?.path){
+            manuscript=false;advanced=false;mode=0;reader.jump(src.page||1,src.rect)
+        }else if(src?.path)notify("来源 "+src.path)
+    }
+    property bool advanced: false
+    property bool scatter: false
+    property int mode: 0
+    property bool manuscript: false
+    property bool folded: false
+    property bool drawer: false
+    property bool catalog:false
+    readonly property real dockWidth:study.visible&&study.docked?study.width:searchPane.visible&&searchPane.docked?searchPane.width:0
+    function hideSidePanels(){
+        if(study.visible)study.close()
+        if(searchPane.visible)searchPane.close()
+    }
+    function findInLibrary(){
+        if(searchPane.visible){searchPane.close();return}
+        if(!overlaySide&&!drawer){searchPane.show();return}
+        if(study.visible)study.close()
+        keyboardRail=true;folded=false;drawer=overlaySide
+        afterPage(()=>{side.search();keyboardRail=false})
+    }
+    function goToPaper(){
+        catalog=false;drawer=false
+        if(!dataSet.pdf?.path){pdfDialog.open();return}
+        if(detached){pdfWindow.raise();pdfWindow.requestActivate();return}
+        if(!solo&&reader.visible){hidePaper();return}
+        advanced=false;manuscript=false;reading.quiet=false;main.boardOnly=false
+        reader.forceActiveFocus()
+    }
+    function hidePaper(){
+        if(mode===1)manuscript=true
+        else {advanced=true;manuscript=false}
+    }
+    function showView(next){
+        if(catalog)catalog=false
+        if(manuscript&&next!==1){
+            manuscript=false;advanced=true
+            if(!testing&&views.value("canvas-"+dataSet.id,"")==="scatter")scatter=true
+            board.reset()
+        }
+        mode=next
+        if(next===0)board.forceActiveFocus()
+    }
+    property real ratio: 0.491
+    property int bar: !narrow&&height<=870?50:56
+    readonly property bool narrow: width<=800
+    readonly property bool overlaySide: width<(manuscript?651:1100)
+    property bool detached:false
+    readonly property bool solo: reading.quiet||detached||advanced||manuscript||!dataSet.pdf?.path
+    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&pet.online)sendFocus.restart()}
+    Window{
+        id:pdfWindow;title:"原文   "+(win.dataSet.pdf?.label||"")
+        palette:win.palette
+        objectName:"independentPdf"
+        transientParent:null
+        width:760;height:940
+        Shortcut{sequence:"Ctrl+Shift+P";enabled:win.detached;onActivated:win.detached=false}
+        Shortcut{sequence:"F11";enabled:pdfWindow.active&&!testing;onActivated:win.pdfPlacement.toggle()}
+        Shortcut{sequence:"Ctrl+Return";enabled:win.detached&&win.free&&!!reader.selection;onActivated:reader.capture()}
+        minimumWidth:360;minimumHeight:440;color:win.bed
+        onClosing:e=>{
+            // Redock a live reader. During application quit Qt also sends Close
+            // to previously shown, hidden windows. Vetoing that cancels quit.
+            if(win.detached&&win.visible&&pdfWindow.visible){
+                e.accepted=false
+                win.detached=false
+            }else e.accepted=true
+        }
+    }
+    readonly property color surface:dark?"#2b2b2b":"#ffffff"
+    readonly property color soft:dark?"#333333":"#f2f3f1"
+    readonly property color writerInk:dark?"#dedede":"#252826"
+    readonly property color writerMuted:dark?"#adadad":"#70736e"
+    readonly property color writerLine:dark?"#373737":"#e6e7e4"
+    readonly property color sidebar: dark?"#080808":"#efefeb"
+    readonly property color tools: dark?"#131313":"#fafaf8"
+    readonly property color canvas: dark?"#0e0e0e":"#f5f5f1"
+    readonly property color bed: dark?"#171717":"#e6e7e2"
+    readonly property color card: dark?"#1b1b1b":"#ffffff"
+    readonly property color ink: dark?"#f2f2f2":"#252826"
+    readonly property color muted: dark?"#aaaaaa":"#62645f"
+    readonly property color graphite: dark?"#ababab":"#555955"
+    readonly property color line: dark?"#303030":"#dedfd9"
+    readonly property color accent: dark?"#76adff":"#3569bf"
+    readonly property color link: dark?accent:"#37675e"
+    readonly property color hover: dark?"#343434":"#e5e6e1"
+    readonly property color selected: dark?"#152c4c":"#fffefa"
+    readonly property var ease: [.22,.75,.22,1,1,1]
+    property bool magnet: testing || prefs.magnet
+    color:tools
+    palette.text: ink; palette.buttonText: ink; palette.windowText: ink; palette.base: card
+    palette.window:tools; palette.highlight:accent; palette.button:hover
+    palette.placeholderText:muted;palette.highlightedText:dark?"#080808":"#ffffff"
+    Settings {id:prefs; category:"reading"; property bool dark:false; property bool magnet:true;property bool reduced:false;property int rowRadius:2;property real spacingScale:1;property int writerWidth:540;property bool writerWide:false
+        property int fontSize:14
+        property bool defaultFold:false
+        property bool continuous:false
+        property bool knowledgeTray:true
+        property bool autoFormula:false
+        property string backend:"auto"
+        property bool avoidEdges:true
+        property bool extension:false
+        property bool palette:false
+        property bool releasesAtStartup:false
+        property bool preRelease:true
+        property string mirror:""
+        property bool hfMirror:false
+    }
+    readonly property var extensions:author.run("install",[prefs.extension])||({})
+    property string openPanel:""
+    onExtensionsChanged:if(!prefs.extension)openPanel=""
+    function invoke(slot,id,sid){
+        let response=store.plugin(slot,id,sid||"")
+        if(response?.copy)store.copyText(response.copy)
+        else if(response)notify(response)
+        return response||""
+    }
+    Connections{
+        target:store
+        function onOptionsChanged(){if(win.ready){prefs.backend=store.backend;prefs.autoFormula=store.autoPromote;prefs.avoidEdges=store.avoidEdges}}
+    }
+    property int rowRadius:testing?2:Math.max(0,Math.min(6,prefs.rowRadius))
+    onRowRadiusChanged:if(ready&&!testing)prefs.rowRadius=rowRadius
+    Settings {id:views;category:store.profile+"/views"}
+    property bool ready:false
+    function savedMode(id){return testing?(id==="position-reading"?0:1):Number(views.value(id,id==="transformer"?0:1))}
+    property var testCanvas:({})
+    function restoreCanvas(id){
+        const state=testing?testCanvas[id]:views.value("canvas-"+id,"knowledge")
+        scatter=state==="scatter";advanced=scatter||state==="knowledge"
+    }
+    function switchCanvas(state){
+        if(testing)testCanvas[dataSet.id]=state
+        else views.setValue("canvas-"+dataSet.id,state)
+        restoreCanvas(dataSet.id)
+        manuscript=false;mode=0;board.reset();board.selected="";board.forceActiveFocus()
+    }
+    Component.onCompleted:{
+        if(testing){prefs.writerWide=false;prefs.writerWidth=540;x=-4800;y=0;show()}
+        else{
+            placement=desktopWindows.attach(win,false)
+            pdfPlacement=desktopWindows.attach(pdfWindow,true)
+            placement.showOn(null)
+            folded=prefs.defaultFold;reader.continuous=prefs.continuous
+            store.autoPromote=prefs.autoFormula;store.avoidEdges=prefs.avoidEdges;store.backend=prefs.backend
+            if(prefs.releasesAtStartup)services.check(prefs.preRelease,prefs.mirror)
+        }
+        restoreCanvas(dataSet.id);mode=savedMode(dataSet.id);side.show(dataSet.concept,false);ready=true
+        Qt.callLater(side.revealCurrent)
+        Qt.callLater(()=>{editor.recover();if(wakeRequest.action&&win.free)study.wakeup(wakeRequest.action,wakeRequest)})
+    }
+    onModeChanged:{if(ready&&pet.online)sendFocus.restart();if(ready&&!testing&&mode!==2)views.setValue(dataSet.id,mode);if(ready)inspector.close()}
+    onReducedChanged:if(ready&&!testing)prefs.reduced=reduced
+    onDarkChanged: if(!testing)prefs.dark=dark
+    onMagnetChanged: if(!testing)prefs.magnet=magnet
+    onOverlaySideChanged: drawer=false
+    function math(latex,inline,tone){return "image://graphic/"+(inline?"inline/":"math/")+(tone||ink).toString().slice(-6)+"/"+encodeURIComponent(latex)}
+    property bool keyboardRail:false
+    function toggle(keyboard){
+        if(reading.quiet)reading.quiet=false
+        keyboardRail=!!keyboard
+        if(overlaySide)drawer=!drawer;else folded=!folded
+        if(drawer||(!overlaySide&&!folded))Qt.callLater(side.search)
+        else board.forceActiveFocus()
+        Qt.callLater(()=>keyboardRail=false)
+    }
+    // A reload may keep the same path and document id. A queued gesture still
+    // belongs to the original incarnation of that page.
+    property int libraryEpoch:0
+    function afterPage(action){
+        const epoch=libraryEpoch, doc=dataSet.id
+        Qt.callLater(()=>{
+            if(ready&&epoch===libraryEpoch&&doc===dataSet.id)action()
+        })
+    }
+    function nextWriter(){
+        afterPage(()=>{if(free)win.edit(null)})
+    }
+    function edit(p,kind,rect,body,position){hideSidePanels();catalog=false;toast.close();editor.begin(p,kind||"text",rect,body,position)}
+    function focusCard(id){
+        if(!id)return
+        catalog=false
+        if(filters.active&&!filtered.some(p=>p.id===id))filters.clear()
+        if(advanced&&!board.groups.some(g=>g.some(p=>p.id===id)))advanced=false
+        mode=0;manuscript=false;board.selected=id
+        afterPage(()=>{if(board.selected===id){board.layout();board.locate(id)}})
+    }
+    function updateView(){catalog=false;filters.clear();titlesOnly=false;inspector.close();side.show(dataSet.concept,false);drawer=false;restoreCanvas(dataSet.id);manuscript=false;board.reset();board.selected="";mode=savedMode(dataSet.id);Qt.callLater(side.revealCurrent)}
+    function removeItem(p){
+        if(!p)return
+        if(!p.reference&&p.usage){notify("此碎片仍有 "+p.usage+" 处引用，请先移除引用");return}
+        removal.target=p;removal.open()
+    }
+    readonly property bool free:!searchPane.visible&&!draftShelf.visible&&!optionsPage.visible&&!study.visible&&!inspector.visible&&!filters.visible&&!board.modalOpen&&!drawer&&!conceptPage.editing&&!editor.visible&&!formulaReview.visible&&!connection.visible&&!vaultPopup.visible&&!removal.visible&&!reader.searching&&!more.visible
+    function conceptFor(url){
+        let key=decodeURIComponent(url.slice(6)).split("#")
+        let name=key[0].trim(),sheetName=key[1]?.trim()||name
+        let doc=dataSet.docs.find(d=>d.concept&&d.title.toLowerCase()===name.toLowerCase())
+        let sheet=doc?.sheets.find(s=>s.title.toLowerCase()===sheetName.toLowerCase())
+        return {doc:doc,sheet:sheet,name:name,sheetName:sheetName}
+    }
+    function showSheet(name){
+        mode=1;drawer=false;advanced=false;manuscript=false
+        conceptPage.activate(name)
+    }
+    function openLink(url){
+        clearPreview()
+        if((editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
+        let result=conceptFor(url)
+        if(result.sheet)store.select(result.doc.id)
+        else if(!store.apply("openSheet",{title:result.name,sheet:result.sheetName}))return
+        updateView();showSheet(result.sheetName)
+    }
+    function clearPreview(item){
+        if(item&&tip.owner!==item)return
+        tip.owner=null
+        tipTitle.text="";tipText.text=""
+    }
+    function previewLink(url,item,pos){
+        if(!url){clearPreview(item);return}
+        let r=conceptFor(url)
+        if(!r.doc){clearPreview();return}
+        let p=pos?item.mapToItem(tip.parent,pos.x,pos.y):item.mapToItem(tip.parent,0,0)
+        tipTitle.text=r.name+(r.sheetName!==r.name?"   /   "+r.sheetName:"")
+        tipText.text=r.sheet?.body?.split("\n").filter(s=>s.trim()).slice(0,3).join("\n")||"尚无正文"
+        tip.anchorPoint=p
+        tip.owner=item
+    }
+    onActiveChanged:if(ready&&!active){clearPreview();editor.flushPage();comparison.close()}
+    onWidthChanged:if(ready)clearPreview()
+    onHeightChanged:if(ready)clearPreview()
+    function notify(message){toastText.text=message;toast.open();dismiss.restart()}
+    Connections {
+        target:store
+        function onLibraryChanged(){
+            win.libraryEpoch++
+            win.hideSidePanels();win.catalog=false
+            comparison.close()
+            editor.libraryReplaced()
+            board.cancel()
+            Qt.callLater(editor.recover)
+        }
+        function onNotice(message){win.notify(message)}
+        function onFailed(message){win.notify(message)}
+        function onReveal(placement){if(!searchPane.adding)win.focusCard(placement)}
+        function onDiskChanged(){
+            // Watcher events are debounced in Session. Check twice so that a
+            // newly opened editor or mouse grab cannot lose its working copy.
+            if(!win.canRefresh())return
+            const folder=store.folder,id=win.dataSet.id
+            win.afterPage(()=>{
+                if(!win.canRefresh()||folder!==store.folder||id!==win.dataSet.id)return
+                if(store.manage("reload","","","")){
+                    if(id!==win.dataSet.id)win.updateView()
+                    else side.show(win.dataSet.concept,false)
+                    win.notify("已载入外部修改")
+                }
+            })
+        }
+    }
+    function canRefresh(){return store.stale&&ready&&free&&!store.queued&&!board.dragging&&!board.wire&&!board.frameDrag&&!split.activeDrag&&!pdfDialog.visible&&!exportDialog.visible}
+    FileDialog { id:pdfDialog; nameFilters:["PDF (*.pdf)"];onAccepted: {store.attach(selectedFile);win.advanced=false;win.manuscript=false;win.drawer=false} }
+    FolderDialog {id:exportDialog;title:"选择导出位置，将新建文档文件夹";onAccepted:store.exportNote(selectedFolder,win.plan(win.dataSet.items))}
+    function undo(redo){let old=dataSet.id;store.undo(redo);if(old!==dataSet.id)updateView()}
+    readonly property bool typing:!!activeFocusItem&&activeFocusItem.hasOwnProperty("cursorPosition")
+    Shortcut {sequence:"Ctrl+Shift+F";enabled:win.free&&!win.dataSet.concept;onActivated:filters.show()}
+    Shortcut {sequence:"Alt+Return";enabled:win.free&&board.visible&&!!board.selected;onActivated:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
+    Shortcut {sequence:"Ctrl+Z";enabled:win.free&&!win.typing;onActivated:win.undo(false)}
+    Shortcut {sequences:["Ctrl+Y","Ctrl+Shift+Z"];enabled:win.free&&!win.typing;onActivated:win.undo(true)}
+    Shortcut {sequence:"Ctrl+N";enabled:win.free;onActivated:if(win.catalog)editor.begin(null,"concept");else win.edit(null)}
+    Shortcut {sequence:"N";enabled:win.free&&!win.typing;onActivated:if(win.catalog)editor.begin(null,"concept");else win.edit(null)}
+    Shortcut {sequence:"Ctrl+K";enabled:win.free||win.drawer;onActivated:win.findInLibrary()}
+    Shortcut {sequence:"Ctrl+\\";enabled:win.free||win.drawer;onActivated:win.toggle(true)}
+    Shortcut {sequence:"Ctrl+O";enabled:win.free;onActivated:pdfDialog.open()}
+    Shortcut {sequence:"Ctrl+Return";enabled:!win.detached&&win.free&&reader.visible&&!!reader.selection;onActivated:reader.capture()}
+    readonly property bool article:mode===1&&!dataSet.concept
+    // Animate deliberate fold/unfold actions only. Monitor changes, F11 and
+    // window resizes must use the new split immediately for painting and input.
+    property real railReveal:folded||reading.quiet?0:1
+    readonly property real rail:overlaySide?0:railReveal*Math.max(218,Math.min(262,width*.148))
+    Behavior on railReveal {enabled:!win.keyboardRail&&!win.reduced;NumberAnimation {duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
+    Rectangle {z:5;anchors.fill:parent;visible:drawer&&overlaySide;color:"#40131512";MouseArea{anchors.fill:parent;onClicked:drawer=false}}
+    ConceptCatalog{x:win.rail;width:parent.width-x;height:parent.height;visible:win.catalog;enabled:!win.drawer;z:4}
+    Library {
+        id: side; z:6;height:parent.height;width:win.overlaySide?238:Math.max(218,Math.min(262,win.width*.148))
+        x: win.overlaySide?(win.drawer?0:-width):win.rail-width
+        enabled:!editor.visible&&(win.overlaySide?win.drawer:!win.folded)
+        Behavior on x {enabled:win.overlaySide&&!win.keyboardRail&&!win.reduced; NumberAnimation{duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
+    }
+    Item {
+        id: main
+        readonly property bool stacked:win.narrow&&!win.solo&&!editor.pageOpen
+        property bool boardOnly:false
+        onStackedChanged:boardOnly=false
+        y:stacked&&boardOnly?-reader.height:0
+        Behavior on y{enabled:main.stacked&&!win.reduced;NumberAnimation{duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
+        x:win.rail;width:parent.width-x-win.dockWidth;height:parent.height;enabled:!win.catalog&&!(win.drawer&&win.overlaySide)
+        Reader {
+            id:reader
+            parent:win.detached?pdfWindow.contentItem:main
+            visible:win.detached||(!editor.pageOpen&&!win.solo)
+            width:win.detached?pdfWindow.width:win.narrow?main.width:Math.round((main.width-1)*win.ratio)
+            height:win.detached?pdfWindow.height:win.narrow?Math.max(340,Math.min(main.height*.88,900,win.bar+24+(width-24)*1.414)):main.height
+        }
+        Rectangle {
+            visible:!editor.pageOpen&&!win.solo&&!win.narrow
+            width:1;x:reader.width;height:main.height;color:win.line;z:4
+            Rectangle{width:4;height:34;anchors.centerIn:parent;radius:2;color:split.containsMouse?win.accent:win.muted;opacity:.48}
+            MouseArea {
+                id:split
+                objectName:"splitter"
+                property real prev
+                property real start
+                property bool activeDrag:false
+                width:10;height:parent.height;anchors.centerIn:parent
+                cursorShape:Qt.SplitHCursor;hoverEnabled:true;activeFocusOnTab:true
+                onPressed: mouse=>{forceActiveFocus();activeDrag=true;prev=win.ratio;start=mapToItem(main,mouse.x,0).x}
+                onPositionChanged: mouse=>{if(activeDrag)win.ratio=Math.max(.4,Math.min(.6,prev+(mapToItem(main,mouse.x,0).x-start)/main.width))}
+                onReleased:activeDrag=false
+                onCanceled:{if(activeDrag)win.ratio=prev;activeDrag=false}
+                onDoubleClicked:{win.ratio=.491;activeDrag=false}
+                Accessible.role:Accessible.Separator;Accessible.name:"调整原文与画布宽度"
+                preventStealing:true
+                Keys.onPressed: event=>{
+                    if(event.key===Qt.Key_Escape && activeDrag){win.ratio=prev;activeDrag=false}
+                    if(event.key===Qt.Key_Home)win.ratio=.4
+                    if(event.key===Qt.Key_End)win.ratio=.6
+                    if(event.key===Qt.Key_Left||event.key===Qt.Key_Right)
+                        win.ratio=Math.max(.4,Math.min(.6,win.ratio+(event.key===Qt.Key_Left?-1:1)*(event.modifiers&Qt.ShiftModifier?.05:.01)))
+                }
+            }
+        }
+        Item {
+            id: right
+            x:editor.pageOpen||win.solo||win.narrow?0:reader.width+1;y:main.stacked?reader.height:0
+            width:parent.width-x;height:main.stacked?parent.height:parent.height-y
+            Rectangle {
+                width:parent.width;height:win.bar;color:editor.pageOpen&&win.dark?"#242424":win.tools
+                Rectangle{anchors.bottom:parent.bottom;width:parent.width;height:1;color:win.line}
+                Row {
+                    id:leading;anchors.verticalCenter:parent.verticalCenter;x:width>0?10:0;visible:win.solo&&!editor.pageOpen
+                    Tool {symbol:"side";hint:"文库";visible:win.rail===0;onClicked:win.toggle()}
+                    Tool {visible:win.advanced&&!win.article&&!tabs.tight&&win.rail>0;symbol:"side";hint:"收起文库";onClicked:win.toggle()}
+                    Text {visible:right.width>600;text:win.dataSet.title;font.weight:Font.DemiBold;font.pixelSize:13;width:Math.min(implicitWidth,Math.max(0,right.width/2-190));elide:Text.ElideRight;anchors.verticalCenter:parent.verticalCenter;color:win.ink;textFormat:Text.PlainText}
+                }
+                Rectangle {
+                    id:tabs;objectName:"viewTabs";visible:!editor.pageOpen
+                    readonly property bool tight:right.width<530
+                    x:win.solo?Math.max(leading.x+leading.width+2,Math.round((parent.width-width)/2)):tight?10:22
+                    anchors.verticalCenter:parent.verticalCenter
+                    height:33;width:tabButtons.width+6;radius:10;color:win.dark?"#242424":"#e9eae6"
+                    Rectangle{
+                        y:3;height:27;radius:7;color:win.dark?"#3b3b3b":"white"
+                        x:3+(win.mode===0?0:first.width+(win.mode===2?second.width:0))
+                        width:win.mode===0?first.width:second.width
+                        Behavior on x {NumberAnimation{duration:win.reduced?0:175;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
+                        Behavior on width {NumberAnimation{duration:win.reduced?0:175}}
+                    }
+                    Row {
+                        id:tabButtons;x:3;y:3
+                        Tool{id:first;objectName:"boardTab";width:tabs.tight?72:85;height:27;text:"碎片画布";size:13;Accessible.checked:win.mode===0;tint:win.mode===0?win.ink:win.muted;onClicked:win.showView(0)}
+                        Tool{id:second;objectName:"readingTab";width:tabs.tight?42:59;height:27;text:"成文";size:13;Accessible.checked:win.mode===1;tint:win.mode===1?win.ink:win.muted;onClicked:win.showView(1)}
+                        Tool{objectName:"historyTab";width:second.width;height:27;text:"回溯";size:13;Accessible.checked:win.mode===2;tint:win.mode===2?win.ink:win.muted;onClicked:win.showView(2)}
+                    }
+                }
+                Tool{
+                    objectName:"stackToggle";visible:main.stacked;inset:right.width<380?3:8;anchors.verticalCenter:parent.verticalCenter
+                    x:tabs.x+tabs.width+7;text:main.boardOnly?"显示原文":"收起原文";size:13
+                    onClicked:main.boardOnly=!main.boardOnly
+                }
+                WheelHandler{
+                    enabled:main.stacked;target:null;onWheel:e=>{
+                        if(e.angleDelta.y)main.boardOnly=e.angleDelta.y<0
+                    }
+                }
+                Row {
+                    anchors.verticalCenter:parent.verticalCenter;anchors.right:parent.right;anchors.rightMargin:tabs.tight?8:18;spacing:6
+
+                    Repeater{model:win.extensions.toolbar||[]
+                        Tool{visible:right.width>780;text:modelData.title;onClicked:win.invoke("toolbar",modelData.id)}
+                    }
+                    Tool{objectName:"toggleTools";visible:!editor.pageOpen&&board.compact&&win.mode===0;text:"工具";inset:4;size:13
+                        hint:board.showTools?"收起画布工具":"显示画布工具";Accessible.checked:board.showTools
+                        tint:board.showTools?win.accent:win.ink;fill:board.showTools?win.hover:"transparent"
+                        onClicked:board.showTools=!board.showTools}
+                    Tool {visible:editor.pageOpen;objectName:"writerNew";symbol:"plus";text:right.width>430?"新建碎片":"";hint:"新建碎片";inset:12;tint:"#f1f6ff";fill:win.dark?"#2c64bc":"#3469bf";onClicked:{if(editor.finish())win.nextWriter()}}
+                    Tool {visible:!editor.pageOpen;objectName:"newCard";symbol:"plus"
+                        fill:win.advanced&&win.mode!==1?(win.dark?"#345e99":"#315f56"):"transparent"
+                        tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片";onClicked:win.edit(null)}
+                    Rectangle{visible:!editor.pageOpen&&win.article&&right.width>760;width:1;height:18;y:7;color:win.line}
+                    Tool {objectName:"filterButton";visible:!win.dataSet.concept&&(editor.pageOpen||win.article||win.advanced||filters.active||win.titlesOnly)&&right.width>570;text:editor.pageOpen?"筛选":""
+                        symbol:"filter";hint:"筛选碎片";tint:filters.active||win.titlesOnly?win.accent:win.ink;onClicked:filters.show()}
+                    Tool{objectName:"readNotes";visible:!editor.pageOpen&&win.article&&!reading.quiet&&right.width>670;symbol:"margin";hint:reading.notes?"隐藏旁注":"显示旁注";tint:reading.notes?win.link:win.muted;onClicked:reading.notes=!reading.notes}
+                    Tool{objectName:"pageExport";visible:!editor.pageOpen&&win.article&&right.width>830;symbol:"export";hint:"导出文档";onClicked:exportDialog.open()}
+                    Tool{objectName:"readFocus";visible:!editor.pageOpen&&win.article&&(right.width>930||reading.quiet);symbol:"fit";hint:reading.quiet?"退出专注阅读":"专注阅读";tint:reading.quiet?win.accent:win.muted;onClicked:reading.quiet=!reading.quiet}
+                    Rectangle{visible:editor.pageOpen;width:6;height:6;radius:3;y:13;color:store.stale?"#db8e62":win.accent}
+                    Tool {objectName:"more";symbol:"dots";hint:"更多";onClicked:if(!editor.pageOpen||editor.finish())more.open()
+                        FolioMenu {
+                            id:more;objectName:"pageOptions";x:parent.width-width;y:36
+                            FolioOption{heading:true;enabled:false;text:win.dataSet.title}
+                            FolioOption{objectName:"renameDoc";symbol:"pencil";text:win.dataSet.concept?"编辑概念信息":"编辑文档信息";onTriggered:editor.begin(null,"rename",null,win.dataSet.title)}
+                            FolioOption{objectName:"menuFavorite";symbol:side.favorite(win.dataSet.id)?"filledStar":"star";text:side.favorite(win.dataSet.id)?"取消星标":"添加星标";onTriggered:side.toggleStar(win.dataSet.id)}
+                            FolioOption{objectName:"menuSearch";symbol:"search";text:"检索并引用碎片";shortcutLabel:"Ctrl+K";onTriggered:searchPane.show()}
+                            FolioOption{objectName:"studyMenu";symbol:"clock";text:"学习伴侣";onTriggered:study.openTab(0)}
+                            MenuRule{}
+                            FolioMenu{
+                                objectName:"viewOptions";title:"画布与视图";symbol:"panels"
+                                FolioOption{objectName:"filterMenu";symbol:"filter";text:"筛选与复习";enabled:!win.dataSet.concept;onTriggered:filters.show()}
+                                FolioOption{objectName:"menuDetails";symbol:"leaf";text:"碎片详情";shortcutLabel:"Alt+Enter";enabled:board.visible&&!!board.selected;onTriggered:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
+                                FolioOption{objectName:"scatterMode";symbol:"scatter";text:"散点整理";onTriggered:win.switchCanvas("scatter")}
+                                FolioOption{objectName:"knowledgeMode";symbol:"concept";text:"知识梳理";onTriggered:win.switchCanvas("knowledge")}
+                                FolioOption{symbol:"book";text:"全页成文";onTriggered:{win.manuscript=true;win.mode=1}}
+                                FolioOption{visible:win.article&&!reading.quiet;height:visible?implicitHeight:0;symbol:"margin";text:reading.notes?"隐藏旁注":"显示旁注";onTriggered:reading.notes=!reading.notes}
+                                FolioOption{visible:win.article;height:visible?implicitHeight:0;symbol:"fit";text:reading.quiet?"退出专注阅读":"专注阅读";onTriggered:reading.quiet=!reading.quiet}
+                                MenuRule{}
+                                FolioOption{symbol:"expand";text:win.visibility===Window.FullScreen?"退出全屏":"全屏";shortcutLabel:"F11";onTriggered:win.placement.toggle()}
+                                FolioOption{symbol:"motion";text:"减少动态效果";checkable:true;checked:win.reduced;onTriggered:win.reduced=!win.reduced}
+                            }
+                            FolioMenu{
+                                objectName:"editOptions";title:"编辑与恢复";symbol:"history"
+                                FolioOption{objectName:"menuUndo";symbol:"undo";text:"撤销";shortcutLabel:"Ctrl+Z";enabled:!!win.dataSet.canUndo;onTriggered:win.undo(false)}
+                                FolioOption{symbol:"redo";text:"重做";shortcutLabel:"Ctrl+Y";enabled:!!win.dataSet.canRedo;onTriggered:win.undo(true)}
+                                FolioOption{visible:draftShelf.supported;height:visible?implicitHeight:0;objectName:"draftMenu";symbol:"history";text:"恢复草稿…";onTriggered:draftShelf.open()}
+                                MenuRule{}
+                                FolioOption{symbol:"sigma";text:"公式推导键位与扩展";onTriggered:editor.configure()}
+                                FolioMenu{
+                                    title:"行引用上下文";symbol:"cite"
+                                    Repeater{model:7
+                                        FolioOption{text:index?"上下各 "+index+" 行":"仅来源行";checkable:true;checked:win.rowRadius===index;onTriggered:win.rowRadius=index}
+                                    }
+                                }
+                                FolioOption{symbol:"link";text:"Chrome 伴读与本地 API";onTriggered:connection.open()}
+                            }
+                            FolioOption{symbol:"pdf";text:"打开 PDF";shortcutLabel:"Ctrl+O";onTriggered:pdfDialog.open()}
+                            FolioOption{objectName:"menuExport";symbol:"export";text:"导出当前文档";onTriggered:exportDialog.open()}
+                            MenuRule{}
+                            FolioOption{objectName:"menuTheme";symbol:win.dark?"sun":"moon";text:win.dark?"切换纸白":"切换黑蓝";onTriggered:win.dark=!win.dark}
+                            FolioOption{objectName:"preferencesMenu";symbol:"settings";text:"偏好设置";shortcutLabel:"Ctrl+,";onTriggered:{optionsPage.tab=0;optionsPage.open()}}
+                            FolioOption{objectName:"menuShortcuts";symbol:"keyboard";text:"快捷键帮助";onTriggered:{optionsPage.tab=6;optionsPage.open()}}
+                            MenuRule{}
+                            FolioOption{objectName:"menuDelete";symbol:"trash";destructive:true;text:win.dataSet.concept?"删除概念…":"删除当前文档…";enabled:win.dataSet.docs.length>1;onTriggered:{removal.target=null;removal.open()}}
+                        }
+                    }
+                }
+            }
+            readonly property bool historySide:win.mode===2&&win.advanced&&width>810&&!editor.pageOpen&&!timeline.expanded&&!timeline.chosen
+            Board {id:board;objectName:"board";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0)-(right.historySide?timeline.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===0||right.historySide;enabled:win.mode===0}
+            Reading {id:reading;objectName:"article";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===1&&!win.dataSet.concept}
+            Timeline {id:timeline;aside:right.historySide;y:win.bar;width:aside?290:parent.width;x:parent.width-width;height:parent.height-y;visible:win.mode===2}
+            ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:win.mode===1&&win.dataSet.concept}
+        }
+    }
+    Filters{id:filters}
+    Inspector{id:inspector}
+    VaultMenu {id:vaultPopup}
+    Paper{
+        visible:(store.stale||store.queued>0)&&!editor.visible&&!formulaReview.visible
+        z:9;y:win.bar+12;x:win.width-width-14;width:Math.min(win.width-28,310);height:44
+        Tool{
+            anchors.centerIn:parent;text:store.stale?"文件已在外部修改，查看并重新载入":"本地公式识别中  "+store.queued+" 张"
+            tint:win.accent;onClicked:if(store.stale)vaultPopup.open()
+        }
+    }
+    Popup {
+        id:removal;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent;property var target:null
+        width:Math.min(440,win.width-36);padding:22;background:Paper{lift:true}
+        onOpened:cancelRemoval.forceActiveFocus()
+        contentItem:Column{
+            spacing:14
+            Text{width:parent.width;text:"移除「"+(removal.target?.title||win.dataSet.title)+"」？";font.pixelSize:17;font.bold:true;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
+            Text{width:parent.width;color:win.muted;wrapMode:Text.Wrap;text:removal.target?(removal.target.reference?"将移除此处的引用和说明，保留原始碎片。":"将移除此碎片及相关连线。"):"将移除当前文档、所属碎片及 "+win.dataSet.affected+" 处引用。可在本次会话中撤销。"}
+            Row{spacing:12
+                Tool{id:cancelRemoval;text:"取消";onClicked:removal.close()}
+                Tool{objectName:"confirmRemoval";text:"确认移除";tint:win.dark?"#ffafa3":"#a1392a";fill:win.hover;onClicked:{
+                    let p=removal.target
+                    if(store.apply(p?"remove":"removeDocument",{id:p?p.id:win.dataSet.id})){
+                        removal.close();if(p){board.selected="";board.forceActiveFocus()}else win.updateView()
+                    }
+                }}
+            }
+        }
+    }
+    DraftShelf{id:draftShelf}
+    Preferences{id:optionsPage}
+    Shortcut{sequence:"Ctrl+,";enabled:win.free;onActivated:optionsPage.open()}
+    SearchPanel{id:searchPane}
+    Study{id:study}
+    Shortcut{sequence:"Ctrl+Shift+L";enabled:win.free;onActivated:study.openTab(0)}
+    Paper{
+        visible:win.free&&(study.running||!!study.reminder||!!pet.request||study.awaiting)
+        z:32;x:win.width-width-12;y:win.bar+12;radius:10;width:Math.min(win.width-24,study.reminder?355:205);height:42
+        RowLayout{anchors.fill:parent;anchors.margins:5
+            Tool{Layout.fillWidth:true;Layout.minimumWidth:65;tint:win.accent
+                text:pet.request?"待确认配对":study.reminder?study.reminder.title.slice(0,7):study.running?"计时  "+Math.floor(study.remaining/60)+":"+String(study.remaining%60).padStart(2,"0"):"回顾目标"
+                onClicked:study.openTab(pet.request?3:study.reminder?1:0)}
+            Tool{text:"稍后";visible:!!study.reminder;onClicked:study.mutate("snoozeSchedule",[study.reminder.id,10])}
+            Tool{text:"完成";visible:!!study.reminder;onClicked:study.mutate("completeSchedule",[study.reminder.id,true])}
+        }
+    }
+    Connections{target:pet;function onChanged(){if(pet.online)sendFocus.restart()}}
+    Timer{id:sendFocus;interval:500;onTriggered:if(pet.online)pet.event("context.focus",{documentId:win.dataSet.id,documentTitle:win.dataSet.title,vaultName:store.folder.split("/").pop(),viewMode:win.mode===1?"reading":"canvas"})}
+    Rectangle{
+        visible:editor.pageOpen;anchors.bottom:parent.bottom;anchors.right:parent.right
+        width:parent.width-win.rail;height:26;color:win.dark?"#242424":win.tools
+        Rectangle{width:parent.width;height:1;color:win.writerLine}
+        Text{anchors.right:parent.right;anchors.rightMargin:18;anchors.verticalCenter:parent.verticalCenter
+            text:editor.hoverLine>=0?"关联第 "+(editor.hoverLine+1)+" 行":store.stale?"源文件有变动":editor.recovered?"待核对草稿":editor.snapshot()!==editor.initial?"正在编辑":"本地工作区";font.pixelSize:11;color:win.writerMuted}
+    }
+    Editor {id:editor}
+    FormulaPeek{id:comparison}
+    function changeFormula(id,aid,value){
+        if(!store.apply("formula",{id:id,attachment:aid,latex:value}))return false
+        if(editor.pageOpen&&editor.pid===id)editor.reloadPart()
+        return true
+    }
+    Binding {target:store;property:"interacting";value:(store.autoPromote&&editor.visible)||!!(board.dragging||board.frameDrag||board.wire)}
+    Binding {target:gateway;property:"editing";value:editor.visible||conceptPage.editing||formulaReview.visible||inspector.dirty||!!(board.dragging||board.frameDrag||board.wire)}
+    Popup {
+        id:formulaReview
+        parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:24
+        width:Math.min(win.width-30,640)
+        property string key:""
+        closePolicy:dirty?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        property var entries:win.dataSet.items.find(p=>p.id===key)?.formulas||[]
+        property string selected:""
+        property var attachment:entries.find(a=>a.id===selected)
+        property string initial:""
+        property bool discard:false
+        readonly property bool dirty:visible&&(field.text!==initial||field.inputMethodComposing)
+        function fill(){initial=attachment?.candidateLatex||"";field.text=initial;discard=false}
+        function review(p,aid){
+            if(editor.visible&&(!editor.pageOpen||editor.pid!==p.id||!editor.flushPage()))return
+            key=p.id;selected=aid||p.formula.id;fill();open();field.forceActiveFocus()
+        }
+        onAttachmentChanged:if(visible&&!dirty)fill()
+        function resume(p,d){
+            const a=p.formulas?.find(t=>t.id===d.attachment&&t.cropAsset===d.crop)
+            if(!a||a.candidateLatex!==d.initial&&!(d.initial===""&&!a.candidateLatex))return false
+            key=p.id;selected=a.id;fill();open();field.text=d.latex||"";field.forceActiveFocus()
+            win.notify("已找回公式校对草稿，请核对后采用")
+            return true
+        }
+        function checkpoint(){
+            discard=false
+            if(!visible||!attachment)return
+            let p=win.dataSet.items.find(t=>t.id===key)
+            if(field.text===initial)store.draft({})
+            else if(p)editor.checkpoint(p,{mode:"review",attachment:selected,crop:attachment.cropAsset,initial:initial,latex:field.text})
+        }
+        function cancel(){if(dirty&&!discard)discard=true;else{store.draft({});close()}}
+        Shortcut{enabled:formulaReview.dirty;sequence:"Escape";onActivated:formulaReview.cancel()}
+        background:Paper{lift:true}
+        contentItem:Column {
+            spacing:14
+            Text{text:"公式校对";font.pixelSize:19;font.bold:true;color:win.ink}
+            Picker {
+                objectName:"formulaChoice";visible:count>1;width:parent.width
+                enabled:!formulaReview.dirty
+                model:formulaReview.entries.map((a,i)=>"公式 "+(i+1)+"    第 "+(a.row+1)+" 行")
+                currentIndex:formulaReview.entries.findIndex(a=>a.id===formulaReview.selected)
+                onActivated:index=>{formulaReview.selected=formulaReview.entries[index].id;formulaReview.fill()}
+            }
+            Rectangle {
+                color:"white";width:parent.width;height:100
+                Image{anchors.fill:parent;fillMode:Image.PreserveAspectFit;source:formulaReview.attachment?store.asset(formulaReview.attachment.cropAsset):""}
+            }
+            InkField {id:field;objectName:"candidate";width:parent.width;placeholderText:"填写或校正 LaTeX，无需 $$";selectByMouse:true;onTextEdited:formulaReview.checkpoint();onTextChanged:if(!activeFocus)cursorPosition=0}
+            Image {source:field.text?win.math(field.text):"";width:parent.width;height:96;fillMode:Image.PreserveAspectFit}
+            Flow {
+                width:parent.width;spacing:6
+                Tool{text:"重新识别";visible:store.ocrAvailable&&formulaReview.attachment?.ocrStatus!=="confirmed";enabled:!!formulaReview.attachment&&!formulaReview.dirty&&!store.queued;onClicked:store.recognize(formulaReview.attachment.id)}
+                Tool{text:"切回原图";enabled:formulaReview.attachment?.displayMode==="latex"&&!formulaReview.dirty;onClicked:formulaReview.replace("")}
+                Tool{objectName:"confirmFormula";text:"采用公式";fill:win.hover;tint:win.accent;enabled:!!formulaReview.attachment&&!!field.text.trim();onClicked:formulaReview.replace(field.text)}
+                Tool{text:formulaReview.discard?"放弃修改":"关闭";onClicked:formulaReview.cancel()}
+            }
+            Text{visible:formulaReview.discard;text:"公式尚未采用。再次按 Esc 可放弃修改。";color:win.muted;wrapMode:Text.Wrap;width:parent.width}
+        }
+        function replace(value){
+            if(attachment&&win.changeFormula(key,attachment.id,value)){store.draft({});close()}
+        }
+    }
+    Popup {
+        id:connection;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent
+        width:Math.min(500,win.width-36);padding:24
+        background:Paper{lift:true}
+        contentItem:Column {
+            spacing:15
+            Text {text:"Chrome 伴读与本地 API";font.pixelSize:18;font.bold:true;color:win.ink}
+            Text {width:parent.width;wrapMode:Text.Wrap;color:win.muted
+                text:gateway.port?"本机端口  "+gateway.port+"     令牌保存在本机，按库隔离":"开启后，持有令牌的本机程序可读写测试副本。请只将令牌交给可信扩展。"}
+            InkField{visible:!!gateway.port;width:parent.width;readOnly:true;selectByMouse:true;text:gateway.token;onActiveFocusChanged:if(activeFocus)selectAll()}
+            Text{width:parent.width;wrapMode:Text.Wrap;color:win.muted;text:"开启连续摘录后，网页片段将拼接到当前文档。关闭时，扩展发送的片段会替换剪贴板内容。"}
+            Flow{width:parent.width
+                Tool{text:"扩展目录";onClicked:Qt.openUrlExternally(gateway.extension())}
+                Tool{text:"重置令牌";enabled:!!gateway.port;onClicked:gateway.rotate()}
+                Tool{text:"复制令牌";enabled:!!gateway.port;onClicked:store.copyText(gateway.token)}
+            }
+            Tool{text:win.dataSet.stream?"关闭连续摘录":"开启连续摘录";symbol:"magnet";tint:win.accent;onClicked:store.apply("stream",{value:!win.dataSet.stream})}
+            Row {
+                spacing:12
+                Tool{text:gateway.port?"停止服务":"启动本地服务";fill:win.hover;onClicked:{if(gateway.port)gateway.stop();else if(!gateway.start())win.notify("本地端口不可用")}}
+                Tool{text:"完成";onClicked:connection.close()}
+            }
+        }
+    }
+    Paper {
+        id:tip;objectName:"conceptPreview";parent:Overlay.overlay;z:1001
+        property Item owner:null
+        property point anchorPoint
+        x:Math.max(8,Math.min(win.width-width-8,anchorPoint.x-12))
+        y:Math.max(8,Math.min(win.height-height-8,anchorPoint.y>height+26?anchorPoint.y-height-20:anchorPoint.y+24))
+        enabled:false;visible:!!owner&&owner.visible
+        width:Math.min(win.width-16,312);height:tipText.y+tipText.implicitHeight+15;lift:true
+        Text{id:tipTitle;objectName:"conceptPreviewTitle";font.bold:true;elide:Text.ElideRight;x:15;y:13;width:parent.width-30;color:win.link;textFormat:Text.PlainText}
+        Text{id:tipText;objectName:"conceptPreviewBody";maximumLineCount:6;elide:Text.ElideRight;x:15;y:tipTitle.y+tipTitle.height+7;width:parent.width-30;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
+    }
+    Popup{
+        id:toast;x:(win.width-width)/2;y:win.height-height-90;width:Math.min(toastText.implicitWidth+24,win.width-32);closePolicy:Popup.NoAutoClose;z:999
+        background:Paper {color:win.ink}
+        contentItem: Text{id:toastText;color:win.card;padding:8;textFormat:Text.PlainText;wrapMode:Text.Wrap}
+        Timer{id:dismiss;interval:3600;onTriggered:toast.close()}
+    }
+}

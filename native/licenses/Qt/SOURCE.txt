@@ -1,0 +1,8 @@
+Qt 6.8.3 | Windows x64 MinGW 13.1 | LGPL v3
+本程序动态链接未修改的 Qt 共享库。版权归 The Qt Company Ltd. 和其他贡献者。用户可研究、修改并用接口兼容的库替换 Qt，包括为调试对库的修改进行逆向工程。其他产品条款不限制这些权利。见 GPL-3.0-only.txt、LGPL-3.0-only.txt 和 Attributions.txt。
+
+获取源码
+随 Folio R12 的两个程序压缩包在同一位置提供 Qt-6.8.3-sources.zip，无需账号或另付费用。包含 qtbase、qtdeclarative 和 qtsvg 的官方源码、构建脚本、校验值和本构建的 SDK 信息。Folio 未修改 Qt 源码。校验值及上游备用地址见同目录 sources.json。
+
+使用与替换
+解压该源码包，按其中 BUILD.txt 准备 Qt。关闭程序，先备份便携版。替换 Folio.exe 同目录及 plugins 对应子目录和 qml 下匹配的 DLL 与相关文件，保留目录结构。使用相同体系结构、编译器 ABI 和兼容配置。不要混用不兼容的私有接口。可先在空白目录用示例库测试，必要时还原备份。程序不校验或锁定 Qt 库。构建时的指纹检查只用于发行包制作。

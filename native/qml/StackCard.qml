@@ -1,0 +1,325 @@
+import QtQuick
+import QtQuick.Controls
+import "Geometry.js" as G
+Paper {
+    id:tile
+    property var members:modelData
+    property var part:members[0]
+    property int rank:["position-quote","position-question","position-vector","position-rotation"].indexOf(part.sid)
+    property real homeX:0
+    property real homeY:0
+    property bool chosen:members.some(p=>p.id===desk.selected||desk.multi.includes(p.id)||desk.wire?.hit===p.id)
+    property bool held:desk.dragging===tile
+    property bool gap:desk.candidate?.tile===tile && desk.candidate.mid
+    objectName:part.id
+    property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
+    opacity:dimmed&&!grab.containsMouse?.25:1
+    Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:135}}
+    width:win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank]
+    height:stack.height+2
+    readonly property color hue:(prefs.palette&&win.extensions.themes?.[0]?.colors[part.color])||({mint:"#e5ebdc",sand:"#f3ead3",lavender:"#ece6f2",blue:"#e0ecf1",rose:"#f2e0de",peach:"#f4e6da"})[part.color]||"#e5ebdc"
+    color:win.advanced&&!win.dark?tile.hue:win.card
+    border.color: chosen&&!held ? (win.dark?"#84b7ff":"#5482c8") : hot?(win.dark?"#505050":"#cdcec7"):win.dark?"#373737":"#dedfd8"
+    border.width:chosen&&!held?1.5:1
+    lift:held
+    hot:grab.containsMouse&&!held
+    z:held?12:chosen?3:1
+    activeFocusOnTab:true
+    onHeightChanged: Qt.callLater(desk.layout)
+    onActiveFocusChanged:if(activeFocus&&!grab.pressed){
+        if(!chosen)desk.selected=part.id
+        if(!desk.dragging&&visible)desk.showCardControl(tile,tile)
+    }
+    function edges(){
+        let result=[y]
+        for(let i=1;i<sections.count;i++)result.push(y+sections.itemAt(i).y)
+        return [...result,y+height]
+    }
+    function savePoints(result){
+        for(let i=0;i<sections.count;i++){
+            let node=sections.itemAt(i)
+            result[members[i].id]={x:x+node.dx,y:y+node.y+node.dy,w:node.width*node.sx}
+        }
+    }
+    function animateFrom(snapshot){
+        if(win.reduced)return
+        for(let i=0;i<sections.count;i++){
+            let node=sections.itemAt(i),old=snapshot[members[i].id]
+            if(old)node.settle(old.x-x,old.y-y-node.y,false,node.width>0&&old.w>0?old.w/node.width:1)
+            else if(Object.keys(snapshot).length)node.settle(0,10,true)
+        }
+    }
+    function stop(){
+        for(let i=0;i<sections.count;i++)sections.itemAt(i).stopMotion()
+    }
+    function offsetAt(localX,localY){
+        for(let i=0;i<sections.count;i++){
+            let node=sections.itemAt(i)
+            if(localY>=node.y+node.dy&&localY<node.y+node.dy+node.height)
+                return Qt.point(localX-(localX-node.dx)/node.sx,node.dy)
+        }
+        return Qt.point(0,0)
+    }
+    function targetAt(localY){
+        let index=tile.edges().filter(edge=>edge<=tile.y+localY).length-1
+        return tile.members[Math.max(0,Math.min(index,tile.members.length-1))]
+    }
+    function rowAt(localY){
+        for(let i=0;i<sections.count;i++){
+            const node=sections.itemAt(i),hit=node.locateLine(localY-node.y)
+            if(hit)return hit
+        }
+        return null
+    }
+    function jumpTo(row){
+        if(row.reference){side.go(row.owner,row.ownerId);return}
+        if(!row.source?.path)return
+        if(row.source.path===win.dataSet.pdf?.path){
+            win.advanced=false;reader.jump(row.source.page||1,row.source.rect)
+        }else win.notify("来源 "+row.source.path)
+    }
+    TapHandler {
+        acceptedButtons:Qt.RightButton
+        onTapped:event=>{
+            const row=tile.targetAt(event.position.y)
+            desk.selected=row.id;tile.forceActiveFocus()
+            desk.openActions(row,event.position,tile)
+        }
+    }
+    function moveTo(px,py){
+        desk.commit("move",{id:part.id,x:Math.max(4,win.advanced?px:Math.min(px,page.width-width-4)),y:Math.max(4,py),scatter:win.advanced&&win.scatter})
+    }
+    function attach(){
+        if(members.length>1)desk.commit("split",{id:members[members.length-1].id})
+        else {
+            let options=desk.tiles().filter(t=>t!==tile).sort((a,b)=>Math.abs(y-a.y-a.height)-Math.abs(y-b.y-b.height))
+            if(options.length)desk.commit("join",{id:part.id,target:options[0].part.id,slot:options[0].members.length})
+            else win.edit(part)
+        }
+    }
+    Keys.onPressed:e=>{
+        let delta=e.modifiers&Qt.ShiftModifier?28:6
+        if(e.key===Qt.Key_Left)moveTo(x-delta,y)
+        else if(e.key===Qt.Key_Right)moveTo(x+delta,y)
+        else if(e.key===Qt.Key_Up)moveTo(x,y-delta)
+        else if(e.key===Qt.Key_Down)moveTo(x,y+delta)
+        else if(e.key===Qt.Key_F2)win.edit(members.find(p=>p.id===desk.selected)||part)
+        else if(e.key===Qt.Key_Return)attach()
+        else {e.accepted=false;return}
+        e.accepted=true
+    }
+    MouseArea {
+        id:grab;anchors.fill:parent;hoverEnabled:true;preventStealing:true
+        enabled:!desk.pan&&!desk.space&&!desk.frameTool
+        cursorShape:pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
+        property point grip
+        property point start
+        property bool started:false
+        property bool plain:false
+        onPressed:m=>{
+            plain=false
+            if(desk.linking){
+                let from=desk.linking
+                desk.linking=""
+                const target=tile.targetAt(m.y).id
+                if(from!==target)desk.commit("link",{id:from,target:target})
+                return
+            }
+            plain=win.advanced&&!(m.modifiers&(Qt.ShiftModifier|Qt.ControlModifier))
+            if(win.advanced)desk.choose(tile.part.id,!!(m.modifiers&(Qt.ShiftModifier|Qt.ControlModifier)))
+            // Rebase the grab on the painted position, even mid-settle.
+            const visual=tile.offsetAt(m.x,m.y)
+            const anchor=mapToItem(page,m.x,m.y)
+            tile.stop()
+            tile.x+=visual.x;tile.y+=visual.y
+            tile.forceActiveFocus()
+            grip=Qt.point(anchor.x-tile.x,anchor.y-tile.y);start=anchor;started=false
+            if(!win.advanced)desk.selected=tile.members[Math.max(0,tile.edges().filter(y=>y<=start.y).length-1)]?.id||tile.part.id
+        }
+        onPositionChanged:m=>{
+            if(!pressed)return
+            let point=mapToItem(page,m.x,m.y),dy=point.y-start.y
+            if(!started){
+                if(Math.hypot(point.x-start.x,dy)*desk.zoom<4)return
+                started=true;desk.dragging=tile;if(win.advanced)desk.startMove(tile)
+            }
+            if(!tile.held)return
+            if(editor.docked){if(editor.dragLine(grab,m.x,m.y)<0)desk.ghostAt(grab,m,"拖到书写页的正文行");else desk.clearGhost();return}
+            if(win.advanced){desk.shift(point.x-start.x,dy);desk.preview(point);return}
+            tile.x=point.x-grip.x;tile.y=point.y-grip.y
+            desk.candidate=win.magnet?G.slot(tile,desk.tiles(),dy,grip.y,desk.candidate):null
+            lines.requestPaint()
+        }
+        onCanceled:if(tile.held){editor.hoverLine=-1;desk.cancel()}
+        onReleased:m=>{
+            if(!tile.held){
+                if(!started&&(tile.x!==tile.homeX||tile.y!==tile.homeY)){desk.snapshot();desk.layout()}
+                if(!editor.visible&&plain&&!started&&desk.multi.length<2)win.inspect(tile.targetAt(m.y))
+                return
+            }
+            if(editor.docked){
+                const linked=tile.targetAt(grip.y).id,line=editor.dragLine(grab,m.x,m.y)
+                desk.cancel();editor.hoverLine=-1;editor.bindRow(linked,line);return
+            }
+            if(win.advanced){desk.finishMove(mapToItem(page,m.x,m.y));return}
+            let hit=desk.candidate
+            if(hit)desk.commit("join",{id:tile.part.id,target:hit.tile.part.id,slot:hit.slot})
+            else tile.moveTo(tile.x,tile.y)
+        }
+        onDoubleClicked:m=>{plain=false;inspector.close();win.edit(tile.targetAt(m.y))}
+    }
+    Column {
+        id:stack;x:1;y:1;width:parent.width-2
+        Repeater {
+            id:sections;model:tile.members
+            Item {
+                id:section
+                property var row:modelData
+                readonly property bool compact:win.advanced&&desk.semantic
+                readonly property string thumbnail:compact&&row.kind==="image"&&!win.titlesOnly?
+                    (row.body.match(/!\[[^\]]*\]\(\s*<?((?:\.\.\/)?assets\/[^)>]+)>?\s*\)/)?.[1]||""):""
+                property bool quote:row.kind==="excerpt"&&!!row.source
+                property bool question:row.sid==="position-question"
+                property bool attached:tile.gap && desk.candidate.slot===index
+                property int pad:win.advanced||desk.small||question?16:quote?21:26
+                property real dx:0
+                property real dy:0
+                property real sx:1
+                property real space:attached?33:0
+                Behavior on space {NumberAnimation{duration:win.reduced?0:140;easing.type:Easing.OutCubic}}
+                width:stack.width;height:contents.height+2*vertical+space
+                property int vertical:desk.small?13:question?17:row.kind==="image"?16:quote?22:18
+                transform:[Scale{xScale:section.sx},Translate{x:section.dx;y:section.dy}]
+                function locateLine(y){
+                    if(!win.advanced||compact||win.titlesOnly||!lineItems.count)return null
+                    for(let j=0;j<lineItems.count;++j){
+                        const item=lineItems.itemAt(j),pt=item.mapToItem(section,0,0)
+                        if(y>=pt.y&&y<pt.y+item.height&&item.body.trim())
+                            return {id:row.id,line:row.sliceLine>=0?row.sliceLine:item.lineNumber,x:tile.x+pt.x,y:tile.y+section.y+pt.y,w:item.width,h:item.height}
+                    }
+                    return null
+                }
+                function stopMotion(){motion.stop();dx=0;dy=0;sx=1;opacity=1}
+                function settle(x,y,born,ratio=1){
+                    stopMotion();dx=x;dy=y;sx=ratio;opacity=born?.05:1
+                    motion.ms=born?205:G.duration(x,y)
+                    if(Math.hypot(x,y)>.2||Math.abs(sx-1)>.001||born)motion.start()
+                    else stopMotion()
+                }
+                ParallelAnimation {
+                    id:motion;property int ms:185
+                    NumberAnimation {target:section;properties:"dx,dy";to:0;duration:motion.ms;easing.type:Easing.BezierSpline;easing.bezierCurve:[.2,.76,.17,1,1,1]}
+                    NumberAnimation {target:section;properties:"opacity,sx";to:1;duration:motion.ms;easing.type:Easing.BezierSpline;easing.bezierCurve:[.2,.76,.17,1,1,1]}
+                }
+                Rectangle {visible:win.advanced||section.row.color!=="mint";width:4;height:18;radius:2;x:6;y:section.space+14
+                    color:(prefs.palette&&win.extensions.themes?.[0]?.colors[section.row.color])||({mint:"#9cb795",sand:"#cbb36e",lavender:"#b49ccc",blue:"#81b6ce",rose:"#d89082",peach:"#d9a971"})[section.row.color]||"transparent"}
+                Rectangle {anchors.fill:parent;visible:motion.running;color:tile.color;radius:12}
+                Rectangle {
+                    visible:index>0;width:parent.width;y:section.space;height:1;color:win.line
+                    Tool{objectName:"seam-"+section.row.id;x:20;y:-14;height:28;symbol:"join";hint:"拆开碎片";fill:win.card;tint:win.muted;onClicked:desk.commit("split",{id:section.row.id})}
+                }
+                Column {
+                    id:contents;x:section.pad;y:section.vertical+section.space;width:section.width-2*x;spacing:desk.small?7:12
+                    Row {
+                        visible:section.quote&&!win.titlesOnly&&!win.advanced;spacing:8;height:18
+                        Glyph {symbol:"quote";tint:win.muted}
+                        Text {text:section.row.source?.page?"第 "+section.row.source.page+" 页   "+(section.row.source.locator?.section||""):"摘录";color:win.muted;font.pixelSize:12}
+                        Glyph {symbol:"glass";width:14;tint:win.muted}
+                        TapHandler{onTapped:tile.jumpTo(section.row)}
+                    }
+                    Content {
+                        width:Math.max(40,parent.width-(!index?Math.max(0,42+(desk.knowledge?32:0)+(section.row.formula?32:0)-section.pad):0));body:(section.row.reference?"引用 · ":"")+section.row.placementTitle;strong:true
+                        px:win.advanced?16:desk.fs+(section.question||section.row.kind==="image"?1:desk.small?2:4)
+                        visible:!section.thumbnail&&(win.advanced||win.titlesOnly||section.row.reference||!section.quote&&section.row.sid!=="position-matrix")
+                    }
+                    Text{
+                        visible:!!section.thumbnail;text:section.row.placementTitle;elide:Text.ElideRight
+                        font.pixelSize:12;font.bold:true;color:win.ink;width:parent.width-32;textFormat:Text.PlainText
+                    }
+                    Rectangle{
+                        visible:!!section.thumbnail;width:parent.width;height:118;radius:6
+                        color:win.dark?"#30353b":"#5cffffff";border.color:"#3099abb5"
+                        Image{objectName:"thumb-"+section.row.id;anchors.fill:parent;fillMode:Image.PreserveAspectFit;source:section.thumbnail?store.asset(section.thumbnail):""}
+                    }
+                    Content {
+                        width:parent.width;hostPart:section.row;body:visible?section.row.body:"";visible:!!section.row.body&&!win.titlesOnly&&!win.advanced
+                        excerpt:section.quote;px:desk.fs+(section.quote?2:0)
+                        emphasis:section.row.source?.locator?.emphasis||""
+                        ink:win.dark?"#dedede":"#303632"
+                    }
+                    Column {
+                        width:parent.width;spacing:3;visible:win.advanced&&!win.titlesOnly&&!section.row.reference
+                        opacity:section.compact?0:1;enabled:!section.compact
+                        height:section.thumbnail?0:implicitHeight
+                        function logicalLines(s){
+                            let rows=[],math=false
+                            s.split("\n").forEach((line,i)=>{
+                                if(!math)rows.push({n:i,text:line})
+                                else rows[rows.length-1].text+="\n"+line
+                                if((line.match(/\$\$/g)||[]).length%2)math=!math
+                            })
+                            return rows.filter(r=>r.text.trim())
+                        }
+                        Repeater {
+                            id:lineItems;model:parent.visible?parent.logicalLines(section.row.body||""):[]
+                            Content{lineNumber:modelData.n;hostPart:section.row;objectName:"line-"+section.row.id+"-"+lineNumber
+                                width:parent.width;body:modelData.text;px:14;ink:win.dark?"#dedede":"#303632"}
+                        }
+                    }
+                    Text{visible:!!section.row.lost&&!win.titlesOnly;opacity:section.compact?0:1;text:"引用行有变动，已展开原文";color:win.muted;font.pixelSize:13}
+                    Content{visible:!!body&&!win.titlesOnly;opacity:section.compact?0:1;enabled:!section.compact;width:parent.width;body:section.row.context||"";ink:win.muted;px:13}
+                    Row{
+                        visible:win.advanced;width:parent.width;spacing:3
+                        opacity:section.compact?0:1;enabled:!section.compact
+                        Tool{
+                            visible:win.advanced&&!!desk.tree?.parents.includes(section.row.sid)
+                            objectName:"branch-"+section.row.id;symbol:section.row.collapsed?"right":"down"
+                            text:section.row.collapsed?String(desk.tree?.counts[section.row.sid]||0):""
+                            hint:section.row.collapsed?"展开子树":"折叠子树";tint:win.link;size:12
+                            onClicked:desk.commit("collapse",{id:section.row.id,value:!section.row.collapsed})
+                        }
+                        Text{
+                            width:parent.width-105;anchors.verticalCenter:parent.verticalCenter;elide:Text.ElideRight;color:win.muted;font.pixelSize:12;textFormat:Text.PlainText
+                            text:section.row.reference?section.row.originTitle:section.row.tags[0]?"# "+section.row.tags[0]:section.row.source?.page?"第 "+section.row.source.page+" 页":section.row.groupId?"已拼接":""
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Tool{
+        objectName:"details-"+tile.part.id;visible:win.advanced&&!tile.held;symbol:"dots";hint:"碎片详情"
+        x:tile.width-width-12;y:tile.height-height-14
+        onClicked:win.inspect(tile.members.find(p=>p.id===desk.selected)||tile.part)
+    }
+    Repeater{
+        model:desk.knowledge?4:0
+        Rectangle{
+            id:port;objectName:"port-"+index+"-"+tile.part.id
+            visible:!tile.held&&(tile.chosen||grab.containsMouse||portDrag.containsMouse||portDrag.pressed)
+            width:14;height:14;radius:7;z:5;border.color:win.accent;color:portDrag.containsMouse?win.accent:win.card
+            x:[tile.width/2,tile.width,tile.width/2,0][index]-7;y:[0,tile.height/2,tile.height,tile.height/2][index]-7
+            ToolTip.visible:portDrag.containsMouse&&!portDrag.pressed;ToolTip.delay:220
+            ToolTip.text:["向前拼接","层级关联","推导关联","层级关联"][index]
+            MouseArea{
+                id:portDrag;anchors.fill:parent;anchors.margins:-4;hoverEnabled:true;preventStealing:true;cursorShape:Qt.CrossCursor
+                onPressed:m=>desk.beginWire(tile.part.id,index,mapToItem(page,m.x,m.y))
+                onPositionChanged:m=>{if(pressed)desk.updateWire(mapToItem(page,m.x,m.y))}
+                onReleased:desk.endWire()
+                onCanceled:desk.cancel()
+            }
+        }
+    }
+    Row{
+        id:actions
+        visible:!tile.held&&(tile.members.some(p=>!!p.formula)||tile.chosen||grab.containsMouse||toolsHover.hovered)
+        x:parent.width-width-8;y:11
+        HoverHandler{id:toolsHover}
+        Repeater {
+            model:tile.members.filter(p=>p.formula&&!p.reference)
+            Tool{objectName:"review-"+modelData.id;onVisualFocusChanged:if(visualFocus)desk.showCardControl(tile,this);symbol:"sigma";hint:"校对公式";fill:win.card;tint:win.accent;onClicked:formulaReview.review(modelData)}
+        }
+        Tool{objectName:"collect-"+tile.part.id;visible:desk.knowledge;symbol:"case";hint:"收回待选框";fill:win.card;onClicked:store.apply("stage",{id:tile.part.id,value:true})}
+        Tool{symbol:"splice";hint:tile.members.length>1?"拆开末张":"拼接到邻近碎片";fill:win.card;tint:win.accent;onClicked:tile.attach()}
+    }
+}
