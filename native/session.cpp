@@ -913,6 +913,7 @@ bool Session::apply(QString action,QVariantMap args){
     }
     QString nextDoc, focus, recognizeId;
     int removedCount=0;
+    int downgradedCount=0;
     const auto previousSid=lib.parts.value(id).segment;
     const auto targetSid=lib.parts.value(a["target"].toString()).segment;
     const auto originalDoc=current;
@@ -1263,6 +1264,57 @@ bool Session::apply(QString action,QVariantMap args){
                 w.remove(ownerDoc,pid);
                 ++removedCount;
             }
+        }else if(action=="demoteConceptToText"){
+            auto ownerId=w.owners.value(w.parts.value(id).segment);
+            require(!ownerId.isEmpty(),"碎片不存在");
+            const auto owner=w.parts.value(ownerId);
+            const auto sid=owner.segment;
+            QStringList matchNames;
+            matchNames<<owner.title.trimmed().toLower();
+            for(auto val:w.meta("segments",sid).value("aliases").toArray())
+                matchNames<<val.toString().trimmed().toLower();
+            auto seg=w.meta("segments",sid);
+            seg["kind"]="text";
+            w.setMeta("segments",sid,seg);
+            static const QRegularExpression demoteLink(R"(\[\[([^|#\]\n]+)(?:#[^|\]]*)?(?:\|([^\]\n]*))?\]\])");
+            auto demote=[&](const QString &s)->QString{
+                QString out;int last=0;bool hit=false;
+                auto it=demoteLink.globalMatch(s);
+                while(it.hasNext()){
+                    auto m=it.next();
+                    if(matchNames.contains(m.captured(1).trimmed().toLower())){
+                        out+=s.mid(last,m.capturedStart()-last);
+                        out+=m.captured(2).isEmpty()?m.captured(1):m.captured(2);
+                        last=m.capturedEnd();hit=true;++downgradedCount;
+                    }
+                }
+                if(!hit)return s;
+                out+=s.mid(last);
+                return out;
+            };
+            const auto docIds=w.order;
+            for(const auto &docId:docIds){
+                const auto pids=w.docs.value(docId).order;
+                for(const auto &pid:pids){
+                    const auto p=w.parts.value(pid);
+                    if(p.reference)continue;
+                    const auto newTitle=demote(p.title);
+                    const auto newBody=demote(p.body);
+                    if(newTitle!=p.title||newBody!=p.body)w.update(docId,pid,newTitle,newBody);
+                }
+            }
+            const auto segKeys=w.index.value("segments").toObject().keys();
+            for(const auto &segKey:segKeys){
+                auto s=w.meta("segments",segKey);
+                auto targets=s.value("compareTargets").toArray();
+                QJsonArray kept;
+                for(auto tv:targets)if(tv.toString()!=sid)kept.append(tv);
+                if(kept.size()!=targets.size()){
+                    if(kept.isEmpty())s.remove("compareTargets");
+                    else s["compareTargets"]=kept;
+                    w.setMeta("segments",segKey,s);
+                }
+            }
         } else require(false,"操作不可用");
         if(action=="create"||action=="edit")bindClips(w,action=="edit"?id:focus);
         if((action=="create"||action=="edit")&&a.contains("color")){
@@ -1335,6 +1387,7 @@ bool Session::apply(QString action,QVariantMap args){
         }
     }
     if(ok&&action=="batchRemoveFragments")emit notice(QString("已清理 %1 条碎片").arg(removedCount));
+    if(ok&&action=="demoteConceptToText")emit notice(downgradedCount>0?QString("已转为思考笔记，%1 处引用已降级为纯文本").arg(downgradedCount):QString("已转为思考笔记"));
     if(ok&&!copyOnly&&action=="create")emit createdCard();
     if(ok && !nextDoc.isEmpty())select(nextDoc);
     if(ok && !focus.isEmpty()&&!a["live"].toBool())emit reveal(focus);

@@ -15,7 +15,7 @@ function completion(prefix:string,force:boolean=false){
   if(!force&&!rows.mathEnvironment(prefix))return []
   const m=ime.detectLatexCommand(prefix)
   if(!m)return []
-  return ime.filterLatexCandidates(m.query).map(c=>({command:c.command,name:c.name,at:m.start,...ime.completionFor(c)}))
+  return ime.filterLatexCandidates(m.query).map(c=>({command:c.command,name:c.name,template:c.template,preview:c.preview??c.template,at:m.start,...ime.completionFor(c)}))
 }
 function snippet(prefix:string){
   const s=[...plugins.snippets(),...rows.latexSnippets].find(s=>prefix.endsWith(s.trigger))

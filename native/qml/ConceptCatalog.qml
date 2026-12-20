@@ -165,7 +165,7 @@ Rectangle {
             Tool{objectName:"orgBack";symbol:"back";text:orgPage.width>530?"返回文档":"";hint:"返回文档";onClicked:catalogPage.dismiss()}
             Text{Layout.fillWidth:true;text:"概念整理";font.bold:true;font.pixelSize:16;color:win.ink}
             Text{text:"总计 "+orgPage.fragments.length+" · 当前筛选 "+orgPage.result.length;font.pixelSize:12;color:win.muted}
-            Tool{objectName:"orgNewConcept";symbol:"plus";text:"新建概念学习";tint:"white";fill:win.dark?"#395f89":"#315f56";onClicked:editor.begin(null,"concept")}
+            Tool{objectName:"orgNewConcept";symbol:"plus";text:"新建概念学习";tint:"white";fill:win.dark?"#395f89":"#315f56";onClicked:{win.catalog=false;editor.begin(null,"concept")}}
         }
         Rectangle{y:win.bar-1;width:parent.width;height:1;color:win.line}
         RowLayout{

@@ -368,7 +368,7 @@ ApplicationWindow {
         }
         let result=conceptFor(url)
         if(result.sheet){store.select(result.doc.id);updateView();showSheet(result.sheetName);return}
-        if(!testing){store.apply("createInInbox",{title:result.name});return}
+        if(!testing){store.apply("createInInbox",{title:result.name,kind:"concept"});return}
         if(!store.apply("openSheet",{title:result.name,sheet:result.sheetName}))return
         updateView();showSheet(result.sheetName)
     }
@@ -637,7 +637,7 @@ ApplicationWindow {
             Board {id:board;objectName:"board";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0)-(right.historySide?timeline.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===0||right.historySide;enabled:win.mode===0}
             Reading {id:reading;objectName:"article";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===1&&!win.dataSet.concept}
             Timeline {id:timeline;aside:right.historySide;y:win.bar;width:aside?290:parent.width;x:parent.width-width;height:parent.height-y;visible:win.mode===2}
-            ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:win.mode===1&&win.dataSet.concept}
+            ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:testing&&win.mode===1&&win.dataSet.concept}
             IntersectionMatrix{id:intersectionMatrix}
         }
     }

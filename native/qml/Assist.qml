@@ -8,12 +8,24 @@ RowLayout {
     property Item host
     Popup {
         id:panel;parent:win.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
-        x:(!testing&&assist.linking)?14:16
-        y:(!testing&&assist.linking)?win.bar+10:Math.min(76,Math.max(8,win.height-height-24))
-        width:(!testing&&assist.linking)?Math.min(620,Math.max(420,win.width*.44)):Math.min(390,win.width*.36)
-        height:(!testing&&assist.linking)?Math.max(320,win.height-y-20):Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
+        readonly property bool latexMode:!testing&&!assist.linking
+        readonly property rect caretRect:{
+            if(!latexMode||!assist.field)return Qt.rect(0,0,0,0)
+            const r=assist.field.cursorRectangle
+            const tl=assist.field.mapToItem(win.contentItem,r.x,r.y)
+            return Qt.rect(tl.x,tl.y,r.width,r.height)
+        }
+        x:latexMode?Math.max(8,Math.min(caretRect.x,win.width-width-8)):(!testing&&assist.linking)?14:16
+        y:latexMode?(caretRect.y+caretRect.height+6+height>win.height-8?Math.max(8,caretRect.y-height-6):caretRect.y+caretRect.height+6):(!testing&&assist.linking)?win.bar+10:Math.min(76,Math.max(8,win.height-height-24))
+        width:latexMode?340:(!testing&&assist.linking)?Math.min(620,Math.max(420,win.width*.44)):Math.min(390,win.width*.36)
+        height:latexMode?Math.min(340,assist.choices.length*42+16):(!testing&&assist.linking)?Math.max(320,win.height-y-20):Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
         visible:assist.floating&&assist.choices.length>0&&!!assist.host?.visible
-        background:Paper{lift:true}
+        background:Paper{
+            lift:true
+            radius:panel.latexMode?10:13
+            color:panel.latexMode?(win.dark?"#1f2429":"#fbfcf9"):win.card
+            border.color:panel.latexMode?(win.dark?"#3f4954":"#cfd6ce"):(win.dark?"#3c3c3c":"#dfdfda")
+        }
         enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:115}}
     }
     anchors.fill:floating?parent:null
@@ -223,9 +235,42 @@ RowLayout {
             delegate:Item{
                 objectName:"candidate"+index
                 width:menu.width-10
-                height:modelData.isLine?lineBody.implicitHeight+14:34
+                height:modelData.isLine?lineBody.implicitHeight+14:(!testing&&!assist.linking?40:34)
+                Item{
+                    id:latexRow
+                    visible:!testing&&!assist.linking&&!modelData.isLine
+                    anchors.fill:parent
+                    property bool active:assist.pick===index
+                    Rectangle{anchors.fill:parent;radius:7;color:latexRow.active?Qt.alpha(win.accent,win.dark?0.24:0.14):"transparent"}
+                    Rectangle{visible:latexRow.active;x:0;y:0;width:3;height:latexRow.height;color:win.accent}
+                    Rectangle{
+                        x:9;y:6;width:48;height:28;radius:6
+                        color:win.dark?"#2a3139":"#eef2ec"
+                        border.color:win.dark?"#3a444f":"#d9e0d7";border.width:1
+                        Image{
+                            anchors.fill:parent;anchors.margins:3
+                            source:latexRow.visible?win.math(modelData.preview||modelData.template||modelData.command,true,latexRow.active?win.accent:win.ink):""
+                            mipmap:true;fillMode:Image.PreserveAspectFit
+                        }
+                    }
+                    Column{
+                        x:66;y:5;width:parent.width-66-(index<9?28:0);spacing:1
+                        Text{width:parent.width;text:modelData.template||modelData.command||"";font.family:"Consolas";font.pixelSize:13;color:latexRow.active?win.accent:win.ink;elide:Text.ElideRight;textFormat:Text.PlainText}
+                        Text{width:parent.width;text:modelData.name||"";font.pixelSize:11;color:win.muted;elide:Text.ElideRight;textFormat:Text.PlainText}
+                    }
+                    Rectangle{
+                        visible:index<9
+                        anchors.right:parent.right;anchors.rightMargin:9;anchors.verticalCenter:parent.verticalCenter
+                        width:20;height:20;radius:5
+                        color:win.dark?"#2b323a":"#ecefe9"
+                        border.color:win.dark?"#434e5a":"#cfd6ce";border.width:1
+                        Text{anchors.centerIn:parent;text:String(index+1);font.pixelSize:11;font.bold:true;color:latexRow.active?win.accent:win.ink}
+                    }
+                    HoverHandler{onHoveredChanged:if(hovered)assist.pick=index}
+                    TapHandler{onTapped:assist.accept(index)}
+                }
                 Tool{
-                    visible:!modelData.isLine
+                    visible:!modelData.isLine&&(testing||assist.linking)
                     anchors.fill:parent;aligned:true;focusPolicy:Qt.NoFocus
                     text:assist.linking?
                         (modelData.create?"＋ "+modelData.create+"  ":"")+

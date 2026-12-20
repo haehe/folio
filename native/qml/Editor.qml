@@ -6,7 +6,7 @@ Popup {
     id:editPopup
     objectName:"editor"
     parent:win.contentItem
-    readonly property bool page:!naming&&!reference&&!win.dataSet.concept
+    readonly property bool page:!naming&&!reference&&(!testing||!win.dataSet.concept)
     readonly property bool pageOpen:visible&&page
     readonly property bool docked:pageOpen&&(win.mode===0||win.article)&&win.width-win.rail>=720
     readonly property var titleField:page?sheet.titleInput:normalTitle
@@ -16,7 +16,7 @@ Popup {
     modal:!page
     focus:true
     width:page?(docked?Math.min(win.width-win.rail-170,prefs.writerWide?Math.min(820,win.width*.76):Math.min(win.width*.78,Math.max(360,win.article&&prefs.writerWidth===540?Math.round(win.width*.32):prefs.writerWidth))):win.width-win.rail):Math.min(win.width-24,650)
-    height:page?win.height-win.bar-26:kind==="concept"?Math.min(410,win.height-20):kind==="rename"?Math.min(318,win.height-22):naming?190:Math.min(win.height-30,reference?730:650)
+    height:page?win.height-win.bar-26:(testing&&kind==="concept")?Math.min(410,win.height-20):kind==="rename"?Math.min(318,win.height-22):naming?190:Math.min(win.height-30,reference?730:650)
     padding:page?0:win.width<540?14:22
     enter:Transition{
         NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:165}
@@ -140,10 +140,10 @@ Popup {
         let unchanged=!!source&&stamp(source)===d.base
         if(d.mode==="review"&&unchanged&&formulaReview.resume(source,d))return
         let target=unchanged&&(d.mode==="reference"||d.mode==="sheet")?source:null
-        let newConcept=d.mode==="concept"&&!win.dataSet.docs.some(v=>v.concept&&v.title.toLowerCase()===d.title.toLowerCase())
+        let newConcept=testing&&d.mode==="concept"&&!win.dataSet.docs.some(v=>v.concept&&v.title.toLowerCase()===d.title.toLowerCase())
         let extra=""
         if(!target&&d.mode==="reference")extra="\n\n引用说明"+(d.line>=0?"（第 "+(d.line+1)+" 行）":"")+"  "+d.context
-        if(!newConcept&&d.mode==="concept"&&d.sheet)extra="\n\n义项  "+d.sheet
+        if(!newConcept&&testing&&d.mode==="concept"&&d.sheet)extra="\n\n义项  "+d.sheet
         restoring=true
         begin(target,newConcept?"concept":"text",null,"",null)
         recovered=true
@@ -195,7 +195,7 @@ Popup {
         }
         discard=false
         if(snapshot()===initial){flush.stop();store.draft({});return}
-        const mode=reference?"reference":kind==="concept"?"concept":win.dataSet.concept?"sheet":"card"
+        const mode=reference?"reference":(testing&&kind==="concept")?"concept":(testing&&win.dataSet.concept)?"sheet":"card"
         checkpoint(mode==="card"?null:sourcePart,{id:pid,mode:mode,title:titleField.text,body:bodyField.text,tags:tagField.text,color:swatch,
             kind:kind,marks:writing.resolvedMarks(),sheet:sheetName.text,context:contextField.text,line:pickedLine,writeSource:writeSource,compareTargets:compareTargets.slice()})
         if(!recovered&&mode==="card")flush.restart()
@@ -260,7 +260,7 @@ Popup {
     property string kind:""
     property var clipRect:null
     property var sourceLines:[]
-    readonly property bool naming:kind==="document"||kind==="concept"||kind==="rename"
+    readonly property bool naming:kind==="document"||kind==="rename"||(testing&&kind==="concept")
     function begin(p,k,r,b,point){
         if(visible&&(!pageOpen||p?.id===pid||!finish()))return
         confirmDelete=false;sheet.reset()
@@ -273,8 +273,8 @@ Popup {
         pid=p?.id||"";kind=p?.kind||k||"text";clipRect=r||null
         baseStamp=kind==="rename"&&aux.supported?store.editStamp(""):stampFor(pid)
         descriptionField.text=kind==="rename"?win.dataSet.description||"":""
-        titleField.text=p?.title||(naming?b||"":kind==="formula"?"公式":kind==="excerpt"?"第 "+store.reader.page+" 页摘录":"")
-        writing.load(p?p.body:(kind==="formula"?"$$\\frac{a}{b}$$":naming?"":b||""),p?.derivations)
+        titleField.text=p?.title||(naming?b||"":(!testing&&k==="concept"&&b)?b:kind==="formula"?"公式":kind==="excerpt"?"第 "+store.reader.page+" 页摘录":"")
+        writing.load(p?p.body:(!testing&&k==="concept"&&b)?"":kind==="formula"?"$$\\frac{a}{b}$$":naming?"":b||"",p?.derivations)
         contextField.text=p?.context||""
         tagField.text=(p?.tags||[]).join("，")
         initial=snapshot()
@@ -308,9 +308,9 @@ Popup {
             win.notify("来源已切换，请核对文档和页码。草稿已保留")
             return
         }
-        if(live&&(!visible||recovered||reference||naming||win.dataSet.concept))return false
+        if(live&&(!visible||recovered||reference||naming||(testing&&win.dataSet.concept)))return false
         if(!live&&liveSaved&&snapshot()===initial){close();return true}
-        let args={id:pid,title:titleField.text,body:bodyField.text,kind:kind,concept:kind==="concept"}
+        let args={id:pid,title:titleField.text,body:bodyField.text,kind:kind,concept:testing&&kind==="concept"}
         if(aux.token)Object.assign(args,aux.guard())
         if(baseStamp){args.expectedBase=baseStamp;args.expectedDoc=origin;args.expectedFolder=libraryPath}
         if(!naming&&!reference){args.color=swatch;args.writeGroup=group;args.live=!!live}
@@ -320,9 +320,9 @@ Popup {
         if(!naming&&!reference)args.compareTargets=compareTargets.slice()
         if(kind==="rename"&&descriptionField.text!==win.dataSet.description)args.description=descriptionField.text
         if(reference&&pickedLine!==(sourcePart?.sliceLine??-1))args.line=pickedLine
-        if(kind==="concept"&&sheetName.text.trim())args.sheet=sheetName.text.trim()
+        if(testing&&kind==="concept"&&sheetName.text.trim())args.sheet=sheetName.text.trim()
         if(writing.touched){writing.resolve();args.derivations=writing.marks}
-        let savedSheet=kind==="concept"?args.sheet||titleField.text.trim():win.dataSet.concept&&!naming?titleField.text.trim():""
+        let savedSheet=(testing&&kind==="concept")?args.sheet||titleField.text.trim():(testing&&win.dataSet.concept&&!naming)?titleField.text.trim():""
         if(position)args.position=position
         if(!pid&&!naming)args.scatter=win.advanced&&win.scatter
         if(clipRect){args.rect=clipRect;args.lines=sourceLines}
@@ -345,7 +345,7 @@ Popup {
             }
             close()
             if(naming&&kind!=="rename")win.updateView()
-            if(savedSheet&&win.dataSet.concept)win.showSheet(savedSheet)
+            if(testing&&savedSheet&&win.dataSet.concept)win.showSheet(savedSheet)
             else if(win.mode===0)board.forceActiveFocus()
             return true
         }else {board.previous={};again=false;return false}
@@ -367,7 +367,7 @@ Popup {
         anchors.fill:parent;spacing:12
         RowLayout{
         Layout.fillWidth:true
-        Text{Accessible.role:Accessible.StaticText;Accessible.name:text;Layout.fillWidth:true;elide:Text.ElideRight;text:editPopup.recovered?(pid||kind==="concept"?"已找回草稿":"找回草稿 · 另存"):editPopup.hoverLine>=0?"关联第 "+(editPopup.hoverLine+1)+" 行":kind==="rename"?(win.dataSet.concept?"重命名概念与链接":"重命名文档"):editPopup.naming?(kind==="concept"?"新建概念":"新建文档"):reference?"引用与说明":pid?"编辑碎片":win.dataSet.concept?"新增义项":kind==="formula"?"编辑公式":"新建碎片";font.pixelSize:19;font.bold:true;color:win.ink}
+        Text{Accessible.role:Accessible.StaticText;Accessible.name:text;Layout.fillWidth:true;elide:Text.ElideRight;text:editPopup.recovered?(pid||(testing&&kind==="concept")?"已找回草稿":"找回草稿 · 另存"):editPopup.hoverLine>=0?"关联第 "+(editPopup.hoverLine+1)+" 行":kind==="rename"?(testing&&win.dataSet.concept?"重命名概念与链接":"重命名文档"):editPopup.naming?(kind==="concept"?"新建概念":"新建文档"):reference?"引用与说明":pid?"编辑碎片":(testing&&win.dataSet.concept)?"新增义项":kind==="formula"?"编辑公式":"新建碎片";font.pixelSize:19;font.bold:true;color:win.ink}
         Tool{visible:!editPopup.naming&&!editPopup.reference;objectName:"selectImage";text:"选图";onClicked:imagePicker.open()}
         Tool{visible:editPopup.docked;text:prefs.writerWidth>560?"收窄":"加宽";onClicked:prefs.writerWidth=prefs.writerWidth>560?480:770}
         Repeater{model:!editPopup.naming&&!editPopup.reference?[["mint","竹青","#c7d3b8"],["sand","古宣","#e5d9b8"],["lavender","烟紫","#d3c9dd"],["blue","花青","#bfd3dc"],["rose","淡朱磦","#e3c4b8"],["peach","淡赭","#e0cab0"]]:[]
@@ -390,7 +390,7 @@ Popup {
             currentIndex:editPopup.pickedLine+1;onActivated:i=>editPopup.pickedLine=i-1
         }
         TextField {
-            id:normalTitle;objectName:"titleField";Accessible.name:"碎片标题";Layout.fillWidth:true;color:win.ink;placeholderText:!editPopup.naming&&win.dataSet.concept?"义项名称":"标题";readOnly:editPopup.reference&&!editPopup.writeSource
+            id:normalTitle;objectName:"titleField";Accessible.name:"碎片标题";Layout.fillWidth:true;color:win.ink;placeholderText:!editPopup.naming&&testing&&win.dataSet.concept?"义项名称":"标题";readOnly:editPopup.reference&&!editPopup.writeSource
             onTextChanged:editPopup.changed()
             onTextEdited:editPopup.discard=false
             background:Rectangle{color:win.tools;radius:7;border.color:titleField.activeFocus?win.accent:win.line}
@@ -401,7 +401,7 @@ Popup {
             TextArea{id:descriptionField;onTextChanged:editPopup.changed();objectName:"descriptionField";Accessible.name:"文档说明";placeholderText:"文档说明";color:win.ink;wrapMode:TextEdit.Wrap}
         }
         TextField{
-            id:sheetName;objectName:"sheetName";onTextChanged:editPopup.changed();visible:kind==="concept";Layout.fillWidth:true;placeholderText:"首个义项名称，留空作为主定义"
+            id:sheetName;objectName:"sheetName";onTextChanged:editPopup.changed();visible:testing&&kind==="concept";Layout.fillWidth:true;placeholderText:"首个义项名称，留空作为主定义"
         }
         TextField{
             id:tagField;onTextChanged:editPopup.changed();objectName:"tagField";Layout.fillWidth:true;visible:!editPopup.naming&&(!editPopup.reference||editPopup.writeSource)
@@ -412,7 +412,7 @@ Popup {
             id:writing;parent:editPopup.page?sheet.bodySlot:legacy
             pageMode:editPopup.page
             Layout.preferredHeight:editPopup.page?(outline?blockHeight:Math.max(220,sheet.height-270)):-1
-            targetLine:editPopup.hoverLine;visible:!editPopup.naming||kind==="concept";definition:kind==="concept"
+            targetLine:editPopup.hoverLine;visible:!editPopup.naming||(testing&&kind==="concept");definition:testing&&kind==="concept"
             Layout.fillWidth:true;Layout.fillHeight:true
             locked:editPopup.reference&&!editPopup.writeSource
             showPreview:!editPopup.page&&(!editPopup.reference||win.height>680)
@@ -427,7 +427,7 @@ Popup {
                 let p=sourcePart;editPopup.close();win.removeItem(p)
             }}
             Item {Layout.fillWidth:true}
-            Tool{visible:win.dataSet.concept&&!editPopup.naming&&win.width>500;text:"保存并新增";onClicked:{if(titleField.text.trim()){editPopup.again=true;editPopup.save()}}}
+            Tool{visible:testing&&win.dataSet.concept&&!editPopup.naming&&win.width>500;text:"保存并新增";onClicked:{if(titleField.text.trim()){editPopup.again=true;editPopup.save()}}}
             Tool{objectName:"cancelEdit";text:editPopup.discard?"放弃修改":editPopup.liveSaved?"已写回 · 关闭":"取消";onClicked:editPopup.cancel()}
             Tool{objectName:"save";text:"保存   Ctrl+S";tint:win.accent;fill:win.hover;enabled:!!titleField.text.trim();onClicked:editPopup.save()}
         }

@@ -36,10 +36,108 @@ FocusScope {
     }
     readonly property bool mathLine:{
         if(!input||!items[current])return false
+        if(items[current]?.derivRow)return (items[current].depth||0)<=(items[current].derivBase||0)
         if(!isDerivationBlock(items[current].text))return false
         const before=input.text.slice(0,input.cursorPosition)
         const line=before.slice(before.lastIndexOf("\n")+1)
         return !/^[ \t]/.test(line)
+    }
+    function expandDerivBlocks(list){
+        const out=[]
+        let i=0
+        while(i<list.length){
+            const r=list[i]
+            if(r.derivFence){out.push(r);i++;continue}
+            const fenceLine=String(r.text||"").match(/^[ \t]*(:::+|：：：+)[ \t]*$/)
+            if(fenceLine){
+                const fence=fenceLine[1]
+                let end=-1
+                for(let j=i+1;j<list.length;j++)if(String(list[j].text||"").trim()===fence){end=j;break}
+                if(end>i){
+                    const base=r.depth
+                    out.push(Object.assign({},r,{text:fence,derivFence:"start",derivRow:false,derivBase:undefined}))
+                    let n=0
+                    for(let j=i+1;j<end;j++){
+                        const row=list[j]
+                        const indented=(row.depth||0)>base
+                        out.push(Object.assign({},row,{marker:"",indent:"",depth:indented?base+1:base,derivRow:true,derivBase:base,derivFence:undefined}))
+                        n++
+                    }
+                    if(!n)out.push(Object.assign({},r,{text:"",marker:"",indent:"",depth:base,derivRow:true,derivBase:base,derivFence:undefined}))
+                    out.push(Object.assign({},list[end],{text:fence,derivFence:"end",derivRow:false,derivBase:undefined}))
+                    i=end+1
+                    continue
+                }
+                out.push(r);i++;continue
+            }
+            if(isDerivationBlock(r.text)){
+                const fence=blockFence(r.text)||":::"
+                const lines=r.text.split("\n")
+                const base=r.depth
+                out.push(Object.assign({},r,{text:fence,derivFence:"start",derivRow:false,derivBase:undefined}))
+                let inner=lines.slice(1,-1)
+                if(!inner.length)inner=[""]
+                for(const line of inner){
+                    const indented=/^[ \t]/.test(line)
+                    out.push(Object.assign({},r,{text:line.replace(/^[ \t]+/,""),marker:"",indent:"",depth:indented?base+1:base,derivRow:true,derivBase:base,derivFence:undefined}))
+                }
+                out.push(Object.assign({},r,{text:fence,derivFence:"end",derivRow:false,derivBase:undefined}))
+                i++
+                continue
+            }
+            out.push(r);i++
+        }
+        return out
+    }
+    function normalizeDerivRows(list){
+        let inDeriv=false,activeBase=0
+        for(let n=0;n<list.length;n++){
+            const r=list[n]
+            if(r.derivFence==="start"){
+                activeBase=r.depth;inDeriv=true;r.derivRow=false;r.derivBase=activeBase
+            }else if(r.derivFence==="end"){
+                inDeriv=false;r.derivRow=false;r.derivBase=activeBase;r.depth=activeBase
+            }else if(inDeriv){
+                r.derivRow=true;r.derivBase=activeBase
+                r.depth=Math.max(activeBase,Math.min(activeBase+1,r.depth))
+            }else{
+                r.derivRow=false;r.derivBase=undefined
+            }
+        }
+        return list
+    }
+    function packDerivBlocks(list){
+        const out=[]
+        let i=0
+        while(i<list.length){
+            const r=list[i]
+            if(r.derivFence==="start"){
+                const fence=r.text||":::"
+                const base=r.depth
+                let end=i+1,inner=[]
+                while(end<list.length&&list[end].derivFence!=="end"){inner.push(list[end]);end++}
+                const text=fence+"\n"+inner.map(x=>(x.depth||0)>base?"    "+x.text:x.text).join("\n")+"\n"+fence
+                out.push(Object.assign({},r,{text:text,derivFence:undefined,derivRow:undefined,derivBase:undefined}))
+                i=end<list.length?end+1:end
+                continue
+            }
+            if(r.derivFence==="end"){
+                out.push(Object.assign({},r,{derivFence:undefined,derivRow:undefined,derivBase:undefined}))
+                i++;continue
+            }
+            out.push(r);i++
+        }
+        return out
+    }
+    function insertDerivBlock(){
+        const at=Math.max(0,Math.min(current+1,items.length))
+        const base=0
+        const start=Object.assign(author.run("newRow",[":::",base,"- "]),{derivFence:"start"})
+        const inner=Object.assign(author.run("newRow",["",base,"- "]),{derivRow:true,derivBase:base})
+        const end=Object.assign(author.run("newRow",[":::",base,"- "]),{derivFence:"end"})
+        const next=items.slice()
+        next.splice(at,0,start,inner,end)
+        change(next,at+1,0)
     }
     function indentCodeLines(field,back){
         if(!field)return
@@ -82,6 +180,24 @@ FocusScope {
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(ctrl){exitBlock(i,field);return true}
             if(!field)return false
+            if(!shift){
+                const fence=blockFence(items[i].text)||"\"\"\""
+                const lines=field.text.split("\n")
+                let closeIdx=-1
+                for(let n=lines.length-1;n>0;n--)if(lines[n].trim()===fence){closeIdx=n;break}
+                const curLine=field.text.slice(0,field.cursorPosition).split("\n").length-1
+                if(closeIdx>0&&curLine>=closeIdx){
+                    const kept=lines.slice(0,closeIdx+1).join("\n")
+                    let trailing=""
+                    if(curLine>closeIdx)trailing=lines.slice(closeIdx+1).join("\n").replace(/^\n+/,"").replace(/\n+$/,"")
+                    const next=items.slice()
+                    next[i]=Object.assign({},items[i],{text:kept})
+                    const entry=author.run("newRow",[trailing,items[i].depth,items[i].marker||"- "])
+                    next.splice(i+1,0,entry)
+                    change(next,i+1,0)
+                    return true
+                }
+            }
             const pos=field.cursorPosition
             const before=field.text.slice(0,pos)
             const lineStart=before.lastIndexOf("\n")+1
@@ -133,7 +249,7 @@ FocusScope {
         return -1
     }
     function start(list,line,preview){
-        clear();items=JSON.parse(JSON.stringify(list))
+        clear();items=normalizeDerivRows(expandDerivBlocks(JSON.parse(JSON.stringify(list))))
         let i=items.findIndex(t=>t.line>line)
         let at=i<0?items.length-1:Math.max(0,i-1)
         if(!preview)focusAt(at)
@@ -169,20 +285,20 @@ FocusScope {
         let st=JSON.parse(src.pop())
         if(redo)past.push(captureState());else future.push(captureState())
         selected=[];proposal=-1;editGroup=-1;folds=st[3]
-        items=st[0];writer.sync(items);focusAt(st[1],st[2])
+        items=normalizeDerivRows(st[0]);writer.sync(packDerivBlocks(items));focusAt(st[1],st[2])
     }
     function change(next,n,pos){
         if(!next)return
         checkpoint();proposal=-1;selected=[]
-        items=JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])]))
-        writer.sync(items);focusAt(n,pos)
+        items=normalizeDerivRows(JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])])))
+        writer.sync(packDerivBlocks(items));focusAt(n,pos)
     }
     function typing(i,value){
         if(i<0||!items[i]||items[i].text===value)return
         if(editGroup!==i){checkpoint();editGroup=i}
         groupTimer.restart()
         const fence=value.trim()
-        if(fence==="\"\"\""||fence===":::"||fence==="：：："){
+        if(fence==="\"\"\""){
             const target=fence,idx=i
             Qt.callLater(()=>{
                 if(idx<0||!items[idx])return
@@ -192,8 +308,23 @@ FocusScope {
             })
             return
         }
+        if((fence===":::"||fence==="：：：")&&!items[i].derivRow&&!items[i].derivFence){
+            const target=fence,idx=i
+            Qt.callLater(()=>{
+                if(idx<0||!items[idx])return
+                const base=items[idx].depth||0
+                const marker=items[idx].marker||"- "
+                const start=Object.assign(author.run("newRow",[target,base,marker]),{derivFence:"start"})
+                const inner=Object.assign(author.run("newRow",["",base,marker]),{derivRow:true,derivBase:base})
+                const end=Object.assign(author.run("newRow",[target,base,marker]),{derivFence:"end"})
+                const next=items.slice()
+                next.splice(idx,1,start,inner,end)
+                change(next,idx+1,0)
+            })
+            return
+        }
         items[i].text=value
-        proposal=-1;writer.sync(items)
+        proposal=-1;writer.sync(packDerivBlocks(items))
         Qt.callLater(reveal)
     }
     Timer{id:groupTimer;interval:550;onTriggered:treeRoot.editGroup=-1}
@@ -238,6 +369,16 @@ FocusScope {
     }
     function indent(back){
         let list=items,at=current,pos=input?.cursorPosition||0
+        if(items[at]?.derivRow&&selected.length<=1){
+            const base=items[at].derivBase??(items[at].depth||0)
+            const targetDepth=back?base:base+1
+            if(items[at].depth!==targetDepth){
+                const next=items.slice()
+                next[at]=Object.assign({},items[at],{depth:targetDepth})
+                change(next,at,pos)
+            }
+            return
+        }
         let ranges=author.run("selectedSubtreeRanges",[items,selected.length?selected:[items[current].id]])
         for(let r of ranges||[])list=author.run("indentSubtree",[list,r.start,back])
         if(!list||JSON.stringify(items)===JSON.stringify(list))return
@@ -290,7 +431,39 @@ FocusScope {
         if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
         const blockText=items[i]?.text||""
         if(isCodeBlock(blockText))return routeCode(e,i,field,ctrl,shift,k)
-        if(isDerivationBlock(blockText))return routeDerivation(e,i,field,ctrl,shift,k)
+        const fence=items[i]?.derivFence
+        const inDeriv=!!items[i]?.derivRow
+        if(fence==="end"&&(k===Qt.Key_Return||k===Qt.Key_Enter)&&!shift&&!ctrl&&field){
+            const next=items.slice()
+            next.splice(i+1,0,author.run("newRow",["",items[i].depth,items[i].marker||"- "]))
+            change(next,i+1,0)
+            return true
+        }
+        if(inDeriv){
+            if(k===Qt.Key_Return||k===Qt.Key_Enter){
+                if(ctrl&&!shift){
+                    let endIdx=-1
+                    for(let n=i+1;n<items.length;n++)if(items[n]?.derivFence==="end"){endIdx=n;break}
+                    if(endIdx<0)endIdx=items.length-1
+                    const next=items.slice()
+                    next.splice(endIdx+1,0,author.run("newRow",["",items[i].derivBase??items[i].depth,items[i].marker||"- "]))
+                    change(next,endIdx+1,0)
+                    return true
+                }
+                if(shift&&field)return false
+                split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
+                return true
+            }
+            if(field&&k===Qt.Key_Backspace&&field.selectionStart===field.selectionEnd&&field.selectionEnd===0&&i>0&&!items[i].text){
+                if(items[i-1]?.derivFence==="start")return true
+                if(items[i-1]?.derivRow){
+                    const prev=items[i-1],next=items.slice()
+                    next.splice(i-1,2,Object.assign({},prev,{text:prev.text}))
+                    change(next,i-1,prev.text.length)
+                    return true
+                }
+            }
+        }
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(shift&&field)return false
@@ -342,9 +515,17 @@ FocusScope {
                     readonly property bool preview:page&&!area.activeFocus&&!summary
                     readonly property int sourceLine:writer.field.text.split("\n").length&&index>=0?treeRoot.items.slice(0,index).reduce((a,r)=>a+r.text.split("\n").length,0):-1
                     visible:!treeRoot.hidden(index);width:column.width
-                    height:!visible?0:preview?Math.max(29,display.height+5):Math.max(page?29:38,area.implicitHeight)
+                    height:!visible?0:preview?Math.max(29,(modelData.derivRow?derivPreview.height:display.height)+5):Math.max(page?29:38,area.implicitHeight)
                     radius:6;color:treeRoot.selected.includes(modelData.id)||writer.targetLine===sourceLine?Qt.alpha(win.accent,.15):area.activeFocus||hover.hovered?Qt.alpha(win.hover,page?.55:1):"transparent"
                     border.color:win.accent;border.width:writer.targetLine===sourceLine?1:0
+                    Rectangle{
+                        visible:(modelData.derivFence==="start"||modelData.derivRow||modelData.derivFence==="end")&&!(treeRoot.selected.includes(modelData.id)||area.activeFocus||hover.hovered||writer.targetLine===sourceLine)
+                        anchors.fill:parent;radius:6;color:Qt.alpha(win.accent,win.dark?0.06:0.045)
+                    }
+                    Rectangle{
+                        visible:modelData.derivFence==="start"||modelData.derivRow||modelData.derivFence==="end"
+                        x:0;y:0;width:3;height:row.height;color:Qt.alpha(win.accent,0.55)
+                    }
                     HoverHandler{id:hover}
                     Repeater{model:row.page?Math.min(14,modelDataDepth):0
                         property int modelDataDepth:Math.floor(row.indent/22)
@@ -407,18 +588,57 @@ FocusScope {
                         TapHandler{onTapped:treeRoot.fold(index)}
                     }
                     Content{
-                        id:display;objectName:"blockView"+index;visible:row.preview
+                        id:display;objectName:"blockView"+index;visible:row.preview&&!modelData.derivRow&&modelData.derivFence!=="start"&&modelData.derivFence!=="end"
                         x:area.x+2;y:2;width:Math.max(1,area.width-8);pageText:row.page
                         hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
                         lineNumber:row.sourceLine
                         body:row.preview?area.text:"";ink:win.writerInk;px:15
                     }
-                    Text{visible:row.preview&&!area.text;x:area.x+2;y:4;text:index===0?"开始书写…":"";font.pixelSize:14;color:win.writerMuted}
+                    Text{
+                        visible:row.preview&&(modelData.derivFence==="start"||modelData.derivFence==="end")
+                        x:area.x+2;y:row.page?2:6;text:modelData.text||":::";font.family:"Consolas"
+                        font.pixelSize:Math.round(12*win.fontScale);color:win.writerMuted;textFormat:Text.PlainText
+                    }
+                    Item{
+                        id:derivPreview
+                        visible:row.preview&&modelData.derivRow
+                        x:area.x+2;width:Math.max(1,area.width-8)
+                        height:eqRow.height+reasonCol.height
+                        Item{
+                            id:eqRow
+                            visible:modelData.depth<=(modelData.derivBase||0)
+                            width:parent.width
+                            height:visible?(modelData.text.trim()?eqImage.height:18):0
+                            Image{
+                                id:eqImage
+                                visible:!!modelData.text.trim()
+                                anchors.horizontalCenter:parent.horizontalCenter
+                                source:modelData.text.trim()?win.math(modelData.text,false,win.writerInk):""
+                                width:Math.min(parent.width,implicitWidth*15/32)
+                                height:implicitWidth?width*implicitHeight/implicitWidth:0
+                                mipmap:true;fillMode:Image.PreserveAspectFit
+                            }
+                            Text{
+                                visible:!modelData.text.trim()
+                                anchors.horizontalCenter:parent.horizontalCenter
+                                text:"输入纯 LaTeX 公式（Tab 切为居中原因）";font.pixelSize:12;color:win.writerMuted
+                            }
+                        }
+                        Column{
+                            id:reasonCol
+                            visible:modelData.depth>(modelData.derivBase||0)
+                            width:parent.width;spacing:2
+                            height:visible?implicitHeight:0
+                            Text{anchors.horizontalCenter:parent.horizontalCenter;text:"↓";font.pixelSize:13;color:win.writerMuted}
+                            Content{id:reasonContent;width:parent.width;body:modelData.text;ink:win.writerMuted;px:13;pageText:row.page;hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null;lineNumber:row.sourceLine}
+                        }
+                    }
+                    Text{visible:row.preview&&!area.text&&!modelData.derivRow;x:area.x+2;y:4;text:index===0?"开始书写…":"";font.pixelSize:14;color:win.writerMuted}
                     TapHandler{
                         enabled:row.preview
                         onTapped:ev=>{
                             let p=ev.position
-                            if(p.x<area.x||p.x>area.x+area.width||display.linkUnderMouse)return
+                            if(p.x<area.x||p.x>area.x+area.width||display.linkUnderMouse||reasonContent.linkUnderMouse)return
                             comparison.close()
                             const pos=area.positionAt(p.x-area.x,p.y-area.y)
                             treeRoot.focusAt(index,Math.max(0,pos))
@@ -430,7 +650,7 @@ FocusScope {
                         opacity:row.preview?0:1;z:row.preview?-1:1
                         activeFocusOnPress:!row.preview
                         x:row.indent+(row.page?35:60)+row.gutter;width:row.width-x-(modelData.mode?62:0)
-                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:treeRoot.isCodeBlock(modelData.text)?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:(treeRoot.isCodeBlock(modelData.text)||modelData.derivFence==="start"||modelData.derivFence==="end")?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
                         onActiveFocusChanged:{
                             if(activeFocus){treeRoot.current=index;treeRoot.input=area;treeRoot.selected=[]}
@@ -442,9 +662,14 @@ FocusScope {
                     }
                     Tool{visible:!!modelData.mode;anchors.right:parent.right;text:"推导";tint:win.accent;onClicked:treeRoot.derive(index)}
                     Text{
-                        visible:row.page&&area.activeFocus&&(treeRoot.isCodeBlock(modelData.text)||treeRoot.isDerivationBlock(modelData.text))
+                        visible:row.page&&area.activeFocus&&treeRoot.isCodeBlock(modelData.text)
                         anchors.right:parent.right;anchors.rightMargin:6;y:2;font.pixelSize:10;color:win.writerMuted;textFormat:Text.PlainText
-                        text:treeRoot.isCodeBlock(modelData.text)?"代码块 · Tab 缩进 · Shift+Tab 反缩进 · Ctrl+Enter 退出":"推导块 · 每行纯 LaTeX · Tab 切换原因 · Ctrl+Enter 退出"
+                        text:"代码块 · Tab 缩进 · Shift+Tab 反缩进 · Ctrl+Enter 退出"
+                    }
+                    Text{
+                        visible:row.page&&modelData.derivFence==="start"&&(area.activeFocus||hover.hovered)
+                        anchors.right:parent.right;anchors.rightMargin:6;y:2;font.pixelSize:10;color:win.writerMuted;textFormat:Text.PlainText
+                        text:"推导块 · 行可拖动 · Tab 切居中原因 · 末行回车退出"
                     }
                     Rectangle{
                         visible:treeRoot.dest===index

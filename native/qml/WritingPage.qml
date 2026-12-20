@@ -97,7 +97,14 @@ Item {
                 Repeater{model:pageRoot.kinds
                     FolioOption{objectName:"kind-"+modelData[0];symbol:modelData[2];text:modelData[1];shortcutLabel:modelData[3]||""
                         checkable:true;checked:editPopup.kind===modelData[0]
-                        onTriggered:{editPopup.kind=modelData[0];editPopup.changed()}}
+                        onTriggered:{
+                            if(!testing&&modelData[0]==="text"&&editPopup.kind==="concept"&&!!editPopup.pid){
+                                confirmDemotePopup.open()
+                                return
+                            }
+                            editPopup.kind=modelData[0]
+                            editPopup.changed()
+                        }}
                 }
             }
         }
@@ -360,6 +367,39 @@ Item {
             }
             Row{spacing:8
                 Tool{text:"完成（已选 "+editPopup.compareTargets.length+"）";fill:win.hover;tint:editPopup.compareTargets.length>=2?win.accent:win.ink;onClicked:comparePicker.close()}
+            }
+        }
+    }
+    Popup{
+        id:confirmDemotePopup
+        objectName:"confirmDemotePopup"
+        parent:win.contentItem
+        x:Math.round((win.width-width)/2);y:Math.round((win.height-height)/2)
+        width:Math.min(430,win.width-24)
+        padding:18;modal:true;focus:true;closePolicy:Popup.CloseOnEscape
+        background:Paper{lift:true}
+        contentItem:Column{spacing:12
+            readonly property int refCount:{
+                if(!confirmDemotePopup.visible||!editPopup.pid)return 0
+                const hit=(store.allFragments()||[]).find(f=>f.id===editPopup.pid||f.sid===editPopup.sourcePart?.sid)
+                return hit?(hit.usage||0):(editPopup.sourcePart?.usage||0)
+            }
+            Text{color:win.ink;font.bold:true;font.pixelSize:16;text:"转为思考笔记";textFormat:Text.PlainText}
+            Text{width:parent.width;color:win.muted;font.pixelSize:13;wrapMode:Text.Wrap;lineHeight:1.6;textFormat:Text.PlainText
+                text:"当前有 "+parent.refCount+" 处引用。思考笔记不参与双链关联。确认将此「概念学习」碎片转为「思考笔记」吗？\n\n所有指向它的 [[双链]] 引用位置会变为单纯文字（去掉 [[]]），不会删除原有文字。可用 Ctrl+Z 撤销。"}
+            Row{spacing:10;anchors.right:parent.right
+                Tool{text:"取消";onClicked:confirmDemotePopup.close()}
+                Tool{objectName:"confirmDemote";text:"确认转换";fill:win.accent;tint:"white";onClicked:confirmDemotePopup.confirm()}
+            }
+        }
+        function confirm(){
+            if(editPopup.snapshot()!==editPopup.initial&&!editPopup.flushPage())return
+            if(store.apply("demoteConceptToText",{id:editPopup.pid})){
+                editPopup.kind="text"
+                editPopup.sourcePart=win.dataSet.items.find(p=>p.id===editPopup.pid)||editPopup.sourcePart
+                editPopup.baseStamp=editPopup.stampFor(editPopup.pid)
+                editPopup.initial=editPopup.snapshot()
+                confirmDemotePopup.close()
             }
         }
     }

@@ -31,7 +31,10 @@ ColumnLayout {
         tree.change(list,at,fence.length+1)
     }
     function insertCodeBlock(){insertBlock("\"\"\"")}
-    function insertDerivationBlock(){insertBlock(":::")}
+    function insertDerivationBlock(){
+        if(outline){tree.insertDerivBlock();return}
+        insertBlock(":::")
+    }
     function unmark(){tree.unmark()}
     readonly property bool marked:!!tree.items[tree.current]?.mode
     property bool definition:false
@@ -146,7 +149,7 @@ ColumnLayout {
     }
     Assist{host:writer;
         id:assist;objectName:"mathCompletion"
-        floating:linking&&(!testing||win.width>=1000)
+        floating:(linking&&(!testing||win.width>=1000))||(!testing&&!linking&&assist.choices.length>0)
         field:(typeof editPopup!=="undefined"&&typeof sheet!=="undefined"&&editPopup.page&&sheet.titleInput.activeFocus)?sheet.titleInput:(writer.outline?tree.input:raw)
         mathOnly:tree.mathLine
     }
