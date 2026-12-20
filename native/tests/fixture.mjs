@@ -5,7 +5,7 @@ import {registerHooks, stripTypeScriptTypes} from 'node:module'
 import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import assert from 'node:assert/strict'
-import {Vault} from '../../electron/vault.cjs'
+import {Vault} from './legacy-vault/vault.cjs'
 
 const release=process.env.FOLIO_NATIVE_RELEASE||'r11.1'
 assert.match(release,/^r[0-9]+(?:\.[0-9]+)*$/)

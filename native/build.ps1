@@ -1,5 +1,5 @@
 #requires -Version 7.3
-param([ValidatePattern('^r[0-9]+(\.[0-9]+)*$')][string]$Release='r12',[switch]$WithoutOcr,[switch]$SkipConfigure,[switch]$SkipTests,[switch]$Package)
+param([ValidatePattern('^r[0-9]+(\.[0-9]+)*$')][string]$Release='r12',[switch]$WithoutOcr,[switch]$SkipConfigure,[switch]$SkipTests,[switch]$Package,[string]$ProDir='')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $oldTemp=$env:TEMP;$oldTmp=$env:TMP
@@ -16,7 +16,9 @@ try {
     ./tools/editor-build.ps1
     node tests/fixture.mjs make
     if (!$SkipConfigure) {
-        cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DFOLIO_OCR=$flag" -Wno-deprecated
+        $cmakeArgs = @('-S', '.', '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', "-DFOLIO_OCR=$flag", '-Wno-deprecated')
+        if ($ProDir) { $cmakeArgs += "-DFOLIO_PRO_DIR=$ProDir" }
+        cmake @cmakeArgs
     }
     if ($Package -and $SkipTests) {
         # Only link production targets while isolated smoke processes run.

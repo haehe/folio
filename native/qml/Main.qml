@@ -704,6 +704,19 @@ ApplicationWindow {
         Text{id:tipTitle;objectName:"conceptPreviewTitle";font.bold:true;elide:Text.ElideRight;x:15;y:13;width:parent.width-30;color:win.link;textFormat:Text.PlainText}
         Text{id:tipText;objectName:"conceptPreviewBody";maximumLineCount:6;elide:Text.ElideRight;x:15;y:tipTitle.y+tipTitle.height+7;width:parent.width-30;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
     }
+    ProSlot {
+        id: proOverlaySlot
+        parent: win.contentItem
+        anchors.fill: parent
+        z: 960
+        slotName: "mainOverlay"
+        slotContext: ({
+            edition: capabilities.edition,
+            documentId: win.dataSet.id,
+            documentTitle: win.dataSet.title,
+            dark: win.dark
+        })
+    }
     Popup{
         id:toast;x:(win.width-width)/2;y:win.height-height-90;width:Math.min(toastText.implicitWidth+24,win.width-32);closePolicy:Popup.NoAutoClose;z:999
         background:Paper {color:win.ink}

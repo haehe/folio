@@ -4,7 +4,7 @@ import path from 'node:path'
 import assert from 'node:assert/strict'
 import {fileURLToPath} from 'node:url'
 import {registerHooks} from 'node:module'
-import {Vault} from '../../electron/vault.cjs'
+import {Vault} from './legacy-vault/vault.cjs'
 const qa=fileURLToPath(new URL('../out/pair-core/qa',import.meta.url))
 assert.ok([qa,path.resolve(qa,'../..','proof-r12')].includes(path.dirname(process.cwd())))
 registerHooks({resolve(id,ctx,next){return next(id.startsWith('.')&&!path.extname(id)?id+'.ts':id,ctx)}})

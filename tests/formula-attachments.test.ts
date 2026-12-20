@@ -232,24 +232,3 @@ test('迟到的 OCR 不得覆盖图后批注、用户替换的图片或同行其
   const annotated = editSegment(promoted, f.segmentId, { body: '$$x+1$$ 以及 $$y$$' })
   assert.equal(revertFormulaAttachment(annotated, f.attachment.id), annotated)
 })
-
-test('剪贴板公式粘贴至两张卡片时，原图与来源分别保留', async () => {
-  const { bindPendingClipboardFormulasToSegment } = await import('../src/services/usePdfClipboard')
-  let ws = addDocument(emptyWorkspace(), '论文')
-  const doc = ws.documents[0].id
-  const entry = { source, cropAsset: CROP, markdown: '![](' + CROP + ')', status: 'ready' as const, boundIds: [] as string[], latex: 'x+1' }
-  for (const body of [entry.markdown, '$$ x+1 $$']) {
-    ws = addSegment(ws, doc, { title: '引用', body })
-    const id = getDocument(ws, doc).items.at(-1)!.segmentId
-    ws = bindPendingClipboardFormulasToSegment(ws, id, [entry]).workspace
-    assert.equal(bindPendingClipboardFormulasToSegment(ws, id, [entry]).workspace, ws)
-  }
-  const attachments = Object.values(ws.formulaAttachments!)
-  assert.equal(attachments.length, 2)
-  assert.notEqual(attachments[0].cardId, attachments[1].cardId)
-  assert.deepEqual(attachments.map(a => a.displayMode), ['image', 'latex'])
-  for (const a of attachments) {
-    assert.deepEqual(a.source, source)
-    assert.equal(a.cropAsset, CROP)
-  }
-})

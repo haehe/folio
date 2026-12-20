@@ -14,6 +14,7 @@
 #include "gateway.h"
 #include "companion.h"
 #include "services.h"
+#include "capabilities_host.h"
 #include <QElapsedTimer>
 #include <QEvent>
 #ifdef FOLIO_CHECK
@@ -96,6 +97,8 @@ int main(int argc,char **argv) {
         session.setRules(&author);
         services=std::make_unique<Services>(session,author);
         engine.rootContext()->setContextProperty("services",services.get());
+        auto capabilities=std::make_unique<CapabilitiesHost>(services->worker());
+        engine.rootContext()->setContextProperty("capabilities",capabilities.get());
         companion=std::make_unique<Companion>(session);
         engine.rootContext()->setContextProperty("pet",companion.get());
         engine.rootContext()->setContextProperty("wakeRequest",wakeup);

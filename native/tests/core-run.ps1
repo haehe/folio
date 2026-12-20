@@ -33,7 +33,7 @@ Copy-Item "$stage/out/editor-cases.js" "$case/out/"
 Copy-Item "$stage/out/seed" "$case/out/seed" -Recurse
 # Adjust only the allowed evidence root. Resolve the unchanged original codecs from the main tree.
 $fixture=if($Ocr){"$stage/tests/core-local-ocr.mjs"}else{"$stage/tests/core-local.mjs"}
-(Get-Content -Raw tests/fixture.mjs).Replace("'../../electron/","'../../../../../electron/").Replace("'../../src/","'../../../../../src/").Replace("path.resolve(nativeRoot,'out','proof-'+release)","path.resolve(nativeRoot,'..','qa')") | Set-Content -Encoding utf8 $fixture
+(Get-Content -Raw tests/fixture.mjs).Replace("'./legacy-vault/","'../../../tests/legacy-vault/").Replace("'../../src/","'../../../../../src/").Replace("path.resolve(nativeRoot,'out','proof-'+release)","path.resolve(nativeRoot,'..','qa')") | Set-Content -Encoding utf8 $fixture
 Push-Location -LiteralPath $case
 try {
     if($Suite -in 'backend','quick'){

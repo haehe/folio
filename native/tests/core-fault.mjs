@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {registerHooks} from 'node:module'
 import {randomUUID} from 'node:crypto'
 import {spawnSync} from 'node:child_process'
-import {Vault} from '../../electron/vault.cjs'
+import {Vault} from './legacy-vault/vault.cjs'
 registerHooks({resolve(id,ctx,next){return next(id.startsWith('.')&&!path.extname(id)?id+'.ts':id,ctx)}})
 const {parseWorkspace}=await import('../../src/core/markdown.ts')
 const lane=fileURLToPath(new URL('../out/pair-core',import.meta.url))

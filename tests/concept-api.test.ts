@@ -1,21 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
 import {
   addDocument,
   addSegment,
   emptyWorkspace,
   handleConceptApiRequest,
-  type ConceptApiRequest,
 } from '../src/core'
-
-const require = createRequire(import.meta.url)
-const { createAiChatBridge } = require('../electron/ai-chat-bridge.cjs') as {
-  createAiChatBridge: (opts: Record<string, unknown>) => {
-    start: () => Promise<{ running: boolean; host: string; port: number | null }>
-    stop: () => Promise<void>
-  }
-}
 
 function seedWorkspace() {
   let ws = emptyWorkspace()
@@ -117,73 +107,4 @@ test('handleConceptApiRequest lists, gets, searches, creates idempotently, and u
   const searched = handleConceptApiRequest(ws, { action: 'search', query: '帕塞瓦尔', limit: 10 })
   assert.equal(searched.statusCode, 200)
   assert.ok((searched.body.segments as any[]).length >= 1)
-})
-
-test('HTTP bridge serves /v1/concepts*, /v1/search with Bearer auth and forwards mutations cleanly', async () => {
-  let ws = seedWorkspace()
-  const token = 'folio_ext_concept_api_test_token'
-  const bridge = createAiChatBridge({
-    preferredPort: 0,
-    token,
-    version: '0.7.0',
-    channel: 'local-test',
-    onConceptRequest: async (req: ConceptApiRequest) => {
-      const res = handleConceptApiRequest(ws, req)
-      if (res.nextWorkspace) ws = res.nextWorkspace
-      return { statusCode: res.statusCode, body: res.body }
-    },
-  })
-
-  const status = await bridge.start()
-  assert.equal(status.running, true)
-  assert.ok(status.port)
-  const baseUrl = `http://127.0.0.1:${status.port}`
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  }
-
-  try {
-    const unauth = await fetch(`${baseUrl}/v1/concepts`)
-    assert.equal(unauth.status, 401)
-
-    const listRes = await fetch(`${baseUrl}/v1/concepts`, { headers })
-    assert.equal(listRes.status, 200)
-    const listJson = (await listRes.json()) as any
-    assert.equal(listJson.count, 1)
-
-    const createRes = await fetch(`${baseUrl}/v1/concepts`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ title: '拉普拉斯变换', description: '复频域工具' }),
-    })
-    assert.equal(createRes.status, 201)
-
-    const sheetRes = await fetch(
-      `${baseUrl}/v1/concepts/${encodeURIComponent('拉普拉斯变换')}/sheets`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ title: 'AI 总结', body: '- S 平面收敛域分析。', mode: 'replace' }),
-      },
-    )
-    assert.equal(sheetRes.status, 201)
-
-    const detailRes = await fetch(`${baseUrl}/v1/concepts/${encodeURIComponent('拉普拉斯变换')}`, {
-      headers,
-    })
-    assert.equal(detailRes.status, 200)
-    const detailJson = (await detailRes.json()) as any
-    assert.equal(detailJson.concept.sheets.length, 1)
-    assert.equal(detailJson.concept.sheets[0].title, 'AI 总结')
-
-    const searchRes = await fetch(`${baseUrl}/v1/search?q=${encodeURIComponent('卷积')}`, {
-      headers,
-    })
-    assert.equal(searchRes.status, 200)
-    const searchJson = (await searchRes.json()) as any
-    assert.ok(searchJson.concepts.length >= 2)
-  } finally {
-    await bridge.stop()
-  }
 })

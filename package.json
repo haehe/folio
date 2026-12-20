@@ -1,20 +1,13 @@
 {
   "name": "shixu-folio",
-  "version": "0.7.0",
+  "version": "0.8.0-dev",
   "private": true,
   "type": "module",
-  "description": "拾序 · 本地研究笔记工作台",
-  "main": "electron/main.cjs",
+  "description": "拾序 · Folio 本地研究笔记工作台（Native 单主线核心规则与测试）",
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
-    "desktop": "electron .",
-    "start": "npm run build && electron .",
-    "test": "tsx --test tests/*.test.*",
-    "package:mac": "npm run build && node scripts/package-mac.cjs",
-    "package:win": "npm run build && node scripts/package-win.cjs",
-    "dist:win": "npm run build && electron-builder --win --x64 --publish never",
-    "dist:win:dir": "npm run build && electron-builder --win --dir --x64 --publish never"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "build:native": "pwsh -File native/build.ps1"
   },
   "dependencies": {
     "electron-updater": "^6.6.2",

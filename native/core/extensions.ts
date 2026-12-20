@@ -2,7 +2,7 @@
 // A renderer returns plain text plus a role. QML owns the visual tree.
 import {plugins,clipSource} from '../../src/core/plugins'
 import {parseWorkspace} from '../../src/core/markdown'
-import {pickLatestRelease,compareSemver} from '../out/releases.js'
+import {pickLatestRelease,compareSemver} from '../../src/core/releases'
 
 let stop:undefined|(()=>void), edits=0
 const install=(enabled:boolean)=>{
