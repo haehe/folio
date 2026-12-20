@@ -431,9 +431,9 @@ test('服务：无模型时 recognize 安全降级返回 error', async () => {
 })
 
 test('服务：镜像 URL 生成与非法镜像回落', () => {
-  assert.equal(mirrorBaseUrl('hf-mirror'), 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/main/')
-  assert.equal(mirrorBaseUrl('huggingface'), 'https://huggingface.co/breezedeus/pix2text-mfr-1.5/resolve/main/')
-  assert.equal(mirrorBaseUrl('bogus'), 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/main/')
+  assert.equal(mirrorBaseUrl('hf-mirror'), 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/1cef9f0bdcd6a4c63df7de1311fb0894593340cc/')
+  assert.equal(mirrorBaseUrl('huggingface'), 'https://huggingface.co/breezedeus/pix2text-mfr-1.5/resolve/1cef9f0bdcd6a4c63df7de1311fb0894593340cc/')
+  assert.equal(mirrorBaseUrl('bogus'), 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/1cef9f0bdcd6a4c63df7de1311fb0894593340cc/')
 })
 
 test('服务：normalizeConfig 与默认模型目录', () => {

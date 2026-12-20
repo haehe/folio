@@ -1,0 +1,146 @@
+[
+  {
+    "name": "Folio base, Chrome companion, sample and icons",
+    "version": "0.7.0 / 80210d1 / 5fc6920",
+    "license": "MIT",
+    "source": "https://github.com/haehe/folio",
+    "notice": "Folio-MIT.txt",
+    "ocr": false
+  },
+  {
+    "name": "Qt Base, Declarative, SVG",
+    "version": "6.8.3",
+    "license": "LGPL-3.0-only",
+    "source": "https://download.qt.io/archive/qt/6.8/6.8.3/submodules/",
+    "notice": "Qt/SOURCE.txt",
+    "ocr": false
+  },
+  {
+    "name": "cpp-httplib",
+    "version": "0.72.0",
+    "license": "MIT",
+    "source": "https://github.com/yhirose/cpp-httplib/tree/v0.72.0",
+    "notice": "cpp-httplib.txt",
+    "ocr": false
+  },
+  {
+    "name": "QuickJS-NG",
+    "version": "0.11.0",
+    "license": "MIT",
+    "source": "https://github.com/quickjs-ng/quickjs/tree/v0.11.0",
+    "notice": "QuickJS-NG.txt",
+    "ocr": false
+  },
+  {
+    "name": "PDFium",
+    "version": "8149 / pypdfium2 5.15.2",
+    "license": "BSD-3-Clause and bundled notices",
+    "source": "https://pypi.org/project/pypdfium2/5.15.2/",
+    "notice": "pdfium",
+    "ocr": false
+  },
+  {
+    "name": "GCC libstdc++ and libgcc",
+    "version": "13.1.0",
+    "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+    "source": "https://gcc.gnu.org/releases.html",
+    "notice": "mingw/gcc/COPYING.RUNTIME",
+    "ocr": false
+  },
+  {
+    "name": "MinGW-w64 winpthreads",
+    "version": "Qt MinGW 13.1 x64",
+    "license": "MIT and bundled notices",
+    "source": "https://www.mingw-w64.org/",
+    "notice": "mingw/winpthreads/COPYING",
+    "ocr": false
+  },
+  {
+    "name": "Noto Sans SC (sample PDF subsets)",
+    "version": "Google Fonts SHA256 a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+    "license": "OFL-1.1",
+    "source": "https://github.com/google/fonts/tree/main/ofl/notosanssc",
+    "notice": "NotoSansSC.txt",
+    "ocr": false
+  },
+  {
+    "name": "katex",
+    "version": "0.16.25",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/katex/-/katex-0.16.25.tgz",
+    "notice": "katex.txt",
+    "ocr": false
+  },
+  {
+    "name": "@cortex-js/compute-engine",
+    "version": "0.173.0",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/@cortex-js/compute-engine/-/compute-engine-0.173.0.tgz",
+    "notice": "compute-engine.txt",
+    "ocr": false
+  },
+  {
+    "name": "@arnog/colors",
+    "version": "0.7.3",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/@arnog/colors/-/colors-0.7.3.tgz",
+    "notice": "@arnog_colors-0.7.3-MIT.txt",
+    "ocr": false
+  },
+  {
+    "name": "complex.js",
+    "version": "2.4.3",
+    "license": "MIT",
+    "source": "https://registry.npmjs.org/complex.js/-/complex.js-2.4.3.tgz",
+    "notice": "complex.js.txt",
+    "ocr": false
+  },
+  {
+    "name": "KaTeX fonts",
+    "version": "0.16.25",
+    "license": "OFL-1.1",
+    "source": "https://github.com/KaTeX/KaTeX/tree/v0.16.25",
+    "notice": "KaTeX-Fonts.txt",
+    "ocr": false
+  },
+  {
+    "name": "MathJax TeX to SVG subset",
+    "version": "3.2.2",
+    "license": "Apache-2.0",
+    "source": "https://registry.npmjs.org/mathjax-full/-/mathjax-full-3.2.2.tgz",
+    "notice": "MathJax.txt",
+    "ocr": false
+  },
+  {
+    "name": "ONNX Runtime",
+    "version": "1.22.0",
+    "license": "MIT and third-party notices",
+    "source": "https://pypi.org/project/onnxruntime/1.22.0/",
+    "notice": "onnxruntime-LICENSE",
+    "ocr": true
+  },
+  {
+    "name": "ONNX Runtime DirectML provider",
+    "version": "1.22.0",
+    "license": "MIT and third-party notices",
+    "source": "https://pypi.org/project/onnxruntime-directml/1.22.0/",
+    "notice": "onnxruntime-dml-LICENSE",
+    "ocr": true
+  },
+  {
+    "name": "Microsoft DirectML",
+    "version": "1.15.4",
+    "license": "Microsoft DirectML proprietary terms",
+    "source": "https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License",
+    "notice": "Microsoft-DirectML-1.15.4.txt",
+    "ocr": true
+  },
+  {
+    "name": "Pix2Text-MFR",
+    "version": "1.5",
+    "license": "MIT per model card",
+    "source": "https://huggingface.co/breezedeus/pix2text-mfr-1.5/tree/1cef9f0bdcd6a4c63df7de1311fb0894593340cc",
+    "notice": "model.json",
+    "ocr": true
+  }
+]

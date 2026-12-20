@@ -1,0 +1,60 @@
+// Read only the new artificial samples created by core-session.cpp.
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import {fileURLToPath} from 'node:url'
+import {registerHooks} from 'node:module'
+import {Vault} from '../../electron/vault.cjs'
+const qa=fileURLToPath(new URL('../out/pair-core/qa',import.meta.url))
+assert.ok([qa,path.resolve(qa,'../..','proof-r12')].includes(path.dirname(process.cwd())))
+registerHooks({resolve(id,ctx,next){return next(id.startsWith('.')&&!path.extname(id)?id+'.ts':id,ctx)}})
+const {parseWorkspace,serializeWorkspace}=await import('../../src/core/markdown.ts')
+async function load(dir){
+  const vault=await Vault.open(path.resolve(dir))
+  const {files}=await vault.load()
+  return {ws:parseWorkspace(files),files}
+}
+const expected=JSON.parse(fs.readFileSync('expected.json'))
+const {ws,files}=await load('codec')
+const original=parseWorkspace({'documents/stable.md':fs.readFileSync('before.md','utf8')})
+const ids=doc=>doc.items.map(p=>p.id)
+assert.deepEqual(ids(original.documents[0]),[expected.first,expected.last])
+const note=ws.documents.find(d=>d.id==='stable')
+assert.deepEqual(ids(note),ids(original.documents[0]))
+assert.equal(ws.segments[note.items[0].segmentId].body,expected.body)
+const legacy=ws.documents.find(d=>d.id==='legacy')
+assert.equal(legacy.items.find(p=>p.id===expected.ref).sliceAnchor.line,2)
+assert.equal(legacy.items.find(p=>p.id==='second').context,'替换备注')
+assert.equal(ws.segments.old.source.path,'assets/test.pdf')
+assert.equal(ws.segments.old.source.page,7)
+assert.equal(JSON.parse(files['.chenxi/index.json']).unknownExtension.version,98)
+assert.deepEqual(ids(parseWorkspace(serializeWorkspace(ws)).documents.find(d=>d.id==='stable')),ids(note))
+console.log('PASS original 80210d1 plain -> native edit -> original Vault, parseWorkspace and serializeWorkspace, stable IDs, rows, context, page, metadata')
+const {ws:race}=await load('race')
+const winner=Object.values(race.segments)[0].body
+assert.ok(['left','right'].includes(winner))
+const conflict=fs.readdirSync('race/.chenxi').find(f=>/^native-draft-.*json$/.test(f))
+assert.equal(JSON.parse(fs.readFileSync(path.join('race/.chenxi',conflict))).body,winner==='left'?'right':'left')
+console.log('PASS original 80210d1 racing commits and isolated other draft')
+const {ws:concurrent}=await load('concurrent')
+const second=Object.values(concurrent.segments).find(s=>s.title==='card-2')
+assert.equal(second.body,'pass-49-end')
+assert.equal(second.kind,'formula')
+assert.equal(Object.keys(concurrent.flashcardDecks).length,1)
+assert.equal(fs.readdirSync('concurrent/.chenxi').filter(f=>/^native-draft-.*json$/.test(f)).length,2)
+const {ws:formula}=await load('formula')
+const attachment=Object.values(formula.formulaAttachments).find(f=>f.candidateLatex==='x=42')
+assert.equal(attachment.source.page,6)
+assert.equal(attachment.displayMode,'image')
+assert.ok(formula.segments[attachment.cardId].body.includes(attachment.cropAsset))
+const {ws:study}=await load('study')
+assert.equal(Object.values(study.schedules)[0].completed,true)
+assert.equal(Object.values(study.flashcards)[0].reps,1)
+assert.equal(Object.values(study.flashcardDecks)[0].title,'数学')
+const {ws:copy}=await load('copy')
+assert.equal(Object.values(copy.segments)[0].body,'Body')
+console.log('PASS original 80210d1 copy, completed schedule, one grade after retransmission, deck')
+const {ws:api}=await load('api')
+const angle=api.documents.find(d=>d.title==='弧度')
+assert.equal(api.segments[angle.items.at(-1).segmentId].body,'示例\n\n补充')
+console.log('PASS original 80210d1 second card, conflict copies, deck, formula original image and API append')

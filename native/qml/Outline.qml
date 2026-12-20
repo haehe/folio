@@ -1,0 +1,320 @@
+import QtQuick
+import QtQuick.Controls
+FocusScope {
+    id:treeRoot
+    property var items:[]
+    property var input:null
+    property int current:0
+    property int proposal:-1
+    property var folds:[]
+    property var selected:[]
+    property int origin:-1
+    property int dest:-1
+    property string placement:""
+    property var past:[]
+    property var future:[]
+    property int editGroup:-1
+    function clear(){
+        items=[];current=0;input=null;folds=[];selected=[];past=[];future=[];proposal=-1;editGroup=-1
+    }
+    readonly property real naturalHeight:Math.max(32,column.height)
+    function lineAt(item,x,y){
+        let p=item.mapToItem(column,x,y)
+        if(p.x<0||p.x>column.width||p.y<0||p.y>column.height)return -1
+        for(let i=0;i<blocks.count;i++){
+            let row=blocks.itemAt(i)
+            if(row.visible&&p.y<=row.y+row.height)return row.sourceLine
+        }
+        return -1
+    }
+    function start(list,line,preview){
+        clear();items=JSON.parse(JSON.stringify(list))
+        let i=items.findIndex(t=>t.line>line)
+        let at=i<0?items.length-1:Math.max(0,i-1)
+        if(!preview)focusAt(at)
+        else{current=at;input=blocks.itemAt(at)?.editor||null}
+    }
+    function offset(){
+        return items.slice(0,current).reduce((n,r)=>n+r.depth*2+r.text.length+r.marker.length+1,0)+
+               (items[current]?.depth||0)*2+(items[current]?.marker.length||0)+(input?.cursorPosition||0)
+    }
+    function focusAt(n,pos){
+        current=Math.max(0,Math.min(items.length-1,n))
+        let delegate=blocks.itemAt(current)
+        if(!delegate)return
+        input=delegate.editor
+        input.forceActiveFocus()
+        input.cursorPosition=pos===undefined?input.length:Math.min(pos,input.length)
+        Qt.callLater(reveal)
+    }
+    function reveal(){
+        let r=blocks.itemAt(current)
+        if(!r||!r.visible)return
+        let y=r.y+r.editor.cursorRectangle.y
+        if(writer.pageMode){sheet.reveal(column,y,36);return}
+        flick.contentY=Math.max(0,Math.min(flick.contentHeight-flick.height,Math.min(y,Math.max(flick.contentY,y+36-flick.height))))
+    }
+    function captureState(){return JSON.stringify([items,current,input?.cursorPosition||0,folds])}
+    function checkpoint(){
+        past=past.slice(-79).concat(captureState());future=[];editGroup=-1
+    }
+    function restore(redo){
+        let src=redo?future:past
+        if(!src.length)return
+        let st=JSON.parse(src.pop())
+        if(redo)past.push(captureState());else future.push(captureState())
+        selected=[];proposal=-1;editGroup=-1;folds=st[3]
+        items=st[0];writer.sync(items);focusAt(st[1],st[2])
+    }
+    function change(next,n,pos){
+        if(!next)return
+        checkpoint();proposal=-1;selected=[]
+        items=JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])]))
+        writer.sync(items);focusAt(n,pos)
+    }
+    function typing(i,value){
+        if(i<0||!items[i]||items[i].text===value)return
+        if(editGroup!==i){checkpoint();editGroup=i}
+        groupTimer.restart()
+        items[i].text=value
+        proposal=-1;writer.sync(items)
+        Qt.callLater(reveal)
+    }
+    Timer{id:groupTimer;interval:550;onTriggered:treeRoot.editGroup=-1}
+    function hidden(i){
+        let depth=items[i]?.depth||0
+        for(let j=i-1;j>=0&&depth>0;j--)if(items[j].depth<depth){
+            if(folds.includes(items[j].id))return true
+            depth=items[j].depth
+        }
+        return false
+    }
+    function fold(i){
+        let id=items[i].id
+        folds=folds.includes(id)?folds.filter(x=>x!==id):folds.concat(id)
+        if(hidden(current))focusAt(i)
+    }
+    function condensed(i){
+        if(i<0||!items[i]?.mode||!folds.includes(items[i].id))return ""
+        let end=author.run("subtreeEnd",[items,i]),formulas=[]
+        for(let j=i;j<end;j++){
+            let v=author.run("readStep",[items[j]])
+            if(v?.data.latex)formulas.push(v.data.latex)
+        }
+        return formulas.length?author.run("buildCollapsedDerivationLatex",[formulas[0],formulas.slice(1)]):""
+    }
+    function pick(i,mods){
+        let id=items[i].id
+        if((mods&Qt.ShiftModifier)&&origin>=0)selected=items.slice(Math.min(origin,i),Math.max(origin,i)+1).map(t=>t.id)
+        else{
+            origin=i
+            selected=mods&Qt.ControlModifier?(selected.includes(id)?selected.filter(t=>t!==id):selected.concat(id)):[id]
+        }
+        current=i;input=blocks.itemAt(i).editor;selectionFocus.forceActiveFocus()
+    }
+    function drop(){
+        let d=dest;dest=-1
+        if(d<0||!selected.length||author.run("isTargetInSelectedSubtrees",[items,selected,items[d].id]))return
+        let id=selected[0],next=author.run("moveBlockGroup",[items,selected,items[d].id,placement])
+        if(!next)return
+        if(placement==="child")folds=folds.filter(t=>t!==items[d].id)
+        change(next,next.findIndex(x=>x.id===id))
+    }
+    function indent(back){
+        let list=items,at=current,pos=input?.cursorPosition||0
+        let ranges=author.run("selectedSubtreeRanges",[items,selected.length?selected:[items[current].id]])
+        for(let r of ranges||[])list=author.run("indentSubtree",[list,r.start,back])
+        if(!list||JSON.stringify(items)===JSON.stringify(list))return
+        folds=folds.filter(id=>!list.slice(0,at).some(t=>t.id===id&&t.depth<list[at].depth))
+        change(list,at,pos)
+        if(!back&&!items[at].text){
+            for(let j=at-1;j>=0;j--)if(items[j].depth<items[at].depth){
+                if(author.run("readStep",[items[j]])?.data.latex)proposal=j
+                break
+            }
+        }
+    }
+    function split(i,pos,end){
+        let r=items[i],next=items.slice()
+        let entry=author.run("newRow",[r.text.slice(end),r.depth,r.marker||"- "])
+        let at=pos===r.text.length?author.run("subtreeEnd",[items,i]):i+1
+        next[i]=Object.assign({},r,{text:r.text.slice(0,pos)})
+        next.splice(at,0,entry);change(next,at,0)
+    }
+    function derive(i){
+        let r=items[i]
+        if(!r)return
+        let stop=author.run("subtreeEnd",[items,i]),steps=[]
+        for(let n=i;n<stop;n++){
+            if(n!==i&&items[n].mode)break
+            let data=author.run("readStep",[items[n]])
+            if(!data)break
+            steps.push(data)
+        }
+        if(!steps.length){win.notify("选中含公式的行，或在空行开始推导");focusAt(i);return}
+        derivation.begin(i,steps,r.mode||"one-sided",proposal===i)
+    }
+    function writeDerivation(i,count,rows,mode){
+        let list=items.slice(),r=items[i]
+        let group=rows.map((v,j)=>{
+            let original=v.row||author.run("newRow",["",r.depth+1,"- "])
+            return Object.assign({},original,{mode:j===0?mode:undefined,depth:j===0?r.depth:Math.max(r.depth+1,original.depth),
+                text:author.run("writeStep",[v])})
+        })
+        list.splice(i,count,...group);change(list,i)
+    }
+    function unmark(){
+        let list=items.slice()
+        list[current]=Object.assign({},items[current],{mode:undefined});change(list,current)
+    }
+    function route(e,i,field){
+        let ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier,k=e.key
+        if(field?.inputMethodComposing)return false
+        if(field&&writer.keys(e))return true
+        if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
+        if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
+        if(k===Qt.Key_Return||k===Qt.Key_Enter){
+            if(shift&&field)return false
+            if(proposal>=0||items[i].mode)derive(proposal>=0?proposal:i)
+            else split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
+            return true
+        }
+        if(k===Qt.Key_Up||k===Qt.Key_Down){
+            if(field&&(shift||field.text.includes("\n")))return false
+            let step=k===Qt.Key_Down?1:-1,n=i+step
+            while(n>=0&&n<items.length&&hidden(n))n+=step
+            if(n>=0&&n<items.length){if(field)focusAt(n,field.cursorPosition);else pick(n,e.modifiers)}
+            return true
+        }
+        if(!field){
+            if(k===Qt.Key_Escape||k===Qt.Key_F2){selected=[];focusAt(i);return true}
+            if(k===Qt.Key_Space){fold(i);return true}
+            if(k===Qt.Key_Delete||k===Qt.Key_Backspace||(ctrl&&(k===Qt.Key_C||k===Qt.Key_X))){
+                let spans=author.run("selectedSubtreeRanges",[items,selected])
+                let next=items.slice(),collected=[]
+                for(let r of spans.reverse())collected=next.splice(r.start,r.end-r.start).concat(collected)
+                if(ctrl){copyBox.text=author.run("serialize",[collected]).body;copyBox.selectAll();copyBox.copy()}
+                if(k!==Qt.Key_C)change(next,i)
+                return true
+            }
+        }else if(k===Qt.Key_Backspace&&field.selectionEnd===0&&i>0){
+            if(items[i].depth>0){indent(true);return true}
+            let prev=items[i-1],next=items.slice()
+            next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
+            change(next,i-1,prev.text.length);return true
+        }
+        return false
+    }
+    Item{id:selectionFocus;Keys.onPressed:e=>{if(treeRoot.selected.length)e.accepted=treeRoot.route(e,treeRoot.current,null)}}
+    TextEdit{id:copyBox;visible:false}
+    Rectangle{visible:!writer.pageMode;anchors.fill:parent;radius:7;border.color:win.line;color:win.tools}
+    Flickable{
+        id:flick;anchors.fill:parent;anchors.margins:writer.pageMode?0:5;clip:!writer.pageMode;interactive:!writer.pageMode;boundsBehavior:Flickable.StopAtBounds
+        contentHeight:column.height;contentWidth:width
+        ScrollBar.vertical:ScrollBar{policy:writer.pageMode?ScrollBar.AlwaysOff:ScrollBar.AsNeeded}
+        Column{
+            id:column;width:parent.width-(writer.pageMode?0:9);spacing:writer.pageMode?5:0
+            Repeater{
+                id:blocks;model:treeRoot.items
+                Rectangle{
+                    id:row;property alias editor:area
+                    property bool childrenBelow:(treeRoot.items[index+1]?.depth||0)>modelData.depth
+                    readonly property bool page:writer.pageMode
+                    readonly property bool preview:page&&!area.activeFocus&&!summary
+                    readonly property int sourceLine:writer.field.text.split("\n").length&&index>=0?treeRoot.items.slice(0,index).reduce((a,r)=>a+r.text.split("\n").length,0):-1
+                    visible:!treeRoot.hidden(index);width:column.width
+                    height:!visible?0:preview?Math.max(29,display.height+5):Math.max(page?29:38,area.implicitHeight)
+                    radius:6;color:treeRoot.selected.includes(modelData.id)||writer.targetLine===sourceLine?Qt.alpha(win.accent,.15):area.activeFocus||hover.hovered?Qt.alpha(win.hover,page?.55:1):"transparent"
+                    border.color:win.accent;border.width:writer.targetLine===sourceLine?1:0
+                    HoverHandler{id:hover}
+                    Repeater{model:row.page?Math.min(14,modelDataDepth):0
+                        property int modelDataDepth:Math.floor(row.indent/22)
+                        Rectangle{x:22+index*22;width:1;height:row.height;color:win.writerLine}
+                    }
+                    property real indent:Math.min(width*.38,modelData.depth*22)
+                    Tool{
+                        x:row.indent;width:row.page?15:32;height:row.page?28:32;visible:row.childrenBelow;opacity:!row.page||hover.hovered||visualFocus||treeRoot.folds.includes(modelData.id)?1:0;objectName:"fold"+index
+                        text:treeRoot.folds.includes(modelData.id)?"›":"⌄";hint:"折叠或展开子块"
+                        onClicked:treeRoot.fold(index)
+                    }
+                    Text{
+                        x:row.indent+(row.page?15:32);y:row.page?0:6;width:row.page?16:26;height:28;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
+                        color:handle.containsMouse||area.activeFocus||modelData.mode?win.accent:Qt.alpha(win.writerMuted,.75)
+                        text:modelData.mode?"∑":handle.containsMouse?"⠿":"•";font.pixelSize:17
+                        MouseArea{
+                            id:handle;objectName:"handle"+index;anchors.fill:parent;preventStealing:true;hoverEnabled:true
+                            cursorShape:pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
+                            property real sy:0
+                            onPressed:m=>{
+                                if(!treeRoot.selected.includes(modelData.id)||m.modifiers)treeRoot.pick(index,m.modifiers)
+                                sy=m.y;treeRoot.dest=-1
+                            }
+                            onPositionChanged:m=>{
+                                if(!pressed||Math.abs(m.y-sy)<5)return
+                                let p=mapToItem(column,m.x,m.y)
+                                let target=column.childAt(4,p.y)
+                                treeRoot.dest=target?target.num:-1
+                                if(target)treeRoot.placement=p.x>target.indent+83?"child":p.y-target.y<target.height/2?"before":"after"
+                                if(row.page){sheet.reveal(column,p.y-12,24);return}
+                                if(p.y<flick.contentY+15)flick.contentY=Math.max(0,flick.contentY-14)
+                                if(p.y>flick.contentY+flick.height-15)flick.contentY=Math.max(0,Math.min(flick.contentHeight-flick.height,flick.contentY+14))
+                            }
+                            onReleased:treeRoot.drop()
+                            onCanceled:treeRoot.dest=-1
+                            onDoubleClicked:if(modelData.mode)treeRoot.derive(index)
+                        }
+                    }
+                    property int num:index
+                    property string summary:treeRoot.condensed(index)
+                    Image{
+                        visible:!!row.summary;objectName:"collapsedProof"+index
+                        x:area.x+8;y:4;width:Math.max(1,area.width-12);height:row.height-8
+                        source:visible?win.math(row.summary):"";mipmap:true;fillMode:Image.PreserveAspectFit
+                        horizontalAlignment:Image.AlignLeft
+                        TapHandler{onTapped:treeRoot.fold(index)}
+                    }
+                    Content{
+                        id:display;objectName:"blockView"+index;visible:row.preview
+                        x:area.x+2;y:2;width:Math.max(1,area.width-8);pageText:row.page
+                        hostPart:row.page?editPopup.sourcePart:null
+                        lineNumber:row.sourceLine
+                        body:row.preview?area.text:"";ink:win.writerInk;px:15
+                    }
+                    Text{visible:row.preview&&!area.text;x:area.x+2;y:4;text:index===0?"开始书写…":"";font.pixelSize:14;color:win.writerMuted}
+                    TapHandler{
+                        enabled:row.preview
+                        onTapped:ev=>{
+                            let p=ev.position
+                            if(p.x<area.x||p.x>area.x+area.width||display.linkUnderMouse)return
+                            comparison.close()
+                            const pos=area.positionAt(p.x-area.x,p.y-area.y)
+                            treeRoot.focusAt(index,Math.max(0,pos))
+                        }
+                    }
+                    TextArea{
+                        id:area;objectName:"block"+index;Accessible.name:"大纲块 "+(index+1)
+                        visible:!row.summary
+                        opacity:row.preview?0:1;z:row.preview?-1:1
+                        activeFocusOnPress:!row.preview
+                        x:row.indent+(row.page?35:60);width:row.width-x-(modelData.mode?62:0)
+                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
+                        onActiveFocusChanged:{
+                            if(activeFocus){treeRoot.current=index;treeRoot.input=area;treeRoot.selected=[]}
+                            else if(row.page&&win.active)focus=false
+                        }
+                        onCursorRectangleChanged:if(activeFocus)Qt.callLater(treeRoot.reveal)
+                        onTextChanged:if(activeFocus)treeRoot.typing(index,text)
+                        Keys.onPressed:e=>e.accepted=treeRoot.route(e,index,area)
+                    }
+                    Tool{visible:!!modelData.mode;anchors.right:parent.right;text:"推导";tint:win.accent;onClicked:treeRoot.derive(index)}
+                    Rectangle{
+                        visible:treeRoot.dest===index
+                        x:row.indent+(treeRoot.placement==="child"?54:30);width:row.width-x
+                        height:2;color:win.accent;y:treeRoot.placement==="before"?0:row.height-height
+                    }
+                }
+            }
+        }
+    }
+}

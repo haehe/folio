@@ -1,0 +1,8 @@
+# Keep reviewed license and vendor bytes unchanged on checkout.
+scripts/licenses/** -text
+extensions/folio-chrome-companion/LICENSE -text
+native/licenses/** -text
+native/vendor/** -text
+native/tools/formula-fallback.js -text
+native/CMakeLists.txt -text
+native/demo/*.pdf binary

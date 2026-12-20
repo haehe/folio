@@ -1,0 +1,156 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+RowLayout {
+    id:assist
+    property bool floating:false
+    parent:floating?panel.contentItem:(host||null)
+    property Item host
+    Popup {
+        id:panel;parent:win.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
+        x:16;y:76;width:Math.min(390,win.width*.36);height:Math.min(win.height-110,Math.max(126,assist.choices.length*32+28))
+        visible:assist.floating&&assist.choices.length>0&&!!assist.host?.visible
+        background:Paper{lift:true}
+        enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:115}}
+    }
+    anchors.fill:floating?parent:null
+    property var field:null
+    property bool mathOnly:false
+    // Deactivating the window clears activeFocus but retains the focus-scope owner.
+    readonly property bool editing:!!field?.visible&&(field.activeFocus||(!win.active&&field.focus))
+    property string prefix:editing&&!field.readOnly&&!field.inputMethodComposing?field.text.slice(0,field.cursorPosition):""
+    property string dismissed:""
+    property var link:mathOnly?null:prefix.match(/\[\[([^\[\]\n|]*)$/)
+    property bool linking:!!link
+    property int pageSize:8
+    property var choices:{
+        if(!link||allChoices.length<=pageSize)return allChoices
+        let shown=allChoices.slice(0,pageSize)
+        let last=allChoices[allChoices.length-1]
+        if(last?.create)shown.push(last)
+        if(allChoices.length>shown.length)shown.push({more:true,insertText:"展开更多（"+(allChoices.length-shown.length)+"）"})
+        return shown
+    }
+    property var allChoices:{
+        if(!prefix||dismissed===prefix)return []
+        if(link)return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),link[1]])||[]
+        if(!/\\[a-zA-Z]*$/.test(prefix))return []
+        return author.run("completion",[prefix,mathOnly])||[]
+    }
+    property int pick:0
+    property var stops:[]
+    property int stop:-1
+    property int previous:0
+    property int finish:0
+    property var target:null
+    onFieldChanged:reset()
+    onChoicesChanged:if(pick>=choices.length)pick=0
+    onPrefixChanged:{pick=0;pageSize=8;if(dismissed&&dismissed!==prefix)dismissed=""}
+    visible:choices.length>0
+    Layout.fillWidth:true
+    Layout.preferredHeight:Math.min(128,choices.length*32)
+    Layout.minimumHeight:32
+    function reset(){stops=[];stop=-1;target=null;dismissed=""}
+    function selectStop(n){
+        let delta=field.length-previous
+        if(stop>=0){
+            for(let j=stop;j<stops.length;j++){
+                if(j>stop)stops[j].start+=delta
+                stops[j].end+=delta
+            }
+            finish+=delta
+        }
+        previous=field.length
+        if(n>=stops.length){field.cursorPosition=finish;reset();return}
+        stop=Math.max(0,n)
+        field.cursorPosition=stops[stop].start
+        field.select(stops[stop].start,stops[stop].end)
+    }
+    function replaceAt(at,end,s,slots){
+        let f=field
+        reset()
+        f.forceActiveFocus()
+        if(end>at)f.remove(at,end)
+        f.insert(at,s)
+        finish=at+s.length;f.cursorPosition=finish
+        dismissed=f.text.slice(0,finish)
+        if(slots?.length){
+            target=f;previous=f.length
+            stops=slots.map(t=>({start:t.start+at,end:t.end+at}))
+            selectStop(0)
+        }
+    }
+    function accept(n){
+        let entry=choices[n]
+        if(!entry||!field||field.readOnly||field.inputMethodComposing)return
+        if(entry.more){
+            let first=pageSize
+            pageSize+=12;pick=Math.min(first,choices.length-1);field.forceActiveFocus()
+            return
+        }
+        let end=field.cursorPosition
+        if(link){
+            let after=field.text.slice(end)
+            replaceAt(end-link[1].length,end+(after.startsWith("]]")?2:0),entry.insertText+"]]",[])
+        }else replaceAt(entry.at,end,entry.text,entry.slots)
+    }
+    function insert(value,plain){
+        let f=field
+        if(!f||f.readOnly)return
+        if(plain||value==="[["){replaceAt(f.selectionStart,f.selectionEnd,value,[]);dismissed="";return}
+        let wrap=!mathOnly&&!author.run("mathEnvironment",[f.text.slice(0,f.selectionStart)])
+        let item=author.run("snippet",[value])
+        if(!item)return
+        let slots=item.slots.map(s=>({start:s.start+(wrap?2:0),end:s.end+(wrap?2:0)}))
+        replaceAt(f.selectionStart,f.selectionEnd,wrap?"$$"+item.text+"$$":item.text,slots)
+    }
+    function key(e){
+        if(!field||field.readOnly||field.inputMethodComposing)return false
+        let k=e.key,shift=e.modifiers&Qt.ShiftModifier,tab=k===Qt.Key_Tab||k===Qt.Key_Backtab
+        if(e.modifiers&(Qt.ControlModifier|Qt.AltModifier|Qt.MetaModifier))return false
+        if(choices.length){
+            if(k===Qt.Key_Down||k===Qt.Key_Up)pick=(pick+(k===Qt.Key_Down?1:choices.length-1))%choices.length
+            else if(tab||k===Qt.Key_Return||k===Qt.Key_Enter)accept(pick)
+            else if(k===Qt.Key_Escape)dismissed=prefix
+            else if(!link&&k>=Qt.Key_1&&k<=Qt.Key_9&&k-Qt.Key_1<choices.length)accept(k-Qt.Key_1)
+            else return false
+            return true
+        }
+        if(!tab)return false
+        if(target===field&&stop>=0&&field.cursorPosition>=stops[stop].start&&field.cursorPosition<=finish+field.length-previous){
+            selectStop(stop+((shift||k===Qt.Key_Backtab)?-1:1));return true
+        }
+        if(!shift&&(mathOnly||author.run("mathEnvironment",[prefix]))){
+            let m=author.run("snippet",[prefix])
+            if(m){replaceAt(m.at,field.cursorPosition,m.text,m.slots);return true}
+        }
+        return false
+    }
+    ListView{
+        id:menu;clip:true;Layout.fillWidth:true;Layout.fillHeight:true
+        model:assist.choices;currentIndex:assist.pick
+        onCurrentIndexChanged:if(currentIndex>=0)positionViewAtIndex(currentIndex,ListView.Contain)
+        ScrollBar.vertical:ScrollBar{}
+        delegate:Tool{
+            objectName:"candidate"+index
+            width:menu.width-10;aligned:true;focusPolicy:Qt.NoFocus
+            text:assist.linking?(modelData.create?"＋ "+modelData.create+"  ":"")+modelData.insertText:
+                (index<9?index+1+"    ":"      ")+(modelData.command||"")+"    "+(modelData.name||"")
+            fill:assist.pick===index?win.hover:"transparent"
+            tint:assist.pick===index?win.accent:win.ink
+            onHoveredChanged:if(hovered&&assist.linking)assist.pick=index
+            onClicked:assist.accept(index)
+        }
+    }
+    ScrollView{
+        visible:assist.linking&&assist.width>305;clip:true
+        Layout.preferredWidth:assist.width*.48;Layout.fillHeight:true
+        Column{
+            width:assist.width*.48-12;spacing:6
+            property var selected:assist.choices[assist.pick]
+            Text{width:parent.width;elide:Text.ElideRight;textFormat:Text.PlainText;font.bold:true;color:win.link
+                text:parent.selected?.sheetTitle||parent.selected?.conceptTitle||parent.selected?.create||""}
+            Content{width:parent.width;body:parent.selected?.previewLines?.join("\n")||(parent.selected?.more?"继续查看候选":parent.selected?.create?"保存后创建":"暂无定义");px:14}
+        }
+    }
+}
