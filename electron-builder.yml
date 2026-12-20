@@ -13,7 +13,8 @@ files:
   - 'electron/**/*'
   - '!electron/**/*.d.ts'
   - 'package.json'
-  - 'scripts/licenses/**/*'
+  - 'scripts/licenses/model.json'
+  - 'LICENSE'
 directories:
   output: dist-electron
 extraResources:

@@ -88,14 +88,9 @@ async function packageWindows() {
     }
     await pruneOnnxRuntimeBinaries(app, { platform: 'win32', arch: 'x64' });
     await pruneElectronLocales(path.join(folder, 'locales'), DEFAULT_KEEP_LOCALES);
-    const notices = path.join(folder, 'resources', 'licenses');
-    await fs.mkdir(notices);
-    for (const module of ['react', 'react-dom', 'scheduler', 'lucide-react', 'katex', 'pdfjs-dist']) {
-      await fs.copyFile(path.join(root, 'node_modules', module, 'LICENSE'), path.join(notices, `${module}.txt`));
-    }
-    const ortLicense = path.join(root, 'node_modules', 'onnxruntime-node', 'LICENSE');
-    if (await existsFile(ortLicense)) await fs.copyFile(ortLicense, path.join(notices, 'onnxruntime-node.txt'));
-    await fs.copyFile(path.join(__dirname, 'licenses', 'KaTeX-Fonts.txt'), path.join(notices, 'KaTeX-Fonts.txt'));
+    await require('./release-notices.cjs').install(path.join(folder, 'resources'));
+    await fs.mkdir(path.join(app, 'scripts', 'licenses'), {recursive: true});
+    await fs.copyFile(path.join(__dirname, 'licenses', 'model.json'), path.join(app, 'scripts', 'licenses', 'model.json'));
     if (process.platform === 'win32') execFileSync('tar.exe', ['-a', '-cf', stagedZip, 'Folio'], { cwd: directory });
     else execFileSync('zip', ['-q', '-r', '-6', stagedZip, 'Folio'], { cwd: directory });
     await fs.rename(stagedZip, output);

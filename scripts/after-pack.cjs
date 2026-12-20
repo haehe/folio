@@ -76,7 +76,9 @@ async function pruneElectronLocales(localesDir, keepLocales = DEFAULT_KEEP_LOCAL
 }
 
 async function afterPack(context) {
-  const appRoot = path.join(context.appOutDir, 'resources', 'app.asar.unpacked');
+  const resources = path.join(context.appOutDir, 'resources');
+  await require('./release-notices.cjs').install(resources);
+  const appRoot = path.join(resources, 'app.asar.unpacked');
   await pruneOnnxRuntimeBinaries(appRoot, {
     platform: context.electronPlatformName,
     arch: context.arch,

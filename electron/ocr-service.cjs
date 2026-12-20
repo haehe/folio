@@ -11,6 +11,17 @@
 
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const { createHash } = require('node:crypto')
+const { createReadStream } = require('node:fs')
+const modelManifest = require('../scripts/licenses/model.json')
+
+async function verifyModelFile(file, name) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  if (hash.digest('hex') !== modelManifest.sha256[name]) {
+    throw new Error('模型校验失败 ' + name + '，请在空目录下载官方模型。原文件未改动。')
+  }
+}
 const { decodePng, bgraToRgbOnWhite } = require('./ocr-png.cjs')
 
 const CONFIG_FILE = 'ocr-config.json'
@@ -32,8 +43,8 @@ const DOWNLOAD_FILES = [
 ]
 
 const MIRRORS = {
-  'hf-mirror': 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/main/',
-  'huggingface': 'https://huggingface.co/breezedeus/pix2text-mfr-1.5/resolve/main/',
+  'hf-mirror': 'https://hf-mirror.com/breezedeus/pix2text-mfr-1.5/resolve/' + modelManifest.revision + '/',
+  'huggingface': 'https://huggingface.co/breezedeus/pix2text-mfr-1.5/resolve/' + modelManifest.revision + '/',
 }
 
 // —— 模块级状态（单例，供 main.cjs 复用） ——
@@ -347,7 +358,7 @@ async function downloadToFile(res, part, file, fileIndex, total, onProgress) {
       const { done, value } = await reader.read()
       if (done) break
       received += value.byteLength
-      await handle.write(value)
+      await handle.writeFile(value)
       onProgress?.({
         file,
         fileIndex,
@@ -378,6 +389,7 @@ async function downloadModel(userData, opts, onProgress) {
       const target = path.join(modelDir, file.name)
       const stat = await safeStat(target)
       if (stat && stat.isFile() && stat.size > 0) {
+        await verifyModelFile(target, file.name)
         onProgress?.({
           file: file.name,
           fileIndex: i,
@@ -397,6 +409,7 @@ async function downloadModel(userData, opts, onProgress) {
       const part = `${target}.part`
       try {
         await downloadToFile(res, part, file.name, i, total, onProgress)
+        await verifyModelFile(part, file.name)
         await fs.rename(part, target)
       } catch (error) {
         await fs.rm(part, { force: true }).catch(() => {})

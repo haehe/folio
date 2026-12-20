@@ -25,6 +25,9 @@ async function packageMac() {
     publish: 'never',
     config: {
       extends: null,
+      afterPack: async ({ appOutDir }) => {
+        await require('./release-notices.cjs').install(path.join(appOutDir, productName+'.app', 'Contents', 'Resources'))
+      },
       productName,
       appId: 'cn.folio.notes.local-test',
       extraMetadata: { folioChannel: 'local-test' },
@@ -33,7 +36,7 @@ async function packageMac() {
       npmRebuild: false,
       directories: { output },
       files: [
-        'dist/**/*', 'electron/**/*', '!electron/**/*.d.ts', 'scripts/licenses/**/*', 'LICENSE',
+        'dist/**/*', 'electron/**/*', '!electron/**/*.d.ts', 'scripts/licenses/model.json', 'LICENSE',
         '!node_modules/onnxruntime-node/bin/*/{linux,win32}/**/*',
         '!node_modules/onnxruntime-node/bin/*/darwin/x64/**/*',
       ],
