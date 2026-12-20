@@ -109,6 +109,9 @@ Rectangle {
     property var moving:[]
     property var wire:null
     property var frameDrag:null
+    property color accentBorder: win.accent
+    property var preMerge:null
+    property var mergeTrace:null
     property int generation:0
     property var chosenIds:multi.length?multi:(selected?[selected]:[])
     onFrameToolChanged:if(frameTool)pan=false
@@ -203,6 +206,24 @@ Rectangle {
         ghost.x=loc.x+12;ghost.y=loc.y+14;ghostText.text=label;ghost.visible=true
     }
     function clearGhost(){ghost.visible=false}
+    function updatePreMerge(tile,hit,dy,gripY){
+        if(!hit){if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}return}
+        let dist
+        if(hit.mid||hit.last)dist=Math.abs(tile.y-hit.edge)
+        else dist=Math.abs(tile.y+tile.height-hit.edge)
+        const strength=Math.max(0,Math.min(1,1-dist/30))
+        preMerge={tile:tile,target:hit.tile,slot:hit.slot,edge:hit.edge,mid:hit.mid,last:hit.last,strength:strength,seamY:hit.edge,dy:dy,gripY:gripY}
+        mergeFxCanvas.requestPaint()
+    }
+    function triggerMergeTrace(a,h){
+        if(win.reduced)return
+        const b=h.tile
+        const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y)
+        const w=Math.max(a.x+a.width,b.x+b.width)-x,hgt=Math.max(a.y+a.height,b.y+b.height)-y
+        const cs=(a.chamfer||b.chamfer)?Math.max(a.chamferSize,b.chamferSize):0
+        mergeTrace={x:x,y:y,w:w,h:hgt,chamfer:cs,seam:h.edge,start:Date.now(),duration:720}
+        mergeTimer.restart();mergeFxCanvas.requestPaint()
+    }
     Paper{
         id:ghost;parent:win.contentItem;visible:false;z:99;width:210;height:42;lift:true
         Text{id:ghostText;x:12;width:186;anchors.verticalCenter:parent.verticalCenter;elide:Text.ElideRight;color:win.ink;textFormat:Text.PlainText}
@@ -309,6 +330,7 @@ Rectangle {
         marquee=null;frameTool=false;dropFrame="";rowHit=null;linking="";multi=[];wire=null;moving=[];clearGhost();lines.requestPaint()
         if(frameDrag){frameDrag=null;layout()}
         candidate=null
+        if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}
         if(dragging){
             let t=dragging
             snapshot();dragging=null
@@ -317,6 +339,7 @@ Rectangle {
     }
     function commit(action,args){
         snapshot();candidate=null;rowHit=null;dropFrame="";dragging=null;moving=[];frameDrag=null
+        if(preMerge){preMerge=null;mergeFxCanvas.requestPaint()}
         store.apply(action,args)
         Qt.callLater(layout)
     }
@@ -335,6 +358,10 @@ Rectangle {
     }
     onGroupsChanged: {if(!groups.some(g=>g.some(p=>p.id===selected)))selected="";rowHit=null;dropFrame="";candidate=null;dragging=null;wire=null;moving=[];frameDrag=null;multi=multi.filter(id=>groups.some(g=>g[0].id===id));Qt.callLater(layout);polish.restart()}
     Timer{id:polish;interval:40;onTriggered:desk.layout()}
+    Timer{id:mergeTimer;interval:16;repeat:true;onTriggered:{
+        if(desk.mergeTrace&&Date.now()-desk.mergeTrace.start>=(desk.mergeTrace.duration||720)){desk.mergeTrace=null;stop()}
+        mergeFxCanvas.requestPaint()
+    }}
     onWidthChanged:Qt.callLater(layout)
     onKnowledgeChanged:Qt.callLater(layout)
     onVisibleChanged:Qt.callLater(layout)
@@ -484,6 +511,98 @@ Rectangle {
                     }
                 }
             }
+            Canvas {
+                id: mergeFxCanvas
+                x:(scroll.contentX-page.x)/desk.zoom;y:scroll.contentY/desk.zoom
+                width:scroll.width;height:scroll.height;scale:1/desk.zoom;transformOrigin:Item.TopLeft
+                z:97
+                visible:!!desk.preMerge||!!desk.mergeTrace
+                onXChanged:requestPaint()
+                onYChanged:requestPaint()
+                onScaleChanged:requestPaint()
+                onWidthChanged:requestPaint()
+                onHeightChanged:requestPaint()
+                onVisibleChanged:requestPaint()
+                function pentagon(x,y,w,h,cs){
+                    if(cs>0)return [[x,y],[x+w-cs,y],[x+w,y+cs],[x+w,y+h],[x,y+h]]
+                    return [[x,y],[x+w,y],[x+w,y+h],[x,y+h]]
+                }
+                function strokePath(c,pts,color,width,alpha){
+                    if(!pts||pts.length<2)return
+                    c.save();c.globalAlpha=alpha;c.strokeStyle=color;c.lineWidth=width;c.lineJoin="round";c.lineCap="round"
+                    c.beginPath()
+                    pts.forEach((p,i)=>{ i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]) })
+                    c.closePath();c.stroke();c.restore()
+                }
+                function perimeter(pts){
+                    let s=0
+                    for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];s+=Math.hypot(b[0]-a[0],b[1]-a[1])}
+                    return s
+                }
+                function traceStream(c,pts,p,len){
+                    const total=perimeter(pts)
+                    if(total<=0)return
+                    const start=(p*total)%total,end=start+len
+                    c.beginPath()
+                    let started=false,acc=0
+                    const n=pts.length
+                    for(let i=0;i<=n;i++){
+                        const a=pts[i%n],b=pts[(i+1)%n]
+                        const seg=Math.hypot(b[0]-a[0],b[1]-a[1])
+                        const segStart=acc,segEnd=acc+seg
+                        acc=segEnd
+                        if(segEnd<=start||segStart>=end)continue
+                        const t0=Math.max(0,(start-segStart)/seg),t1=Math.min(1,(end-segStart)/seg)
+                        const x0=a[0]+(b[0]-a[0])*t0,y0=a[1]+(b[1]-a[1])*t0
+                        const x1=a[0]+(b[0]-a[0])*t1,y1=a[1]+(b[1]-a[1])*t1
+                        if(!started){c.moveTo(x0,y0);started=true}
+                        c.lineTo(x1,y1)
+                    }
+                    c.stroke()
+                }
+                onPaint:{
+                    let c=getContext("2d");c.reset()
+                    c.scale(desk.zoom,desk.zoom);c.translate(-mergeFxCanvas.x,-mergeFxCanvas.y)
+                    const pm=desk.preMerge
+                    if(pm){
+                        const t=pm.tile,h=pm.target
+                        if(t&&h){
+                            const s=pm.strength
+                            strokePath(c,pentagon(t.x,t.y,t.width,t.height,t.chamfer?t.chamferSize:0),desk.accentBorder,1.6,s*.9)
+                            strokePath(c,pentagon(h.x,h.y,h.width,h.height,h.chamfer?h.chamferSize:0),desk.accentBorder,1.6,s*.9)
+                            const left=Math.max(t.x,h.x),right=Math.min(t.x+t.width,h.x+h.width)
+                            const cx=(left+right)/2,half=(Math.max(0,right-left)/2+30)*s
+                            c.save();c.strokeStyle=desk.accentBorder;c.lineWidth=1.4;c.globalAlpha=s
+                            c.beginPath();c.moveTo(cx-half,pm.seamY);c.lineTo(cx+half,pm.seamY);c.stroke();c.restore()
+                            c.save();c.strokeStyle=desk.accentBorder;c.lineWidth=1;c.globalAlpha=s*.5
+                            for(let i=1;i<=3;i++){
+                                const fx=t.x+t.width*i/4
+                                c.beginPath()
+                                if(pm.mid)c.moveTo(fx,Math.min(t.y+pm.gripY,pm.seamY))
+                                else if(pm.last)c.moveTo(fx,t.y)
+                                else c.moveTo(fx,t.y+t.height)
+                                c.lineTo(fx,pm.seamY)
+                                c.stroke()
+                            }
+                            c.restore()
+                        }
+                    }
+                    const mt=desk.mergeTrace
+                    if(mt){
+                        const p=Math.min(1,(Date.now()-mt.start)/(mt.duration||720))
+                        const alpha=1-p
+                        const pts=pentagon(mt.x,mt.y,mt.w,mt.h,mt.chamfer)
+                        c.save();c.strokeStyle=win.accent;c.lineWidth=2.1;c.globalAlpha=Math.max(0,alpha)
+                        c.lineJoin="round";c.lineCap="round"
+                        traceStream(c,pts,p,perimeter(pts)*.42)
+                        c.restore()
+                        if(mt.seam!==undefined){
+                            const flash=Math.max(0,1-Math.abs(p-.12)/.12)
+                            strokePath(c,[[mt.x,mt.seam],[mt.x+mt.w,mt.seam]],win.accent,1.2,flash*.8)
+                        }
+                    }
+                }
+            }
             Repeater {
                 model:desk.knowledge&&!desk.dragging?desk.routes:[]
                 Tool{
@@ -514,19 +633,8 @@ Rectangle {
             Item {
                 id:guide;z:100;visible:opacity>0;objectName:"snapGuide"
                 property var hit:desk.candidate
-                x:hit?hit.tile.x+hit.tile.width*.045:0
-                y:hit?hit.edge+(hit.mid?16:hit.last?18:-18):0
-                width:hit?hit.tile.width*.91:0
-                opacity:hit?1:0;scale:hit?1:.94
+                opacity:hit?1:0
                 Behavior on opacity {NumberAnimation{duration:win.reduced?0:115}}
-                Behavior on scale {NumberAnimation{duration:win.reduced?0:115}}
-                Rectangle {width:parent.width;height:1.5;color:win.accent}
-                Rectangle {anchors.centerIn:parent;width:102;height:26;radius:7;color:win.dark?"#202020":"#f5f9ff";border.color:win.accent
-                    Row {spacing:4;anchors.centerIn:parent
-                        Glyph{symbol:"magnet";tint:win.accent}
-                        Text{text:"松开拼接";color:win.accent;font.pixelSize:13}
-                    }
-                }
             }
         }
     }

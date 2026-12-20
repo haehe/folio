@@ -324,7 +324,8 @@ QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
             .arg(color.name()).arg(sym["weight"].toDouble()).arg(sym["xml"].toString()).toUtf8();
         if(name=="brand"){
             QFile logo(":/brand.svg"); logo.open(QFile::ReadOnly);
-            xml=logo.readAll().replace("#2f3a36",color.name().toUtf8());
+            auto tint=color.name().toUtf8();
+            xml=logo.readAll().replace("#2f3a36",tint).replace("#1D221F",tint).replace("#1d221f",tint);
         }
         QSvgRenderer renderer(xml);
         QImage image(64,64,QImage::Format_ARGB32_Premultiplied);

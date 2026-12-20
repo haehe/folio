@@ -1,11 +1,39 @@
 import QtQuick
-Rectangle {
+
+// 卡片/弹窗统一纸张底。默认保持圆角矩形外观；开启 chamfer 后由
+// ChamferFrame 以 Canvas 绘制右上 45° 切角五边形，其余调用方 100% 兼容。
+Item {
     id:paper
     property bool lift:false
     property bool hot:false
-    color:win.card
-    radius:13
-    border.color:win.dark?"#3c3c3c":"#dfdfda"
+    property bool chamfer:false
+    property real chamferSize:22
+    property color accentBorder:"transparent"
+    property color fillSurface:"transparent"
+    property color color:win.card
+    property real radius:13
+    property alias border:body.border
+
+    Rectangle {
+        id:body
+        anchors.fill:parent
+        visible:!paper.chamfer
+        color:paper.color
+        radius:paper.radius
+        border.color:win.dark?"#3c3c3c":"#dfdfda"
+        border.width:1
+    }
+    ChamferFrame {
+        anchors.fill:parent
+        visible:paper.chamfer
+        chamfer:paper.chamfer
+        chamferSize:paper.chamferSize
+        fillColor:paper.fillSurface.a>0?paper.fillSurface:paper.color
+        strokeColor:paper.border.color
+        accentColor:paper.accentBorder.a>0?paper.accentBorder:win.accent
+        accentOpacity:paper.accentBorder.a>0?paper.accentBorder.a:0
+        radius:paper.radius
+    }
     Shade{
         curve:paper.radius;blur:paper.lift?20:paper.hot?13:9;rise:paper.lift?9:paper.hot?5:3
         strength:paper.lift?(win.dark?.3:.12):paper.hot?.065:.046

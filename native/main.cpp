@@ -83,6 +83,7 @@ int main(int argc,char **argv) {
         std::unique_ptr<Gateway> bridge;
         Author author;
         std::unique_ptr<Services> services;
+        std::unique_ptr<CapabilitiesHost> capabilities;
         std::unique_ptr<Companion> companion;
         Desktop desktop;
         QQmlApplicationEngine engine;
@@ -97,7 +98,7 @@ int main(int argc,char **argv) {
         session.setRules(&author);
         services=std::make_unique<Services>(session,author);
         engine.rootContext()->setContextProperty("services",services.get());
-        auto capabilities=std::make_unique<CapabilitiesHost>(services->worker());
+        capabilities=std::make_unique<CapabilitiesHost>(services->worker());
         engine.rootContext()->setContextProperty("capabilities",capabilities.get());
         companion=std::make_unique<Companion>(session);
         engine.rootContext()->setContextProperty("pet",companion.get());
@@ -140,7 +141,7 @@ int main(int argc,char **argv) {
     }catch(const std::exception &e){
         qCritical("%s",e.what());
 #if defined(Q_OS_WIN) && !defined(FOLIO_CHECK)
-        MessageBoxW(nullptr,QString::fromUtf8(e.what()).toStdWString().c_str(),L"拾序 Folio",MB_ICONERROR);
+        MessageBoxW(nullptr,QString::fromUtf8(e.what()).toStdWString().c_str(),L"嵌念 · Tessera",MB_ICONERROR);
 #endif
         return 1;
     }

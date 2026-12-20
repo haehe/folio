@@ -9,7 +9,7 @@ ApplicationWindow {
     width: testing?1600:1480
     height: testing?1000:950
     minimumWidth:360;minimumHeight:440
-    title: "拾序 Folio  ·  "+dataSet.title+"  —  "+store.folder.split("/").pop()
+    title: "嵌念 · Tessera  ·  "+dataSet.title+"  —  "+store.folder.split("/").pop()
     property var placement
     property var pdfPlacement
     Shortcut{sequence:"F11";enabled:win.active&&!testing;onActivated:win.placement.toggle()}
@@ -97,6 +97,13 @@ ApplicationWindow {
     property bool folded: false
     property bool drawer: false
     property bool catalog:false
+    property string studyMode:"stem"
+    function setStudyMode(m){
+        if(m!=="stem"&&m!=="humanities")m="stem"
+        studyMode=m
+        if(!testing)views.setValue("study-"+dataSet.id,m)
+    }
+    function restoreStudyMode(){studyMode=testing?"stem":String(views.value("study-"+dataSet.id,"stem"))}
     readonly property real dockWidth:study.visible&&study.docked?study.width:searchPane.visible&&searchPane.docked?searchPane.width:0
     function hideSidePanels(){
         if(study.visible)study.close()
@@ -137,7 +144,7 @@ ApplicationWindow {
     readonly property bool overlaySide: width<(manuscript?651:1100)
     property bool detached:false
     readonly property bool solo: reading.quiet||detached||advanced||manuscript||!dataSet.pdf?.path
-    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&pet.online)sendFocus.restart()}
+    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&pet.online)sendFocus.restart();restoreStudyMode()}
     Window{
         id:pdfWindow;title:"原文   "+(win.dataSet.pdf?.label||"")
         palette:win.palette
@@ -235,7 +242,7 @@ ApplicationWindow {
             store.autoPromote=prefs.autoFormula;store.avoidEdges=prefs.avoidEdges;store.backend=prefs.backend
             if(prefs.releasesAtStartup)services.check(prefs.preRelease,prefs.mirror)
         }
-        restoreCanvas(dataSet.id);mode=savedMode(dataSet.id);side.show(dataSet.concept,false);ready=true
+        restoreCanvas(dataSet.id);mode=savedMode(dataSet.id);restoreStudyMode();side.show(dataSet.concept,false);ready=true
         Qt.callLater(side.revealCurrent)
         Qt.callLater(()=>{editor.recover();if(wakeRequest.action&&win.free)study.wakeup(wakeRequest.action,wakeRequest)})
     }
@@ -275,7 +282,7 @@ ApplicationWindow {
         mode=0;manuscript=false;board.selected=id
         afterPage(()=>{if(board.selected===id){board.layout();board.locate(id)}})
     }
-    function updateView(){catalog=false;filters.clear();titlesOnly=false;inspector.close();side.show(dataSet.concept,false);drawer=false;restoreCanvas(dataSet.id);manuscript=false;board.reset();board.selected="";mode=savedMode(dataSet.id);Qt.callLater(side.revealCurrent)}
+    function updateView(){catalog=false;filters.clear();titlesOnly=false;inspector.close();side.show(dataSet.concept,false);drawer=false;restoreCanvas(dataSet.id);restoreStudyMode();manuscript=false;board.reset();board.selected="";mode=savedMode(dataSet.id);Qt.callLater(side.revealCurrent)}
     function removeItem(p){
         if(!p)return
         if(!p.reference&&p.usage){notify("此碎片仍有 "+p.usage+" 处引用，请先移除引用");return}
@@ -466,6 +473,25 @@ ApplicationWindow {
                 Row {
                     anchors.verticalCenter:parent.verticalCenter;anchors.right:parent.right;anchors.rightMargin:tabs.tight?8:18;spacing:6
 
+                    Rectangle {
+                        id:studySwitch;objectName:"studyModeSwitch"
+                        visible:win.mode===0&&!editor.pageOpen&&right.width>690
+                        height:30;radius:15;color:win.dark?"#242424":"#e9eae6"
+                        anchors.verticalCenter:parent.verticalCenter
+                        width:studyRow.width+4
+                        Row{id:studyRow;anchors.centerIn:parent;spacing:0
+                            Tool{objectName:"studyStem";width:86;height:26;text:"∑ 理科推导";size:12;inset:8
+                                Accessible.checked:win.studyMode==="stem"
+                                tint:win.studyMode==="stem"?"white":win.muted
+                                fill:win.studyMode==="stem"?(win.dark?"#345e99":"#315f56"):"transparent"
+                                onClicked:win.setStudyMode("stem")}
+                            Tool{objectName:"studyHumanities";width:86;height:26;text:"❖ 文科脉络";size:12;inset:8
+                                Accessible.checked:win.studyMode==="humanities"
+                                tint:win.studyMode==="humanities"?"white":win.muted
+                                fill:win.studyMode==="humanities"?(win.dark?"#345e99":"#315f56"):"transparent"
+                                onClicked:win.setStudyMode("humanities")}
+                        }
+                    }
                     Repeater{model:win.extensions.toolbar||[]
                         Tool{visible:right.width>780;text:modelData.title;onClicked:win.invoke("toolbar",modelData.id)}
                     }
@@ -538,6 +564,7 @@ ApplicationWindow {
             Reading {id:reading;objectName:"article";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===1&&!win.dataSet.concept}
             Timeline {id:timeline;aside:right.historySide;y:win.bar;width:aside?290:parent.width;x:parent.width-width;height:parent.height-y;visible:win.mode===2}
             ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:win.mode===1&&win.dataSet.concept}
+            IntersectionMatrix{id:intersectionMatrix}
         }
     }
     Filters{id:filters}
@@ -711,7 +738,7 @@ ApplicationWindow {
         z: 960
         slotName: "mainOverlay"
         slotContext: ({
-            edition: capabilities.edition,
+            edition: capabilities ? capabilities.edition : "community",
             documentId: win.dataSet.id,
             documentTitle: win.dataSet.title,
             dark: win.dark
@@ -723,4 +750,5 @@ ApplicationWindow {
         contentItem: Text{id:toastText;color:win.card;padding:8;textFormat:Text.PlainText;wrapMode:Text.Wrap}
         Timer{id:dismiss;interval:3600;onTriggered:toast.close()}
     }
+    SplashOverlay { id: splashOverlay; parent: Overlay.overlay; anchors.fill: parent; z: 2000 }
 }

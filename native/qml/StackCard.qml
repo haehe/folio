@@ -11,6 +11,9 @@ Paper {
     property bool chosen:members.some(p=>p.id===desk.selected||desk.multi.includes(p.id)||desk.wire?.hit===p.id)
     property bool held:desk.dragging===tile
     property bool gap:desk.candidate?.tile===tile && desk.candidate.mid
+    readonly property bool isCoreNode: members.some(p => (p.usage||0) >= 2 || p.kind === "conclusion" || p.kind === "definition" || p.reference)
+    chamfer: isCoreNode
+    chamferSize: isCoreNode ? 22 : 0
     objectName:part.id
     property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
     opacity:dimmed&&!grab.containsMouse?.25:1
@@ -148,6 +151,7 @@ Paper {
             if(win.advanced){desk.shift(point.x-start.x,dy);desk.preview(point);return}
             tile.x=point.x-grip.x;tile.y=point.y-grip.y
             desk.candidate=win.magnet?G.slot(tile,desk.tiles(),dy,grip.y,desk.candidate):null
+            desk.updatePreMerge(tile,desk.candidate,dy,grip.y)
             lines.requestPaint()
         }
         onCanceled:if(tile.held){editor.hoverLine=-1;desk.cancel()}
@@ -163,7 +167,7 @@ Paper {
             }
             if(win.advanced){desk.finishMove(mapToItem(page,m.x,m.y));return}
             let hit=desk.candidate
-            if(hit)desk.commit("join",{id:tile.part.id,target:hit.tile.part.id,slot:hit.slot})
+            if(hit){desk.triggerMergeTrace(tile,hit);desk.commit("join",{id:tile.part.id,target:hit.tile.part.id,slot:hit.slot})}
             else tile.moveTo(tile.x,tile.y)
         }
         onDoubleClicked:m=>{plain=false;inspector.close();win.edit(tile.targetAt(m.y))}

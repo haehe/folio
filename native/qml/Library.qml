@@ -11,6 +11,17 @@ Rectangle {
     property bool notesOpen:true
     property int limit:24
     property int result:-1
+    readonly property var coreRows:{
+        let rows=[],seen=new Set()
+        for(let p of win.dataSet.items){
+            if(p.reference||seen.has(p.sid))continue
+            if((p.usage||0)>=2||p.kind==="conclusion"||p.kind==="definition"){
+                seen.add(p.sid);rows.push({kind:"frag",id:p.id,sid:p.sid,title:p.placementTitle})
+            }
+        }
+        for(let d of win.dataSet.docs)if(d.concept)rows.push({kind:"concept",id:d.id,title:d.title})
+        return rows
+    }
     // Repeater recreates delegates at (0,0). Commit their new positions before
     // keyboard navigation or a second click, even when rendering is throttled.
     function layoutResults(){
@@ -91,8 +102,8 @@ Rectangle {
     Row {
         x:20;y:win.bar/2-10;spacing:8
         Glyph{symbol:"brand";width:27;tint:win.dark?win.ink:"#263531"}
-        Text {text:"拾序";font.pixelSize:18;font.bold:true;color:win.ink}
-        Text {text:"Folio";font.family:"Cambria";font.italic:true;font.pixelSize:18;color:win.graphite;anchors.verticalCenter:parent.verticalCenter}
+        Text {text:"嵌念";font.pixelSize:18;font.bold:true;color:win.ink}
+        Text {text:"Tessera";font.family:"Cambria";font.italic:true;font.pixelSize:18;color:win.graphite;anchors.verticalCenter:parent.verticalCenter}
     }
     Tool {objectName:"collapseSide";x:parent.width-46;y:win.bar/2-16;symbol:"side";hint:"收起文库";onClicked:win.toggle()}
     TextField {
@@ -115,7 +126,7 @@ Rectangle {
         id:nav;x:12;y:filter.y+filter.height+18;width:parent.width-25
         Tool {objectName:"allDocs";aligned:true;width:parent.width;height:36;text:"文档工作台";symbol:"library"
             onClicked:{win.hideSidePanels();library.show(false,false);win.drawer=false;library.revealCurrent()}}
-        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:"概念索引";symbol:"concept"
+        Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:"核心碎片";symbol:"concept"
             tint:win.catalog?win.link:win.ink;fill:win.catalog?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.catalog
             onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.catalog=next}}
         Tool {objectName:"readPaper";aligned:true;Accessible.checked:reader.visible&&!win.detached&&!win.catalog
@@ -132,7 +143,7 @@ Rectangle {
         }
     }
     Flickable {
-        id:scroller;x:12;y:nav.y+nav.height;width:parent.width-25;height:Math.max(20,parent.height-y-60-(panel.visible?panel.height+8:0))
+        id:scroller;x:12;y:nav.y+nav.height;width:parent.width-25;height:Math.max(20,parent.height-y-60-(panel.visible?panel.height+8:0)-(corePanel.visible?corePanel.height+10:0))
         contentHeight:list.height;clip:true;boundsBehavior:Flickable.StopAtBounds
         ScrollBar.vertical:ScrollBar{width:5}
         Column {
@@ -201,6 +212,19 @@ Rectangle {
                     Rectangle {x:15;y:12;width:9;height:9;radius:5;color:["#c98b55","#759888","#9786ac","#7a98af","#b69755"][index%5]}
                     onClicked:library.findTag(modelData)
                 }
+            }
+        }
+    }
+    Column {
+        id:corePanel;x:12;width:parent.width-25;spacing:2
+        anchors.bottom:parent.bottom;anchors.bottomMargin:58
+        visible:!library.query&&!library.concepts&&!library.stars&&coreRows.length>0&&!win.catalog
+        Text{x:8;text:"核心切角碎片";font.pixelSize:12;color:win.muted}
+        Repeater{model:coreRows.slice(0,3)
+            Tool{objectName:"coreFrag-"+index;aligned:true;width:parent.width;height:26;inset:26;size:12
+                text:modelData.title;tint:win.graphite
+                Rectangle{x:10;y:9;width:8;height:8;rotation:45;color:win.accent}
+                onClicked:if(modelData.kind==="concept")side.go(modelData.id);else win.focusCard(modelData.id)
             }
         }
     }
