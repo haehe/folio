@@ -80,34 +80,37 @@ Popup {
         if(store.apply("toggleCheckedLine",{id:pid,line:lineNum}))
             sourcePart=win.dataSet.items.find(p=>p.id===pid)||sourcePart
     }
-    function extractTitleAliases(){
-        if(naming||reference)return false
+    // 缩略主编辑权在标题的 () 内：直接解析标题里的括号内容同步为 aliases，不再从标题剥离。
+    function syncAliasesFromTitle(){
+        if(naming||reference||compareMode)return false
         const f=titleField
-        if(!f||!f.text)return false
-        let text=f.text
+        if(!f)return false
+        const text=String(f.text||"")
         const valid=a=>a&&!/[\[\]#|\r\n]/.test(a)
-        let next=aliases.slice(),changed=false,guard=0
-        while(guard++<8){
-            const star=text.match(/(\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?)\s*$/)
-            if(star){
-                const alias=(star[2]||"").trim()
-                text=text.slice(0,text.length-star[0].length)
-                if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
-                continue
+        const next=[],seen={}
+        const add=raw=>{
+            for(const piece of String(raw||"").split(/[,，、/]/)){
+                const a=piece.trim()
+                const k=a.toLowerCase()
+                if(valid(a)&&!seen[k]){seen[k]=true;next.push(a)}
             }
-            const paren=text.match(/(\s*[（(]([^()（）\[\]#|\r\n]{1,40})[）)])\s*$/)
-            if(paren&&text.slice(0,text.length-paren[0].length).trim().length>0){
-                const alias=(paren[2]||"").trim()
-                text=text.slice(0,text.length-paren[0].length)
-                if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
-                continue
-            }
-            break
         }
-        if(!changed)return false
+        const outside=text.replace(/[（(][^()（）\[\]#|\r\n]{1,40}[）)]/g,"").trim()
+        if(outside.length>0){
+            const parenRe=/[（(]([^()（）\[\]#|\r\n]{1,40})[）)]/g
+            let m
+            while((m=parenRe.exec(text)))add(m[1])
+        }
+        const starRe=/\*\*([^\s*\[\]#|]+)\*\*/g
+        let sm
+        while((sm=starRe.exec(text)))add(sm[1])
+        const same=next.length===aliases.length&&next.every((v,i)=>v===aliases[i])
+        if(same)return false
         aliases=next
-        if(text!==f.text)f.text=text.replace(/\s+$/,"")
         return true
+    }
+    function extractTitleAliases(){
+        return syncAliasesFromTitle()
     }
     function rowLabels(text){
         return ["引用整个碎片"].concat(text.split("\n").map((v,i)=>(i+1)+"   "+(v.trim()||"空行").slice(0,65)))
@@ -317,7 +320,8 @@ Popup {
         pid=p?.id||"";kind=p?.kind||k||"text";clipRect=r||null
         baseStamp=kind==="rename"&&aux.supported?store.editStamp(""):stampFor(pid)
         descriptionField.text=kind==="rename"?win.dataSet.description||"":""
-        titleField.text=p?.title||(naming?b||"":(!testing&&k==="concept"&&b)?b:kind==="formula"?"公式":kind==="excerpt"?"第 "+store.reader.page+" 页摘录":"")
+        const baseTitle=p?.title||(naming?b||"":(!testing&&k==="concept"&&b)?b:kind==="formula"?"公式":kind==="excerpt"?"第 "+store.reader.page+" 页摘录":"")
+        titleField.text=(!naming&&!reference&&p&&aliases.length>0)?win.displayTitle(baseTitle,aliases):baseTitle
         writing.load(p?p.body:(!testing&&k==="concept"&&b)?"":kind==="formula"?"$$\\frac{a}{b}$$":naming?"":b||"",p?.derivations)
         contextField.text=p?.context||""
         tagField.text=(p?.tags||[]).join("，")
@@ -359,8 +363,8 @@ Popup {
         flush.stop()
         if(composing||deriving)return false
         Qt.inputMethod.commit()
-        if(page){sheet.commitTag();sheet.commitAlias()}
-        if(!compareMode)extractTitleAliases()
+        if(page)sheet.commitTag()
+        if(!compareMode)syncAliasesFromTitle()
         flush.stop()
         if(origin!==win.dataSet.id||libraryPath!==store.folder||(clipRect&&originPage!==store.reader.page)){
             win.notify("来源已切换，请核对文档和页码。草稿已保留")

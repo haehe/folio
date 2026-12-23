@@ -80,7 +80,8 @@ RowLayout {
                 let ranked=[]
                 if(q){
                     for(const f of frags){
-                        const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:f.tags,docTitle:f.docTitle},q)
+                        const fullTags=(f.tags||[]).concat(win.sheetTagsOf(f))
+                        const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:fullTags,docTitle:f.docTitle},q)
                         if(cls.tier>0)ranked.push({f:f,tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
                     }
                     ranked.sort((a,b)=>a.tier-b.tier||b.score-a.score)

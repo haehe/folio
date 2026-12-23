@@ -31,7 +31,8 @@ SidePanel {
             if(scope!==2){
                 const frags=store.allFragments()||[]
                 for(const f of frags){
-                    const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:f.tags,docTitle:f.docTitle},key)
+                    const fullTags=(f.tags||[]).concat(win.sheetTagsOf(f))
+                    const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:fullTags,docTitle:f.docTitle},key)
                     if(cls.tier>0)found.push({title:f.title,aliases:f.aliases||[],sid:f.sid,id:f.id,doc:f.docId,owner:f.docTitle||"",body:f.body||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
                 }
             }

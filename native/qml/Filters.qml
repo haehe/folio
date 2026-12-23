@@ -9,11 +9,14 @@ Popup {
     readonly property bool active:!!(kind||tag||frame)
     readonly property var names:{
         let names=[]
-        for(let p of win.dataSet.items)for(let name of p.concepts||[]){
-            let path=""
-            for(let n of name.split("/")){
-                path=path?path+"/"+n:n
-                if(path&&!names.includes(path))names.push(path)
+        for(let p of win.dataSet.items){
+            const all=(p.concepts||[]).concat(win.sheetTagsOf(p))
+            for(let name of all){
+                let path=""
+                for(let n of String(name||"").split("/")){
+                    path=path?path+"/"+n:n
+                    if(path&&!names.includes(path))names.push(path)
+                }
             }
         }
         return [""].concat(names)

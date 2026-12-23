@@ -66,16 +66,60 @@ Rectangle {
     property string dropFrame:""
     property var rowHit:null
     property bool spotlight:false
+    property int graphDepth:1
+    property var graphFocusState:({centerId:"",distById:{},sids:[]})
+    readonly property string graphFocusId:(win.graph&&typeof editor!=="undefined"&&editor&&editor.pageOpen&&!!editor.pid&&win.fragmentWindows.length===0)?editor.pid:""
+    readonly property string graphSpotlightCenterId:graphFocusId||(win.graph&&spotlight&&activePart?activePart.id:"")
     property var routes:[]
     readonly property int routeCount:routes.length
     readonly property var colors:({blue:"#93aebd",mint:"#a9b89a",sand:"#c9bb92",lavender:"#b0a5bd",rose:"#c9a294",peach:"#c2a483"})
     readonly property var activePart:win.dataSet.items.find(p=>p.id===selected)
     readonly property var light:{
+        if(win.graph&&graphFocusState.centerId)return graphFocusState.sids
         if(!spotlight||!activePart)return []
         if(win.graph){const nb=graphNeighbors[activePart.id];return nb?nb.sids:[activePart.sid]}
         const sid=activePart.sid,chain=author.run("computeLineage",[sid,win.dataSet.links])
         return chain?[sid].concat(chain.upstream,chain.downstream,chain.parallel):[]
     }
+    function graphDistancesFrom(centerId){
+        if(!centerId)return {centerId:"",distById:{},sids:[]}
+        const list=tiles(),adj=graphCache.adj||[]
+        const idxById={}
+        for(let i=0;i<list.length;i++)idxById[list[i].part.id]=i
+        const start=idxById[centerId]
+        if(start===undefined)return {centerId:"",distById:{},sids:[]}
+        const maxD=Math.max(1,Math.min(5,graphDepth))
+        const dist={},sidSet={},q=[start]
+        dist[start]=0
+        for(const m of (list[start].members||[]))if(m.sid)sidSet[m.sid]=true
+        let head=0
+        while(head<q.length){
+            const cur=q[head++],d=dist[cur]
+            if(d>=maxD)continue
+            const nbs=adj[cur]||[]
+            for(const nb of nbs){
+                if(dist[nb]!==undefined)continue
+                dist[nb]=d+1
+                q.push(nb)
+                for(const m of (list[nb].members||[]))if(m.sid)sidSet[m.sid]=true
+            }
+        }
+        const distById={}
+        for(const k in dist)distById[list[Number(k)].part.id]=dist[k]
+        return {centerId:centerId,distById:distById,sids:Object.keys(sidSet)}
+    }
+    function updateGraphFocus(reheat){
+        if(!win.graph){
+            if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},sids:[]}
+            return
+        }
+        const cid=graphSpotlightCenterId
+        graphFocusState=cid?graphDistancesFrom(cid):{centerId:"",distById:{},sids:[]}
+        lines.requestPaint()
+        if(reheat&&graphSim)graphRun(0.55)
+    }
+    onGraphSpotlightCenterIdChanged:if(win.graph)Qt.callLater(()=>updateGraphFocus(true))
+    onGraphDepthChanged:if(win.graph)updateGraphFocus(true)
     onLightChanged:lines.requestPaint()
     onSelectedChanged:lines.requestPaint()
     // 关系图状态：节点由力导向自动布局，手工拖动的节点在本次会话内固定；边来自显式关联与正文 [[双链]]。
@@ -484,6 +528,7 @@ Rectangle {
         const fresh=!old
         const structural=!old||old.n!==n||old.sig!==g.sig
         graphSim={nodes:nodes,byId:byId,alpha:fresh?1:0,sig:g.sig,n:n,centerX:centerX,centerY:centerY,edges:g.edges||[],frame:0}
+        updateGraphFocus(false)
         return {fresh:fresh,structural:structural,resized:resized}
     }
     function graphRest(a,b){return Math.max(110,Math.min(250,(a.w+b.w)/2*0.9+34))}
@@ -546,10 +591,34 @@ Rectangle {
             if(a.fx===null){a.vx+=fx*0.5;a.vy+=fy*0.5}
             if(b.fx===null){b.vx-=fx*0.5;b.vy-=fy*0.5}
         }
+        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
+        const focusDist=focusCid?graphFocusState.distById:null
+        const outerR=Math.max(360,125*(Math.max(1,Math.min(5,graphDepth))+1)+120)
         for(const a of nodes){
             if(a.fx!==null)continue
-            a.vx+=(sim.centerX-a.x)*0.0045*alpha
-            a.vy+=(sim.centerY-a.y)*0.0045*alpha
+            if(focusCid){
+                const d=focusDist[a.id]
+                const dx=a.x-sim.centerX,dy=a.y-sim.centerY
+                const r=Math.max(1,Math.sqrt(dx*dx+dy*dy))
+                if(d===0){
+                    a.vx+=(-dx)*0.045*alpha
+                    a.vy+=(-dy)*0.045*alpha
+                }else if(d!==undefined){
+                    const targetR=130*d
+                    const pull=(targetR-r)*0.018*alpha
+                    a.vx+=(dx/r)*pull
+                    a.vy+=(dy/r)*pull
+                }else{
+                    // 无双链或超出深度的节点暂时往外围散开，让中心及深度层更清晰。
+                    const targetR=Math.max(outerR,r)
+                    const push=(targetR-r)*0.022*alpha
+                    a.vx+=(dx/r)*push
+                    a.vy+=(dy/r)*push
+                }
+            }else{
+                a.vx+=(sim.centerX-a.x)*0.0045*alpha
+                a.vy+=(sim.centerY-a.y)*0.0045*alpha
+            }
         }
         const damping=0.88
         for(const a of nodes){
@@ -1223,6 +1292,21 @@ Rectangle {
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"makeFrame";visible:win.advanced&&win.scatter;symbol:"t-zone";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;symbol:"t-empty-zone";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"spotlight";visible:win.advanced;symbol:"t-spotlight";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
+            Row{
+                visible:win.graph
+                spacing:2;anchors.verticalCenter:parent.verticalCenter
+                Text{text:"深度";font.pixelSize:11;color:"#b8c4c7";anchors.verticalCenter:parent.verticalCenter;leftPadding:4;rightPadding:2}
+                Repeater{model:[1,2,3,4,5]
+                    Tool{
+                        objectName:"graphDepth"+modelData
+                        width:24;height:24;size:11;inset:2;text:String(modelData)
+                        hint:"关系图展示深度 "+modelData+"（1=直接双链，"+modelData+"="+modelData+" 跳以内双链）"
+                        tint:desk.graphDepth===modelData?"white":"#c8d3d6"
+                        fill:desk.graphDepth===modelData?win.accent:"transparent"
+                        onClicked:desk.graphDepth=modelData
+                    }
+                }
+            }
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:testing&&win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"cluster";visible:desk.knowledge;symbol:"t-cluster";hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.graph?"重新布局":win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}

@@ -93,7 +93,7 @@ ApplicationWindow {
         if(!filters.active)return dataSet.items
         const zone=dataSet.frames.find(f=>f.id===filters.frame)
         return dataSet.items.filter(p=>(!filters.kind||p.kind===filters.kind)&&
-            (!filters.tag||p.concepts.some(n=>n===filters.tag||n.startsWith(filters.tag+"/")))&&
+            (!filters.tag||p.concepts.some(n=>n===filters.tag||n.startsWith(filters.tag+"/"))||sheetTagsOf(p).some(n=>n===filters.tag||n.startsWith(filters.tag+"/")))&&
             (!zone||zone.memberIds.includes(p.id)))
     }
     function stripState(){
@@ -463,6 +463,43 @@ ApplicationWindow {
             if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor,templateSheets))return
         }
         editor.begin(p,kind||"text",rect,body,position,templateSheets)
+    }
+    // 外部智能排序接口钩子：后续可接入 AI / 语义 API，返回排序后的卡片 id 数组。
+    property var smartSortProvider:null
+    function registerSmartSortProvider(fn){
+        if(fn!==null&&typeof fn!=="function")return false
+        smartSortProvider=fn
+        return true
+    }
+    // 开启 Sheet 模式的碎片，其所有顶层父级 Sheet 头自动视为可统一追踪的 tag。
+    function sheetTagsOf(part){
+        if(testing||!part||!part.id)return []
+        let state=null
+        try{
+            const raw=views.value("sheets-"+part.id,"")
+            state=raw?JSON.parse(raw):null
+        }catch(e){return []}
+        if(!state||!state.on)return []
+        const lines=String(part.body||"").split("\n")
+        const nonEmpty=[]
+        for(let i=0;i<lines.length;i++){
+            const raw=lines[i]
+            if(!raw.trim())continue
+            const lead=(raw.match(/^[ \t]*/)||[""])[0].replace(/\t/g,"  ").length
+            nonEmpty.push({raw:raw,indent:lead})
+        }
+        const out=[],seen={}
+        for(let i=0;i<nonEmpty.length;i++){
+            const cur=nonEmpty[i]
+            if(cur.indent!==0)continue
+            const next=i+1<nonEmpty.length?nonEmpty[i+1]:null
+            if(!next||next.indent<=0)continue
+            const label=cur.raw.trim().replace(/^(?:[-*+]|\d+\.)\s+/,"").trim()
+            if(!label||/^!\[/.test(label)||/^(?:"""+|:::+|：：：+|---+|___+)$/.test(label)||/^\|/.test(label))continue
+            const key=label.toLowerCase()
+            if(!seen[key]){seen[key]=true;out.push(label)}
+        }
+        return out
     }
     function displayTitle(rawTitle,aliases){
         const base=String(rawTitle||"")

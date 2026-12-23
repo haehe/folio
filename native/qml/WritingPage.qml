@@ -8,7 +8,7 @@ Item {
     property alias titleInput:title
     property alias bodySlot:slot
     readonly property bool tagComposing:addTag.inputMethodComposing
-    readonly property bool aliasComposing:addAlias.inputMethodComposing
+    readonly property bool aliasComposing:false
     readonly property bool compareMode:editPopup.compareMode
     readonly property bool tagActive:addTag.activeFocus
     readonly property bool popupOpen:colors.visible||types.visible||extras.visible||snippets.visible||renameSheetPopup.visible
@@ -58,27 +58,7 @@ Item {
     // 对比总结不填标题：自动取所选概念名「概念A vs 概念B」。
     readonly property string compareTitle:compareReady?compareNames.join(" vs "):""
     readonly property var tags:tagField.text.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
-    readonly property var pendingAlias:{
-        const star=title.text.match(/\*\*([^\s*\[\]#|]+)(?:\*\*)?\s*$/)
-        if(star)return (star[1]||"").trim()
-        const paren=title.text.match(/(\s*[（(]([^()（）\[\]#|\r\n]{1,40})[）)])\s*$/)
-        if(paren&&title.text.slice(0,title.text.length-paren[0].length).trim().length>0)return (paren[2]||"").trim()
-        return null
-    }
-    function commitAlias(){
-        // 输入法组字中按下回车时先记下意图，组字结束后立刻提交，避免缩略被吞掉。
-        if(addAlias.inputMethodComposing){addAlias.commitWhenComposed=true;return}
-        addAlias.commitWhenComposed=false
-        if(!addAlias.text)return
-        let next=editPopup.aliases.slice()
-        for(let v of addAlias.text.split(/[,，、]/)){
-            let name=v.trim().replace(/^#/,"")
-            if(name&&!next.includes(name)&&!/[\[\]#|\r\n]/.test(name))next.push(name)
-        }
-        editPopup.aliases=next
-        addAlias.clear()
-        editPopup.changed()
-    }
+    function commitAlias(){}
     function reset(){addTag.clear();resetScroll()}
     function openComparePicker(){comparePicker.query="";comparePicker.open()}
     function insertTable(rows,cols){tablePicker.close();writing.insertTable(rows,cols)}
@@ -250,14 +230,14 @@ Item {
                 placeholderTextColor:Qt.alpha(win.writerMuted,.6);color:win.writerInk;selectByMouse:true
                 background:null
                 autoScroll:activeFocus
-                opacity:!activeFocus&&text&&(contentWidth>width||pageRoot.titleLinked||(editPopup.aliases||[]).length>0)?0:1
-                onTextChanged:editPopup.changed()
+                opacity:!activeFocus&&text&&(contentWidth>width||pageRoot.titleLinked)?0:1
+                onTextChanged:{if(!editPopup.restoring&&!pageRoot.compareMode)editPopup.syncAliasesFromTitle();editPopup.changed()}
                 Keys.onPressed:e=>{if(writing.suggesting&&writing.keys(e))e.accepted=true}
-                onAccepted:if(!inputMethodComposing&&!writing.suggesting){editPopup.extractTitleAliases();editPopup.flushPage();writing.focusBody()}
-                onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.extractTitleAliases();editPopup.flushPage()}
+                onAccepted:if(!inputMethodComposing&&!writing.suggesting){editPopup.syncAliasesFromTitle();editPopup.flushPage();writing.focusBody()}
+                onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.syncAliasesFromTitle();editPopup.flushPage()}
             }
             Text{
-                visible:title.opacity===0&&!pageRoot.titleLinked&&!pageRoot.compareMode;text:win.displayTitle(title.text,editPopup.aliases);textFormat:Text.PlainText;color:win.writerInk
+                visible:title.opacity===0&&!pageRoot.titleLinked&&!pageRoot.compareMode;text:title.text;textFormat:Text.PlainText;color:win.writerInk
                 width:title.width;font:title.font;elide:Text.ElideRight;topPadding:2;bottomPadding:8
                 TapHandler{onTapped:ev=>{title.forceActiveFocus();title.cursorPosition=title.positionAt(ev.position.x)}}
             }
@@ -269,7 +249,7 @@ Item {
                 Content{
                     id:titlePreviewContent
                     width:parent.width
-                    body:win.displayTitle(title.text,editPopup.aliases)
+                    body:title.text
                     strong:true
                     plain:true
                     px:Math.max(22,Math.min(31,title.width*.056))/Math.max(1,win.fontScale)
@@ -282,14 +262,6 @@ Item {
                 width:parent.width;topPadding:2;bottomPadding:8;wrapMode:Text.Wrap;textFormat:Text.PlainText
                 font:title.font;color:pageRoot.compareTitle?win.writerInk:win.writerMuted
                 text:pageRoot.compareTitle||"选择至少 2 个概念，自动生成「概念A vs 概念B」标题"
-            }
-            Tool{
-                visible:!!pageRoot.pendingAlias&&!editPopup.pickingLines&&!pageRoot.compareMode
-                objectName:"pendingAlias"
-                size:11;height:22;aligned:true;inset:8;width:parent.width
-                text:"按 Enter 确认引用缩略："+pageRoot.pendingAlias+"（其他碎片可用 [["+pageRoot.pendingAlias+"]] 关联）"
-                tint:win.accent;fill:Qt.alpha(win.accent,.12)
-                onClicked:editPopup.extractTitleAliases()
             }
             // 新建碎片初始化：可选择是否套用偏好设置里的 Sheet 模板。
             Flow{
@@ -345,22 +317,12 @@ Item {
                     }
                 }
                 Repeater{model:editPopup.aliases||[]
-                    Rectangle{height:23;width:Math.min(paper.width,aliasMeasure.implicitWidth+38);radius:6;color:"transparent";border.width:1;border.color:Qt.alpha(win.accent,.6)
+                    Rectangle{height:23;width:Math.min(paper.width,aliasMeasure.implicitWidth+18);radius:6;color:"transparent";border.width:1;border.color:Qt.alpha(win.accent,.6)
                         Text{id:aliasMeasure;text:"缩略 · "+modelData;font.pixelSize:11;visible:false;textFormat:Text.PlainText}
-                        Tool{id:aliasLabel;size:11;height:23;width:parent.width-22;text:"缩略 · "+modelData;tint:win.accent;aligned:true
+                        Tool{id:aliasLabel;size:11;height:23;width:parent.width;text:"缩略 · "+modelData;tint:win.accent;aligned:true
+                            hint:"缩略由标题括号 () 自动同步（仅展示）"
                             onClicked:win.openLink("folio:"+encodeURIComponent(modelData))}
-                        Tool{objectName:"deleteAlias"+index;hint:"移除缩略 "+modelData;x:aliasLabel.width;width:22;height:23;text:"×";tint:win.writerMuted
-                            onClicked:{editPopup.aliases=editPopup.aliases.filter((_,i)=>i!==index);editPopup.changed()}}
                     }
-                }
-                TextField{
-                    id:addAlias;objectName:"addAlias";height:23;width:Math.min(paper.width,Math.max(96,implicitWidth,contentWidth+20))
-                    property bool commitWhenComposed:false
-                    placeholderText:"+ 添加缩略";color:win.writerInk;placeholderTextColor:win.writerMuted;padding:4;font.pixelSize:11
-                    background:Rectangle{radius:6;color:addAlias.activeFocus?win.soft:"transparent";border.width:1;border.color:addAlias.activeFocus?Qt.alpha(win.accent,.5):"transparent"}
-                    onAccepted:pageRoot.commitAlias()
-                    onInputMethodComposingChanged:if(!inputMethodComposing&&commitWhenComposed)pageRoot.commitAlias()
-                    onActiveFocusChanged:if(!activeFocus)pageRoot.commitAlias()
                 }
                 TextField{
                     id:addTag;objectName:"addTag";height:23;width:Math.min(paper.width,Math.max(86,implicitWidth,contentWidth+20))

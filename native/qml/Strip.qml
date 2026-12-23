@@ -25,6 +25,7 @@ Rectangle {
     property string sortMode:"manual"
     readonly property var sortOptions:[
         {key:"manual",label:"手动顺序"},
+        {key:"smart",label:"智能排序"},
         {key:"created_desc",label:"加入时间（新→旧）"},
         {key:"created_asc",label:"加入时间（旧→新）"},
         {key:"updated_desc",label:"最近修改"},
@@ -112,7 +113,8 @@ Rectangle {
                 if(e.t!=="card"||holdState.includes(e.id))continue
                 const p=partOf(e.id)
                 if(!p)continue
-                const cls=SearchRank.classify(p,q)
+                const fullTags=(p.tags||[]).concat(win.sheetTagsOf(p))
+                const cls=SearchRank.classify({title:p.title,placementTitle:p.placementTitle,aliases:p.aliases,body:p.body,tags:fullTags},q)
                 if(cls.tier>0)hits.push({id:e.id,seg:e.seg||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
             }
             hits.sort((a,b)=>a.tier-b.tier||b.score-a.score)
@@ -373,6 +375,98 @@ Rectangle {
         const p=partOf(id)
         return p?String(p.body||"").split("\n").filter(s=>s.trim()).length:0
     }
+    // 智能排序：根据引用关系（显式连线 + 对比目标 + [[双链]] + 共同邻居）把相近卡片聚在一起。
+    // 外部可通过 win.registerSmartSortProvider(fn) 挂载自定义 API 排序。
+    function smartOrderSection(section){
+        if(section.length<=1)return section
+        const bySid={},byName={},idxById={},adj=[]
+        for(let i=0;i<section.length;i++){
+            idxById[section[i].id]=i
+            adj.push({})
+            const p=partOf(section[i].id)
+            if(!p)continue
+            if(p.sid&&bySid[p.sid]===undefined)bySid[p.sid]=i
+            const names=[p.title,p.placementTitle].concat(Array.isArray(p.aliases)?p.aliases:[],Array.isArray(p.concepts)?p.concepts:[])
+            for(const nm of names){
+                const k=String(nm||"").trim().toLowerCase()
+                if(k&&byName[k]===undefined)byName[k]=i
+            }
+        }
+        const addEdge=(a,b,w)=>{
+            if(a===undefined||b===undefined||a===b||a<0||b<0)return
+            adj[a][b]=(adj[a][b]||0)+w
+            adj[b][a]=(adj[b][a]||0)+w
+        }
+        for(const link of (win.dataSet.links||[]))addEdge(bySid[link.a],bySid[link.b],3)
+        const wikiRe=/\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\]/g
+        for(let i=0;i<section.length;i++){
+            const p=partOf(section[i].id)
+            if(!p)continue
+            const body=String(p.body||"")
+            if(body.indexOf("[[")>=0){
+                wikiRe.lastIndex=0
+                let hit
+                while((hit=wikiRe.exec(body)))addEdge(i,byName[hit[1].trim().toLowerCase()],2)
+            }
+            for(const sid of (Array.isArray(p.compareTargets)?p.compareTargets:[]))addEdge(i,bySid[sid],3)
+        }
+        // 共同邻居微加权：引用了同一概念的卡片自动靠拢。
+        for(let i=0;i<section.length;i++){
+            const nbs=Object.keys(adj[i]).map(Number)
+            for(let x=0;x<nbs.length;x++){
+                for(let y=x+1;y<nbs.length;y++)addEdge(nbs[x],nbs[y],0.5)
+            }
+        }
+        if(typeof win.smartSortProvider==="function"){
+            try{
+                const res=win.smartSortProvider(section.map(e=>partOf(e.id)),adj,{docId:docId})
+                if(Array.isArray(res)&&res.length){
+                    const used={},out=[]
+                    for(const id of res){
+                        const idx=idxById[id]
+                        if(idx!==undefined&&!used[idx]){used[idx]=true;out.push(section[idx])}
+                    }
+                    for(let i=0;i<section.length;i++)if(!used[i])out.push(section[i])
+                    return out
+                }
+            }catch(e){}
+        }
+        const degree=i=>Object.keys(adj[i]).reduce((s,k)=>s+adj[i][k],0)
+        const visited={},out=[],isolated=[]
+        const indices=section.map((_,i)=>i).sort((a,b)=>degree(b)-degree(a)||a-b)
+        for(const start of indices){
+            if(visited[start])continue
+            if(degree(start)<=0){visited[start]=true;isolated.push(section[start]);continue}
+            let cur=start
+            while(cur>=0&&!visited[cur]){
+                visited[cur]=true
+                out.push(section[cur])
+                let best=-1,bestW=0
+                const nbs=adj[cur]
+                for(const k in nbs){
+                    const nb=Number(k)
+                    if(visited[nb])continue
+                    if(nbs[k]>bestW||(nbs[k]===bestW&&degree(nb)>degree(best))){bestW=nbs[k];best=nb}
+                }
+                if(best<0){
+                    // 回溯到当前簇中仍连接未访问节点的最强锚点。
+                    let alt=-1,altW=0
+                    for(const placed of out){
+                        const pi=idxById[placed.id]
+                        if(pi===undefined)continue
+                        const pn=adj[pi]
+                        for(const k in pn){
+                            const nb=Number(k)
+                            if(!visited[nb]&&pn[k]>altW){altW=pn[k];alt=nb}
+                        }
+                    }
+                    cur=alt
+                }else cur=best
+            }
+        }
+        for(const e of isolated)out.push(e)
+        return out
+    }
     function applySort(mode){
         if(!sortOptions.some(o=>o.key===mode))mode="manual"
         sortMode=mode
@@ -392,9 +486,13 @@ Rectangle {
         let section=[],sectionSeg=null
         const flush=()=>{
             if(!section.length)return
-            section=section.map((e,i)=>({e:e,i:i}))
-                .sort(cmp)
-                .map(x=>x.e)
+            if(mode==="smart"){
+                section=smartOrderSection(section)
+            }else{
+                section=section.map((e,i)=>({e:e,i:i}))
+                    .sort(cmp)
+                    .map(x=>x.e)
+            }
             for(const e of section)result.push(e)
             section=[];sectionSeg=null
         }
@@ -671,16 +769,28 @@ Rectangle {
     }
     function previewTextOf(part){
         if(!part)return ""
-        const lines=String(part.body||"").split("\n").map(s=>s.trim()).filter(Boolean)
-        if(!lines.length)return ""
-        const picked=[]
-        for(const l of lines){
+        const rawLines=String(part.body||"").split("\n").filter(s=>s.trim())
+        if(!rawLines.length)return ""
+        const entries=rawLines.map(r=>{
+            const indent=(r.match(/^[ \t]*/)||[""])[0].replace(/\t/g,"  ").length
+            const trimmed=r.trim()
+            const bare=trimmed.replace(/^(?:[-*+]|\d+\.)\s+/,"").trim()
+            return {indent:indent,trimmed:trimmed,bare:bare}
+        })
+        const isNoise=e=>!e.bare||/^!\[/.test(e.trimmed)||/^(?:_{3,}|"""+|:::+|：：：+)$/.test(e.bare)||/^\|[\s:-]+\|$/.test(e.bare)
+        const picked=[],fallback=[]
+        for(let i=0;i<entries.length;i++){
+            const cur=entries[i]
+            if(isNoise(cur))continue
+            if(fallback.length<2)fallback.push(cur.bare)
+            // 跳过无意义的父级结构/Sheet 标题（如 - define / - feature / - 定义 / - 特征），直接展示其下内容。
+            const next=i+1<entries.length?entries[i+1]:null
+            if(next&&next.indent>cur.indent&&cur.bare.length<=24)continue
+            if(picked.length<2)picked.push(cur.bare)
             if(picked.length>=2)break
-            if(/^!\[/.test(l))continue
-            if(/^(_{3,}|"""|:::|：：：)$/.test(l))continue
-            picked.push(l.replace(/^[-*+]\s+/,""))
         }
-        let text=picked.join("   ")
+        const chosen=picked.length?picked:fallback
+        let text=chosen.join("   ")
         if(text.length>150)text=text.slice(0,150)+"…"
         return text
     }
@@ -708,11 +818,6 @@ Rectangle {
             Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
                 hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
                 tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
-            Tool{id:stripNewBtn;objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;hint:"新建碎片（悬停选择类型）"
-                onClicked:{if(!testing&&!win.dataSet.concept)stripNewMenu.showNow();else win.edit(null)}
-                HoverHandler{id:stripNewHover}
-                NewCardMenu{id:stripNewMenu;anchorItem:stripNewBtn;triggerHovered:stripNewHover.hovered;allowHover:!testing&&!win.dataSet.concept}
-            }
             Tool{objectName:"stripAddSeg";symbol:"segment";text:"插入分段";size:12;tint:win.ink;hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
             Picker{
                 id:sortPicker;objectName:"stripSort"
@@ -723,7 +828,8 @@ Rectangle {
             }
             Tool{objectName:"stripToggleAll";symbol:"align";text:strip.allCollapsed()?"展开全部":"收起全部";size:12;tint:win.ink
                 visible:strip.orderState.some(e=>e.t==="seg");onClicked:strip.toggleAll()}
-            Tool{objectName:"stripCanvas";symbol:"scatter";text:"画布视图";size:12;tint:win.ink;hint:"切换到碎片画布";onClicked:win.setBoardView("canvas")}
+            Tool{objectName:"stripKnowledge";symbol:"concept";text:"知识梳理";size:12;tint:win.ink;hint:"切换到知识梳理画布";onClicked:win.switchCanvas("knowledge")}
+            Tool{objectName:"stripGraph";symbol:"scatter";text:"关系图";size:12;tint:win.ink;hint:"切换到关系图";onClicked:win.switchCanvas("graph")}
             Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;height:28;verticalAlignment:Text.AlignVCenter}
             InkField{
                 id:searchField;objectName:"stripSearch";width:Math.min(180,Math.max(120,header.width-28));height:28;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12

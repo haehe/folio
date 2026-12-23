@@ -5,7 +5,7 @@ function escapeHtml(s){
 }
 
 function tierMeta(tier){
-    if(tier===1)return {tier:1,label:"标题命中",color:"#3b82f6"}
+    if(tier===1)return {tier:1,label:"标题/缩略命中",color:"#3b82f6"}
     if(tier===2)return {tier:2,label:"正文内容命中",color:"#10b981"}
     if(tier===3)return {tier:3,label:"模糊匹配",color:"#f59e0b"}
     return {tier:0,label:"",color:"transparent"}
