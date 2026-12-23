@@ -84,13 +84,16 @@ Rectangle {
     }
     function graphDistancesFrom(centerId){
         if(!centerId)return {centerId:"",distById:{},angleById:{},sids:[]}
-        const list=tiles(),adj=graphCache.adj||[]
-        const idxById={}
+        const list=tiles()
+        if(!list.length)return {centerId:"",distById:{},angleById:{},sids:[]}
+        if(!graphCache.adj||graphCache.adj.length!==list.length)buildGraph(list)
+        const adj=graphCache.adj||[]
+        const idxById=Object.create(null)
         for(let i=0;i<list.length;i++)idxById[list[i].part.id]=i
         const start=idxById[centerId]
         if(start===undefined)return {centerId:"",distById:{},angleById:{},sids:[]}
         const maxD=Math.max(1,Math.min(5,graphDepth))
-        const dist={},parent={},layers=[],sidSet={},q=[start]
+        const dist={},parent={},layers=[],sidSet=Object.create(null),q=[start]
         dist[start]=0
         for(const m of (list[start].members||[]))if(m.sid)sidSet[m.sid]=true
         let head=0
@@ -99,7 +102,7 @@ Rectangle {
             if(d>=maxD)continue
             const nbs=adj[cur]||[]
             for(const nb of nbs){
-                if(dist[nb]!==undefined)continue
+                if(nb<0||nb>=list.length||dist[nb]!==undefined)continue
                 dist[nb]=d+1;parent[nb]=cur
                 if(!layers[d+1])layers[d+1]=[]
                 layers[d+1].push(nb)
@@ -149,22 +152,23 @@ Rectangle {
         let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity,cnt=0
         for(const t of list){
             if(graphFocusState.distById[t.part.id]===undefined)continue
-            const tw=Math.max(t.width,120)
+            const tw=Math.max(t.width,110)
             minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
             maxX=Math.max(maxX,t.x+tw);maxY=Math.max(maxY,t.y+t.height)
             cnt++
         }
         if(!cnt)return
         const vw=Math.max(200,scroll.width),vh=Math.max(180,scroll.height)
-        const padX=72,padY=120
+        const padX=64,padY=128
         const spanX=Math.max(160,maxX-minX+40),spanY=Math.max(120,maxY-minY+40)
-        const targetZoom=G.clamp(Math.min((vw-padX)/spanX,(vh-padY)/spanY),0.25,1.15)
+        const targetZoom=G.clamp(Math.min((vw-padX)/spanX,(vh-padY)/spanY),0.25,1.10)
         zoom=targetZoom
         const cx=(minX+maxX)/2,cy=(minY+maxY)/2
         scroll.contentX=G.clamp(cx*zoom+page.x-vw/2,-scroll.leftMargin,Math.max(0,scroll.contentWidth-scroll.width)+scroll.rightMargin)
         scroll.contentY=G.clamp(cy*zoom-vh/2,-scroll.topMargin,Math.max(0,scroll.contentHeight-scroll.height)+scroll.bottomMargin)
         scroll.returnToBounds()
         lines.requestPaint()
+        mini.requestPaint()
     }
     Timer{id:focusFitTimer;interval:120;repeat:false;onTriggered:{if(desk.graphFocusFitPending)desk.fitGraphFocus()}}
     function updateGraphFocus(reheat){
@@ -179,18 +183,39 @@ Rectangle {
         if(reheat&&graphSim){
             if(cid){
                 const focusDist=graphFocusState.distById
+                const focusAng=graphFocusState.angleById
                 const activeNodes=graphSim.nodes.filter(nd=>focusDist[nd.id]!==undefined)
-                graphSim.alpha=Math.max(graphSim.alpha,0.7)
-                for(let k=0;k<35&&graphSim.alpha>0.01;k++)graphIntegrate()
-                graphCollidePass(activeNodes,0.8)
+                // 新增的深层节点若离中心过远，先落到对应放射圆环附近，避免飞越半个画布。
+                for(const nd of activeNodes){
+                    const d=focusDist[nd.id]
+                    if(d>0&&nd.fx===null){
+                        const distToCenter=Math.hypot(nd.x-graphSim.centerX,nd.y-graphSim.centerY)
+                        if(distToCenter>500){
+                            const ang=focusAng[nd.id]||0
+                            const r=135*d
+                            nd.x=graphSim.centerX+Math.cos(ang)*r
+                            nd.y=graphSim.centerY+Math.sin(ang)*r
+                            nd.vx=0;nd.vy=0
+                        }
+                    }
+                }
+                graphSim.alpha=Math.max(graphSim.alpha,0.75)
+                for(let k=0;k<45&&graphSim.alpha>0.01;k++)graphIntegrate()
+                graphCollidePass(activeNodes,0.85)
+                graphCollidePass(activeNodes,0.85)
                 graphApply(true,true)
+                generation++
                 Qt.callLater(fitGraphFocus)
-                graphSim.alpha=win.reduced?0:0.18
+                graphSim.alpha=win.reduced?0:0.16
                 if(win.reduced)graphSettle();else graphRun()
                 graphFocusFitPending=true;focusFitTimer.restart()
             }else{
-                graphRun(0.6)
                 graphFocusFitPending=false
+                graphApply(true,true)
+                generation++
+                lines.requestPaint()
+                graphRun(0.25)
+                Qt.callLater(fit)
             }
         }else if(cid){
             graphFocusFitPending=true;focusFitTimer.restart()
@@ -455,19 +480,33 @@ Rectangle {
         if(!testing)prefs.knowledgeTray=shelf
     }
     function linkedPartIdsFor(focusId){
-        const set={}
+        const set=Object.create(null)
         if(!focusId)return set
         const items=win.dataSet.items||[]
         const focus=items.find(p=>p.id===focusId)
         if(!focus)return set
-        const bySid={},byName={}
+        const bySid=Object.create(null),byName=Object.create(null)
+        const regName=(raw,id)=>{
+            const s=String(raw||"").trim()
+            if(!s)return
+            const kl=s.toLowerCase()
+            if(!byName[kl])byName[kl]=id
+            if(s.indexOf("[[")>=0){
+                const clean=s.replace(/\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\]/g,"$1").trim().toLowerCase()
+                if(clean&&!byName[clean])byName[clean]=id
+            }
+            const pm=s.match(/^([^(\uFF08]+?)\s*[(\uFF08]\s*([^)\uFF09]+?)\s*[)\uFF09]\s*$/)
+            if(pm){
+                const b=pm[1].trim().toLowerCase(),al=pm[2].trim().toLowerCase()
+                if(b&&!byName[b])byName[b]=id
+                if(al&&!byName[al])byName[al]=id
+            }
+        }
         for(const p of items){
             if(p.sid)bySid[p.sid]=p.id
-            const names=[p.title,p.placementTitle].concat(Array.isArray(p.aliases)?p.aliases:[],Array.isArray(p.concepts)?p.concepts:[])
-            for(const nm of names){
-                const k=String(nm||"").trim().toLowerCase()
-                if(k&&!byName[k])byName[k]=p.id
-            }
+            regName(p.title,p.id);regName(p.placementTitle,p.id)
+            if(p.aliases&&p.aliases.length)for(let j=0;j<p.aliases.length;j++)regName(p.aliases[j],p.id)
+            if(p.concepts&&p.concepts.length)for(let j=0;j<p.concepts.length;j++)regName(p.concepts[j],p.id)
         }
         for(const l of (win.dataSet.links||[])){
             if(l.a===focus.sid&&bySid[l.b])set[bySid[l.b]]=true
@@ -478,11 +517,17 @@ Rectangle {
         if(fBody.includes("[[")){
             let m;while((m=re.exec(fBody))){const tid=byName[m[1].trim().toLowerCase()];if(tid&&tid!==focusId)set[tid]=true}
         }
-        for(const sid of (focus.compareTargets||[]))if(bySid[sid])set[bySid[sid]]=true
-        const fNames=[focus.title,focus.placementTitle].concat(Array.isArray(focus.aliases)?focus.aliases:[],Array.isArray(focus.concepts)?focus.concepts:[]).map(x=>String(x||"").trim().toLowerCase()).filter(Boolean)
+        if(focus.compareTargets&&focus.compareTargets.length)for(let j=0;j<focus.compareTargets.length;j++){const sid=focus.compareTargets[j];if(bySid[sid])set[bySid[sid]]=true}
+        const fNames=[]
+        const pushF=raw=>{const s=String(raw||"").trim().toLowerCase();if(s)fNames.push(s)}
+        pushF(focus.title);pushF(focus.placementTitle)
+        if(focus.aliases&&focus.aliases.length)for(let j=0;j<focus.aliases.length;j++)pushF(focus.aliases[j])
+        if(focus.concepts&&focus.concepts.length)for(let j=0;j<focus.concepts.length;j++)pushF(focus.concepts[j])
         for(const p of items){
             if(p.id===focusId)continue
-            if((p.compareTargets||[]).includes(focus.sid))set[p.id]=true
+            if(p.compareTargets&&p.compareTargets.length){
+                for(let j=0;j<p.compareTargets.length;j++)if(p.compareTargets[j]===focus.sid){set[p.id]=true;break}
+            }
             const pb=String(p.body||"")
             if(pb.includes("[[")){
                 re.lastIndex=0
@@ -557,24 +602,46 @@ Rectangle {
         for(const link of links)keyStr+=(link.a+"~"+link.b+"~"+(link.kind||"")+";")
         for(const t of list){
             keyStr+=t.part.id+"["
-            for(const m of (t.members||[]))keyStr+=(m.body||"").length+","+(m.title||"").length+","+((m.aliases||[]).length)+";"
+            for(const m of (t.members||[]))keyStr+=(m.body||"").length+","+(m.title||"").length+","+((m.aliases&&m.aliases.length)||0)+";"
             keyStr+="]"
         }
-        if(prev.ref===win.dataSet&&prev.keys===keyStr)return prev
-        const n=list.length,edges=[],seen={},degrees={}
-        const bySid={},byName={}
+        const n=list.length
+        if(!n){
+            const empty={ref:win.dataSet,keys:keyStr,sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{},adj:[]}
+            graphCache=empty
+            return empty
+        }
+        if(prev.ref===win.dataSet&&prev.keys===keyStr&&prev.adj&&prev.adj.length===n)return prev
+        const edges=[],seen=Object.create(null),degrees={}
+        // 使用 Object.create(null) 防止卡片标题（如 "Constructor"）命中 Object.prototype 属性导致崩溃。
+        const bySid=Object.create(null),byName=Object.create(null)
+        const addName=(raw,idx)=>{
+            const s=String(raw||"").trim()
+            if(!s)return
+            const k=s.toLowerCase()
+            if(byName[k]===undefined)byName[k]=idx
+            if(s.indexOf("[[")>=0){
+                const clean=s.replace(/\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\]/g,"$1").trim().toLowerCase()
+                if(clean&&byName[clean]===undefined)byName[clean]=idx
+            }
+            const pm=s.match(/^([^(\uFF08]+?)\s*[(\uFF08]\s*([^)\uFF09]+?)\s*[)\uFF09]\s*$/)
+            if(pm){
+                const base=pm[1].trim().toLowerCase(),al=pm[2].trim().toLowerCase()
+                if(base&&byName[base]===undefined)byName[base]=idx
+                if(al&&byName[al]===undefined)byName[al]=idx
+            }
+        }
         for(let i=0;i<n;i++){
             for(const m of (list[i].members||[])){
                 if(m.sid&&bySid[m.sid]===undefined)bySid[m.sid]=i
-                const names=[m.title].concat(Array.isArray(m.aliases)?m.aliases:[],Array.isArray(m.concepts)?m.concepts:[])
-                for(const nm of names){
-                    const k=String(nm||"").trim().toLowerCase()
-                    if(k&&byName[k]===undefined)byName[k]=i
-                }
+                addName(m.title,i)
+                addName(m.placementTitle,i)
+                if(m.aliases&&m.aliases.length)for(let j=0;j<m.aliases.length;j++)addName(m.aliases[j],i)
+                if(m.concepts&&m.concepts.length)for(let j=0;j<m.concepts.length;j++)addName(m.concepts[j],i)
             }
         }
         const addEdge=(a,b,kind)=>{
-            if(a===undefined||b===undefined||a===b||a<0||b<0)return
+            if(typeof a!=="number"||typeof b!=="number"||!isFinite(a)||!isFinite(b)||a===b||a<0||b<0||a>=n||b>=n)return
             const lo=Math.min(a,b),hi=Math.max(a,b),k=lo+"-"+hi
             if(seen[k]!==undefined){
                 const e=edges[seen[k]]
@@ -597,8 +664,8 @@ Rectangle {
                         if(target!==undefined&&target!==i)addEdge(i,target,"wiki")
                     }
                 }
-                const ct=Array.isArray(m.compareTargets)?m.compareTargets:[]
-                for(const sid of ct)addEdge(i,bySid[sid],"compare")
+                const ct=m.compareTargets
+                if(ct&&ct.length)for(let j=0;j<ct.length;j++)addEdge(i,bySid[ct[j]],"compare")
             }
         }
         const adj=[]
@@ -606,7 +673,7 @@ Rectangle {
         for(const e of edges){degrees[list[e.a].part.id]++;degrees[list[e.b].part.id]++;adj[e.a].push(e.b);adj[e.b].push(e.a)}
         const neighbors={}
         for(let i=0;i<n;i++){
-            const set={}
+            const set=Object.create(null)
             const add=j=>{for(const m of (list[j].members||[]))if(m.sid)set[m.sid]=true}
             add(i)
             for(const j of adj[i])add(j)
@@ -616,42 +683,84 @@ Rectangle {
         graphCache=cache
         return cache
     }
-    // ——— 关系图物理模拟：参考 Obsidian / Logseq 的力导向图 ——
-    // 库仑斥力 + 连线弹簧 + 向心引力 + 速度阻尼（保留动量 → 惯性滑动）+ 标签矩形碰撞（保证文字不重叠）。
+    // ——— 关系图物理模拟：默认采用类 Obsidian 的球形/圆形力导向排布 ———
+    // 有连线的簇聚在核心，孤立节点均匀落在外圈圆环；聚焦模式下仅模拟并渲染深度内子集。
     function graphSetup(list){
         const g=buildGraph(list)
         graphEdges=g.edges||[]
         graphDegrees=g.degrees||{}
         graphNeighbors=g.neighbors||{}
         const old=graphSim
-        const n=list.length,nodes=[],byId={}
-        let cx=0,cy=0,cnt=0
-        for(const t of list){const p=g.pos[t.part.id];if(p){cx+=p.x;cy+=p.y;cnt++}}
-        const centerX=cnt?cx/cnt:260,centerY=cnt?cy/cnt:200
-        const seedR=Math.max(130,52*Math.sqrt(Math.max(1,n)))
+        const n=list.length,nodes=[],byId=Object.create(null)
+        const centerX=0,centerY=0
+        const shellR=Math.max(220,42*Math.sqrt(Math.max(1,n)))
+        const coreR=Math.max(95,shellR*0.62)
+        const connIdx=[],isoIdx=[]
+        for(let i=0;i<n;i++){
+            const deg=g.degrees[list[i].part.id]||0
+            if(deg>0)connIdx.push(i);else isoIdx.push(i)
+        }
+        const seedPos=new Array(n)
+        for(let k=0;k<connIdx.length;k++){
+            const ang=k*2.399963
+            const rr=coreR*Math.sqrt((k+0.5)/Math.max(1,connIdx.length))
+            seedPos[connIdx[k]]={x:centerX+Math.cos(ang)*rr,y:centerY+Math.sin(ang)*rr}
+        }
+        for(let k=0;k<isoIdx.length;k++){
+            const ang=(Math.PI*2*k)/Math.max(1,isoIdx.length)-Math.PI/2
+            const ringScale=0.88+0.18*((k*0.618034)%1)
+            seedPos[isoIdx[k]]={x:centerX+Math.cos(ang)*shellR*ringScale,y:centerY+Math.sin(ang)*shellR*ringScale}
+        }
         let resized=false
         for(let i=0;i<n;i++){
             const t=list[i],id=t.part.id,w=Math.max(24,t.width),h=Math.max(20,t.height)
+            const deg=g.degrees[id]||0
             const prev=old?old.byId[id]:null
             if(prev){
                 if(Math.abs(prev.w-w)>0.5||Math.abs(prev.h-h)>0.5)resized=true
-                const node={id:id,x:prev.x,y:prev.y,vx:prev.vx,vy:prev.vy,w:w,h:h,fx:prev.fx,fy:prev.fy}
+                const node={id:id,x:prev.x,y:prev.y,vx:prev.vx,vy:prev.vy,w:w,h:h,fx:prev.fx,fy:prev.fy,deg:deg}
                 nodes.push(node);byId[id]=node
             }else{
                 const p=g.pos[id]
-                const ang=i*2.399963,rr=seedR*Math.sqrt((i+.5)/Math.max(1,n))
+                const sp=seedPos[i]||{x:centerX,y:centerY}
                 const pin=!!(graphPins[id]&&p)
-                const node={id:id,x:p?p.x:centerX+Math.cos(ang)*rr,y:p?p.y:centerY+Math.sin(ang)*rr,vx:0,vy:0,w:w,h:h,fx:pin?p.x:null,fy:pin?p.y:null}
+                const node={id:id,x:p?p.x:sp.x,y:p?p.y:sp.y,vx:0,vy:0,w:w,h:h,fx:pin?p.x:null,fy:pin?p.y:null,deg:deg}
                 nodes.push(node);byId[id]=node
             }
         }
-        const fresh=!old
+        const fresh=!old||old.n===0
         const structural=!old||old.n!==n||old.sig!==g.sig
-        graphSim={nodes:nodes,byId:byId,alpha:fresh?1:0,sig:g.sig,n:n,centerX:centerX,centerY:centerY,edges:g.edges||[],frame:0}
+        graphSim={nodes:nodes,byId:byId,alpha:fresh?1:0,sig:g.sig,n:n,centerX:centerX,centerY:centerY,shellR:shellR,edges:g.edges||[],frame:0}
         updateGraphFocus(false)
         return {fresh:fresh,structural:structural,resized:resized}
     }
-    function graphRest(a,b){return Math.max(110,Math.min(250,(a.w+b.w)/2*0.9+34))}
+    function graphRest(a,b){return Math.max(90,Math.min(180,95))}
+    function graphCollideCircle(nodes,strength){
+        let moved=false
+        const n=nodes.length
+        for(let i=0;i<n;i++){
+            const a=nodes[i]
+            const ra=26+Math.min(10,Math.sqrt(a.deg||0)*3)
+            for(let j=i+1;j<n;j++){
+                const b=nodes[j]
+                const rb=26+Math.min(10,Math.sqrt(b.deg||0)*3)
+                const af=a.fx===null||a.fx===undefined,bf=b.fx===null||b.fx===undefined
+                if(!af&&!bf)continue
+                let dx=a.x-b.x,dy=a.y-b.y
+                let d=Math.hypot(dx,dy)
+                const minDist=ra+rb
+                if(d>=minDist)continue
+                if(d<0.01){dx=(i-j)*0.3+0.5;dy=(i+j+1)*0.2;d=Math.hypot(dx,dy)||1}
+                const overlap=(minDist-d)*strength
+                const nx=dx/d,ny=dy/d
+                const ma=af?1:0,mb=bf?1:0,share=overlap/(ma+mb)
+                moved=true
+                if(ma){a.x+=nx*share;a.y+=ny*share;a.vx+=nx*share*0.14;a.vy+=ny*share*0.14}
+                if(mb){b.x-=nx*share;b.y-=ny*share;b.vx-=nx*share*0.14;b.vy-=ny*share*0.14}
+            }
+        }
+        return moved
+    }
     function graphCollidePass(nodes,strength){
         let moved=false
         const n=nodes.length,padX=12,padY=8
@@ -689,10 +798,10 @@ Rectangle {
         const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
         const focusDist=focusCid?graphFocusState.distById:null
         const focusAng=focusCid?graphFocusState.angleById:null
-        const kRep=5400
-        // 聚焦模式下只对聚焦子集做两两斥力与碰撞计算，外围节点只做 O(n) 向外散开，大幅降低卡顿。
         const activeNodes=focusCid?nodes.filter(nd=>focusDist[nd.id]!==undefined):nodes
         const an=activeNodes.length
+        const kRep=focusCid?5200:2800
+        const soft=focusCid?60:120
         for(let i=0;i<an;i++){
             const a=activeNodes[i]
             for(let j=i+1;j<an;j++){
@@ -701,57 +810,73 @@ Rectangle {
                 let d2=dx*dx+dy*dy
                 if(d2<1){dx=(i-j)*0.5+0.1;dy=(i+j+1)*0.3;d2=dx*dx+dy*dy}
                 const d=Math.sqrt(d2)
-                const f=kRep*alpha/((d2+60)*d)
+                const f=kRep*alpha/((d2+soft)*d)
                 const fx=dx*f,fy=dy*f
                 if(a.fx===null){a.vx+=fx;a.vy+=fy}
                 if(b.fx===null){b.vx-=fx;b.vy-=fy}
             }
         }
+        const kSpring=focusCid?0.032:0.045
         for(const e of sim.edges){
             const a=nodes[e.a],b=nodes[e.b]
             if(!a||!b)continue
             if(focusCid&&(focusDist[a.id]===undefined||focusDist[b.id]===undefined))continue
             const dx=b.x-a.x,dy=b.y-a.y
             const d=Math.max(1,Math.sqrt(dx*dx+dy*dy))
-            const f=(d-graphRest(a,b))*0.032*alpha
+            const rest=focusCid?Math.max(105,Math.min(200,(a.w+b.w)/2*0.75+34)):95
+            const f=(d-rest)*kSpring*alpha
             const fx=dx/d*f,fy=dy/d*f
             if(a.fx===null){a.vx+=fx*0.5;a.vy+=fy*0.5}
             if(b.fx===null){b.vx-=fx*0.5;b.vy-=fy*0.5}
         }
+        const shellR=sim.shellR||Math.max(220,42*Math.sqrt(Math.max(1,n)))
         const moveNodes=focusCid?activeNodes:nodes
         for(const a of moveNodes){
             if(a.fx!==null)continue
+            const dx=a.x-sim.centerX,dy=a.y-sim.centerY
             if(focusCid){
                 const d=focusDist[a.id]
-                const dx=a.x-sim.centerX,dy=a.y-sim.centerY
                 if(d===0){
                     a.vx+=(-dx)*0.08*alpha
                     a.vy+=(-dy)*0.08*alpha
                 }else{
                     // 放射状圆环定位：围绕中心节点按深度层均匀散开。
                     const ang=focusAng[a.id]||0
-                    const targetR=130*d
+                    const targetR=135*d
                     const tx=sim.centerX+Math.cos(ang)*targetR
                     const ty=sim.centerY+Math.sin(ang)*targetR
                     a.vx+=(tx-a.x)*0.06*alpha
                     a.vy+=(ty-a.y)*0.06*alpha
                 }
+            }else if((a.deg||0)>0){
+                a.vx+=(-dx)*0.022*alpha
+                a.vy+=(-dy)*0.022*alpha
             }else{
-                a.vx+=(sim.centerX-a.x)*0.0045*alpha
-                a.vy+=(sim.centerY-a.y)*0.0045*alpha
+                const r=Math.max(1,Math.hypot(dx,dy))
+                const dr=shellR-r
+                a.vx+=(dx/r)*dr*0.018*alpha
+                a.vy+=(dy/r)*dr*0.018*alpha
+                if(r>shellR*1.15){
+                    a.vx+=(-dx)*0.012*alpha
+                    a.vy+=(-dy)*0.012*alpha
+                }
             }
         }
-        const damping=0.88
+        const damping=0.86
         for(const a of moveNodes){
             if(a.fx!==null){a.x=a.fx;a.y=a.fy;a.vx=0;a.vy=0;continue}
             a.vx*=damping;a.vy*=damping
             const sp=Math.sqrt(a.vx*a.vx+a.vy*a.vy)
-            if(sp>32){a.vx=a.vx/sp*32;a.vy=a.vy/sp*32}
+            if(sp>28){a.vx=a.vx/sp*28;a.vy=a.vy/sp*28}
             a.x+=a.vx;a.y+=a.vy
         }
-        graphCollidePass(activeNodes,0.5)
-        graphCollidePass(activeNodes,0.5)
-        sim.alpha*=0.984
+        if(focusCid){
+            graphCollidePass(activeNodes,0.6)
+            graphCollidePass(activeNodes,0.6)
+        }else{
+            graphCollideCircle(nodes,0.55)
+        }
+        sim.alpha*=0.98
         if(sim.alpha<0.0005)sim.alpha=0
     }
     function graphBounds(){
@@ -791,11 +916,15 @@ Rectangle {
     }
     function graphSettle(){
         const sim=graphSim;if(!sim)return
-        // 聚焦模式下仅弛豫高亮节点，避免百节点全量碰撞卡顿。
+        // 聚焦模式下仅弛豫高亮节点，全图模式保持球形圆形间距。
         const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
         const focusDist=focusCid?graphFocusState.distById:null
-        const subset=focusCid?sim.nodes.filter(nd=>focusDist[nd.id]!==undefined):sim.nodes
-        for(let k=0;k<80;k++){if(!graphCollidePass(subset,1))break}
+        if(focusCid){
+            const subset=sim.nodes.filter(nd=>focusDist[nd.id]!==undefined)
+            for(let k=0;k<60;k++){if(!graphCollidePass(subset,0.9))break}
+        }else{
+            for(let k=0;k<12;k++){if(!graphCollideCircle(sim.nodes,0.7))break}
+        }
         for(const a of sim.nodes){a.vx=0;a.vy=0}
         sim.alpha=0
         graphApply(true,true)
@@ -810,7 +939,7 @@ Rectangle {
         graphIntegrate()
         graphApply(false,sim.frame%2===0)
         if(sim.frame%12===0)graphBounds()
-        if(sim.alpha<0.015&&!desk.dragging)graphSettle()
+        if(sim.alpha<0.025&&!desk.dragging)graphSettle()
     }
     // 两个固定节点重叠时释放较早固定的那个，避免手工拖放导致文字叠在一起。
     function graphReleaseFixedOverlaps(keepId){
@@ -835,23 +964,33 @@ Rectangle {
         if(dragging || frameDrag || page.width<100)return
         let list=tiles(),bounds
         if(win.graph){
-            const existing=!!graphSim
-            if(!existing)G.place(list,page.width,true,false)
+            if(!list.length)return
             const fs=graphSetup(list)
             const focusCid=graphFocusState.centerId
             const focusDist=focusCid?graphFocusState.distById:null
             if(fs.fresh){
-                // 同步预热到稳定结构（打开即有完整布局，fit 才准确），再以很小的 alpha 让节点带惯性轻微收敛
-                const collideSet=focusCid?graphSim.nodes.filter(nd=>focusDist[nd.id]!==undefined):graphSim.nodes
-                const warm=focusCid?35:Math.min(340,210+5*list.length)
-                for(let k=0;k<warm&&graphSim.alpha>0.01;k++)graphIntegrate()
-                for(const nd of collideSet){nd.vx*=0.15;nd.vy*=0.15}
-                graphCollidePass(collideSet,0.8);graphCollidePass(collideSet,0.8)
-                graphSim.alpha=win.reduced?0:0.07
-                graphApply(false)
-                if(win.reduced)graphSettle();else graphRun()
+                // 同步预热到稳定球形结构（打开即有完整布局，fit 才准确），再以很小的 alpha 让节点带惯性轻微收敛
+                if(focusCid){
+                    const collideSet=graphSim.nodes.filter(nd=>focusDist[nd.id]!==undefined)
+                    for(let k=0;k<45&&graphSim.alpha>0.01;k++)graphIntegrate()
+                    for(const nd of collideSet){nd.vx*=0.15;nd.vy*=0.15}
+                    graphCollidePass(collideSet,0.8);graphCollidePass(collideSet,0.8)
+                    graphSim.alpha=win.reduced?0:0.06
+                    graphApply(true,true)
+                    if(win.reduced)graphSettle();else graphRun()
+                    Qt.callLater(fitGraphFocus)
+                }else{
+                    const warm=Math.min(180,110+2*list.length)
+                    for(let k=0;k<warm&&graphSim.alpha>0.01;k++)graphIntegrate()
+                    for(const nd of graphSim.nodes){nd.vx*=0.15;nd.vy*=0.15}
+                    graphCollideCircle(graphSim.nodes,0.7);graphCollideCircle(graphSim.nodes,0.7)
+                    graphSim.alpha=win.reduced?0:0.06
+                    graphApply(true,true)
+                    graphFitPending=true
+                    if(win.reduced)graphSettle();else graphRun()
+                }
             }else{
-                if(fs.structural||fs.resized)graphRun(0.45)
+                if(fs.structural||fs.resized)graphRun(0.35)
                 graphApply(false)
                 if(graphSim.alpha>0&&!win.reduced)graphRun()
             }
@@ -1014,8 +1153,10 @@ Rectangle {
     function requestLinesPaint(){if(!linesPaintTimer.running)linesPaintTimer.start()}
     function requestFxPaint(){if(!fxPaintTimer.running)fxPaintTimer.start()}
     onWidthChanged:{
-        if(win.graph&&graphSim&&graphFocusState.centerId){graphFocusFitPending=true;focusFitTimer.restart()}
-        else Qt.callLater(layout)
+        if(win.graph&&graphSim){
+            if(graphFocusState.centerId){graphFocusFitPending=true;focusFitTimer.restart()}
+            else lines.requestPaint()
+        }else Qt.callLater(layout)
     }
     onKnowledgeChanged:Qt.callLater(layout)
     onVisibleChanged:Qt.callLater(layout)
@@ -1125,10 +1266,9 @@ Rectangle {
                     let c=getContext("2d");c.reset();c.strokeStyle=win.dark?"#737373":"#92a69a";c.lineWidth=1.35
                     c.scale(desk.zoom,desk.zoom);c.translate(-lines.x,-lines.y)
                     let list=desk.tiles()
-                    if(desk.graph){
+                    if(win.graph){
                         // 关系图：聚焦模式下仅渲染选中子集内的连线，避免大量无效绘制卡顿。
                         const sel=desk.graphSpotlightCenterId||desk.selected
-                        const dim=desk.light.length>0
                         const focusDist=desk.graphFocusState.centerId?desk.graphFocusState.distById:null
                         for(const e of desk.graphEdges){
                             const ai=e.from!==undefined?e.from:e.a,bi=e.to!==undefined?e.to:e.b
@@ -1138,18 +1278,28 @@ Rectangle {
                             const bIn=!focusDist||focusDist[b.part.id]!==undefined
                             if(focusDist&&(!aIn||!bIn))continue
                             const ax=a.x+13,ay=a.y+a.height/2,bx=b.x+13,by=b.y+b.height/2
-                            const hot=(!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel)))||(focusDist&&aIn&&bIn)
+                            const touchSel=!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel))
                             const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy)||1
-                            const bend=(e.a<e.b?1:-1)*Math.min(20,len*0.09)
+                            const bend=(e.a<e.b?1:-1)*Math.min(14,len*0.06)
                             const cx=(ax+bx)/2-dy/len*bend,cy=(ay+by)/2+dx/len*bend
-                            c.globalAlpha=dim?(hot?.95:.14):(e.kind==="wiki"||e.kind==="compare"?.7:.85)
-                            c.strokeStyle=hot?(focusDist?"#3b82f6":win.accent):(win.dark?"#7b838d":"#aeb4aa")
-                            c.lineWidth=hot?1.8:(e.kind==="wiki"?1.1:1.25)
+                            if(touchSel){
+                                c.globalAlpha=0.92
+                                c.strokeStyle="#3b82f6"
+                                c.lineWidth=1.8
+                            }else if(focusDist){
+                                c.globalAlpha=0.65
+                                c.strokeStyle=win.dark?"#60a5fa":"#64748b"
+                                c.lineWidth=1.25
+                            }else{
+                                c.globalAlpha=0.45
+                                c.strokeStyle=win.dark?"#5e6773":"#9aa39c"
+                                c.lineWidth=1.0
+                            }
                             c.beginPath();c.moveTo(ax,ay);c.quadraticCurveTo(cx,cy,bx,by);c.stroke()
                             if(e.kind==="hierarchy"||e.kind==="derive"){
                                 const tx=bx-cx,ty=by-cy,tl=Math.hypot(tx,ty)||1,ux=tx/tl,uy=ty/tl
                                 const px=bx-ux*11,py=by-uy*11
-                                c.fillStyle=hot?win.accent:(win.dark?"#8f98a3":"#9aa197")
+                                c.fillStyle=touchSel?"#3b82f6":(win.dark?"#8f98a3":"#9aa197")
                                 c.beginPath();c.moveTo(px+ux*5,py+uy*5);c.lineTo(px-uy*3.4,py+ux*3.4);c.lineTo(px+uy*3.4,py-ux*3.4);c.closePath();c.fill()
                             }
                         }
@@ -1517,17 +1667,24 @@ Rectangle {
                             from:1;to:5;stepSize:1;snapMode:Slider.SnapAlways
                             value:desk.graphDepth
                             onMoved:desk.graphDepth=Math.round(value)
+                            onValueChanged:{const v=Math.round(value);if(v!==desk.graphDepth)desk.graphDepth=v}
                         }
                         Row{
                             width:parent.width
                             Repeater{model:[1,2,3,4,5]
-                                Text{
-                                    width:parent.width/5
-                                    horizontalAlignment:Text.AlignHCenter
-                                    text:String(modelData)
-                                    font.pixelSize:10
-                                    font.bold:desk.graphDepth===modelData
-                                    color:desk.graphDepth===modelData?win.accent:win.muted
+                                Item{
+                                    width:parent.width/5;height:18
+                                    Text{
+                                        anchors.centerIn:parent
+                                        text:String(modelData)
+                                        font.pixelSize:10
+                                        font.bold:desk.graphDepth===modelData
+                                        color:desk.graphDepth===modelData?win.accent:win.muted
+                                    }
+                                    MouseArea{
+                                        anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                                        onClicked:desk.graphDepth=modelData
+                                    }
                                 }
                             }
                         }
@@ -1596,9 +1753,11 @@ Rectangle {
                 const spanX=Math.max(1,desk.maxX-desk.minX),spanY=Math.max(1,desk.maxY-desk.minY)
                 let k=Math.min(width/spanX,height/spanY)
                 c.translate((width-spanX*k)/2-desk.minX*k,(height-spanY*k)/2-desk.minY*k)
+                const focusDist=(win.graph&&desk.graphFocusState.centerId)?desk.graphFocusState.distById:null
                 for(let t of desk.tiles()){
+                    if(focusDist&&focusDist[t.part.id]===undefined)continue
                     c.fillStyle=desk.colors[t.part.color]||desk.colors.blue
-                    c.fillRect(t.homeX*k,t.homeY*k,t.width*k,Math.max(2,t.height*k))
+                    c.fillRect(t.homeX*k,t.homeY*k,Math.max(2,t.width*k),Math.max(2,t.height*k))
                 }
             }
         }

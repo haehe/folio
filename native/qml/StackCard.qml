@@ -45,7 +45,7 @@ Paper {
     z:held?12:graphCenter?8:chosen?3:1
     activeFocusOnTab:true
     clip:false
-    onHeightChanged: if(!desk.dragging&&!desk.frameDrag)Qt.callLater(desk.layout)
+    onHeightChanged: if(!tile.graphMode&&!desk.dragging&&!desk.frameDrag)Qt.callLater(desk.layout)
     onActiveFocusChanged:if(activeFocus&&!grab.pressed){
         if(!chosen)desk.selected=part.id
         if(!desk.dragging&&visible)desk.showCardControl(tile,tile)
