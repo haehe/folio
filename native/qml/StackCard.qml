@@ -235,7 +235,7 @@ Paper {
             objectName:"nodeTitle-"+tile.part.id
             anchors.verticalCenter:parent.verticalCenter
             width:Math.min(220,implicitWidth)
-            text:tile.members.length>1?(tile.part.placementTitle+" +"+(tile.members.length-1)):tile.part.placementTitle
+            text:tile.members.length>1?(win.displayTitle(tile.part.placementTitle,tile.part.aliases)+" +"+(tile.members.length-1)):win.displayTitle(tile.part.placementTitle,tile.part.aliases)
             font.pixelSize:Math.round(12.5*win.fontScale);font.weight:tile.graphHot?Font.DemiBold:Font.Normal
             color:tile.graphHot?win.accent:win.ink
             textFormat:Text.PlainText
@@ -363,7 +363,7 @@ Paper {
                         id:cardTitle
                         objectName:"cardTitle-"+section.row.id
                         width:Math.max(40,parent.width-(!index?Math.max(0,42+(desk.knowledge?32:0)+(section.row.formula?32:0)-section.pad):0))
-                        text:(section.row.reference?"引用 · ":"")+section.row.placementTitle
+                        text:(section.row.reference?"引用 · ":"")+win.displayTitle(section.row.placementTitle,section.row.aliases)
                         visible:!section.thumbnail&&(win.advanced||win.titlesOnly||section.row.reference||!section.quote&&section.row.sid!=="position-matrix")
                         font.pixelSize:win.advanced?16:desk.fs+(section.question||section.row.kind==="image"?1:desk.small?2:4)
                         font.weight:Font.DemiBold
@@ -372,7 +372,7 @@ Paper {
                         wrapMode:Text.Wrap
                     }
                     Text{
-                        visible:!!section.thumbnail;text:section.row.placementTitle;elide:Text.ElideRight
+                        visible:!!section.thumbnail;text:win.displayTitle(section.row.placementTitle,section.row.aliases);elide:Text.ElideRight
                         font.pixelSize:12;font.bold:true;color:win.ink;width:parent.width-32;textFormat:Text.PlainText
                     }
                     Rectangle{

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SearchRank.js" as SearchRank
 
 // 一维「长条重排」主视图：恒定字号纵向卡片列表 + 抽出换位 + 暂存栏 + 可折叠分段条。
 // 顺序、分段与暂存状态按文档保存在 views 设置（"strip-<docId>"），不改写文档 Markdown。
@@ -13,7 +14,8 @@ Rectangle {
     property string query:""
     property string selected:""
     property bool trayOpen:false
-    property var orderState:[]     // [{t:"card",id,seg:""} | {t:"seg",id,title,collapsed}]
+    property var orderState:[]     // [{t:"card",id,seg:""} | {t:"seg",id,title,collapsed,zone:"note"|"concept"}]
+    property var zoneCollapsed:({concept:false,note:false})
     property var holdState:[]      // 暂存栏中的卡片 id
     property var viewModel:[]      // 当前可见行 [{kind:"card"|"seg",id,key,...}]
     property bool loaded:false
@@ -65,12 +67,20 @@ Rectangle {
         for(const p of list)s[p.id]=true
         return s
     }
-    function partTitle(p){return p?(p.placementTitle||p.title||""):""}
+    function partTitle(p){return p?win.displayTitle(p.placementTitle||p.title||"",p.aliases):""}
+    function zoneOfPart(id){
+        const p=partOf(id)
+        return (p&&(p.kind==="concept"||p.kind==="compare"))?"concept":"note"
+    }
+    function toggleZone(zoneKey){
+        const next=Object.assign({},zoneCollapsed)
+        next[zoneKey]=!next[zoneKey]
+        zoneCollapsed=next
+        commit()
+    }
     function matches(p,q){
         if(!p)return false
-        const kindLabel=({text:"笔记",concept:"概念",compare:"对比",formula:"公式",image:"图像",excerpt:"摘录"})[p.kind]||"笔记"
-        const text=String(p.title||"")+"\n"+String(p.body||"")+"\n"+(p.tags||[]).join(" ")+"\n"+(p.aliases||[]).join(" ")+"\n"+kindLabel+" "+String(p.placementTitle||"")
-        return text.toLowerCase().includes(q)
+        return SearchRank.classify(p,q).tier>0
     }
     function segTailIndex(segId,list){
         const arr=list||orderState
@@ -88,31 +98,62 @@ Rectangle {
         return n
     }
     function entrySig(m){
-        return m.kind==="seg"?("S\u001f"+m.key+"\u001f"+m.title+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count):("C\u001f"+m.key+"\u001f"+m.id+"\u001f"+(m.seg||""))
+        if(m.kind==="tier")return "T\u001f"+m.tier+"\u001f"+m.label
+        if(m.kind==="zone")return "Z\u001f"+m.zone+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count
+        return m.kind==="seg"
+            ?("S\u001f"+m.key+"\u001f"+m.title+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count+"\u001f"+(m.zone||""))
+            :("C\u001f"+m.key+"\u001f"+m.id+"\u001f"+(m.seg||"")+"\u001f"+(m.matchTier||0)+"\u001f"+(m.snippetHtml||""))
     }
     function rebuild(){
         const q=query.trim().toLowerCase(),out=[]
         if(q){
+            const hits=[]
             for(const e of orderState){
-                if(e.t!=="card")continue
+                if(e.t!=="card"||holdState.includes(e.id))continue
                 const p=partOf(e.id)
-                if(p&&matches(p,q))out.push({kind:"card",id:e.id,key:"card:"+e.id,seg:e.seg||"",ord:-1})
+                if(!p)continue
+                const cls=SearchRank.classify(p,q)
+                if(cls.tier>0)hits.push({id:e.id,seg:e.seg||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+            }
+            hits.sort((a,b)=>a.tier-b.tier||b.score-a.score)
+            let prevTier=0
+            for(const h of hits){
+                if(h.tier!==prevTier){
+                    prevTier=h.tier
+                    const meta=SearchRank.tierMeta(h.tier)
+                    out.push({kind:"tier",id:"tier:"+h.tier,key:"tier:"+h.tier,tier:h.tier,label:meta.label,color:meta.color,ord:-1})
+                }
+                out.push({kind:"card",id:h.id,key:"card:"+h.id,seg:h.seg,matchTier:h.tier,snippetHtml:h.snippetHtml,ord:-1})
             }
         }else{
             const fids=filteredIds()
             const collapsedMap={}
             for(const e of orderState)if(e.t==="seg")collapsedMap[e.id]=!!e.collapsed
-            for(let i=0;i<orderState.length;i++){
-                const e=orderState[i]
-                if(e.t==="seg"){
-                    out.push({kind:"seg",id:e.id,key:"seg:"+i,title:e.title,collapsed:!!e.collapsed,count:sectionCount(i),ord:i})
-                    continue
+            const emitZone=(zoneKey,zoneLabel)=>{
+                const zItems=[]
+                let zCount=0
+                for(let i=0;i<orderState.length;i++){
+                    const e=orderState[i]
+                    if(e.t==="seg"){
+                        const ez=e.zone||"note"
+                        if(ez!==zoneKey)continue
+                        zItems.push({kind:"seg",id:e.id,key:"seg:"+i,title:e.title,collapsed:!!e.collapsed,count:sectionCount(i),zone:ez,ord:i})
+                        continue
+                    }
+                    if(zoneOfPart(e.id)!==zoneKey)continue
+                    if(holdState.includes(e.id)||!fids[e.id])continue
+                    zCount++
+                    const sg=e.seg||""
+                    if(sg&&collapsedMap[sg])continue
+                    zItems.push({kind:"card",id:e.id,key:"card:"+e.id,seg:sg,zone:zoneKey,ord:i})
                 }
-                const sg=e.seg||""
-                if((sg&&collapsedMap[sg])||holdState.includes(e.id))continue
-                if(!fids[e.id])continue
-                out.push({kind:"card",id:e.id,key:"card:"+e.id,seg:sg,ord:i})
+                if(zCount===0&&!zItems.some(x=>x.kind==="seg"))return
+                const col=!!(zoneCollapsed&&zoneCollapsed[zoneKey])
+                out.push({kind:"zone",id:"zone:"+zoneKey,key:"zone:"+zoneKey,zone:zoneKey,title:zoneLabel,collapsed:col,count:zCount,ord:-1})
+                if(!col)for(const item of zItems)out.push(item)
             }
+            emitZone("concept","概念")
+            emitZone("note","笔记")
         }
         const nextSig=out.map(entrySig).join("\u001e")
         const prevSig=viewModel.map(entrySig).join("\u001e")
@@ -120,7 +161,7 @@ Rectangle {
     }
     function save(){
         if(testing||!docId)return
-        views.setValue("strip-"+docId,JSON.stringify({v:2,order:orderState,hold:holdState,sort:sortMode}))
+        views.setValue("strip-"+docId,JSON.stringify({v:2,order:orderState,hold:holdState,sort:sortMode,zones:zoneCollapsed}))
         win.stripRevision++
     }
     function flushOrder(){
@@ -152,13 +193,14 @@ Rectangle {
                     const sg=(hasV2&&e.seg&&segIds[String(e.seg)])?String(e.seg):""
                     order.push({t:"card",id:e.id,seg:sg})
                 }
-                else if(e.t==="seg"&&e.id)order.push({t:"seg",id:String(e.id),title:String(e.title||"未命名分段"),collapsed:!!e.collapsed})
+                else if(e.t==="seg"&&e.id)order.push({t:"seg",id:String(e.id),title:String(e.title||"未命名分段"),collapsed:!!e.collapsed,zone:e.zone==="concept"?"concept":"note"})
             }
         }
         // 初始排序继承文档内已有卡片顺序；未入列的新卡片（含连续摘录新增卡）按序追加（默认不属于任何分段）。
         for(const p of items)if(!seen[p.id]){seen[p.id]=true;order.push({t:"card",id:p.id,seg:""})}
         const hold=(saved&&Array.isArray(saved.hold)?saved.hold:[]).filter(id=>idSet[id]&&!seen[id])
-        orderState=order;holdState=hold;trayOpen=hold.length>0
+        const zc=(saved&&saved.zones&&typeof saved.zones==="object")?{concept:!!saved.zones.concept,note:!!saved.zones.note}:{concept:false,note:false}
+        orderState=order;holdState=hold;trayOpen=hold.length>0;zoneCollapsed=zc
         const savedSort=saved&&typeof saved.sort==="string"?saved.sort:"manual"
         sortMode=sortOptions.some(o=>o.key===savedSort)?savedSort:"manual"
         loaded=true
@@ -246,25 +288,34 @@ Rectangle {
     // ——— 分段条 ———
     function newSegId(){return "seg-"+Date.now().toString(36)+"-"+Math.floor(Math.random()*46656).toString(36)}
     function insertSegment(){
-        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
-        const next=orderState.slice()
-        let at=next.length
+        let at=orderState.length,zone="note"
         if(selected){
-            const i=next.findIndex(e=>e.t==="card"&&e.id===selected)
-            if(i>=0)at=next[i].seg?segTailIndex(next[i].seg,next):i+1
+            const i=orderState.findIndex(e=>e.t==="card"&&e.id===selected)
+            if(i>=0){
+                zone=zoneOfPart(selected)
+                at=orderState[i].seg?segTailIndex(orderState[i].seg,orderState):i+1
+            }
         }
+        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false,zone:zone}
+        const next=orderState.slice()
         next.splice(at,0,seg)
         orderState=next;editingSeg=seg.id
         commit()
         Qt.callLater(()=>scrollToKey("seg:"+at))
     }
     function insertSegmentAfter(orderIdx){
-        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
         const next=orderState.slice()
         let at=Math.max(0,Math.min(orderIdx+1,next.length))
         const ref=next[orderIdx]
-        if(ref&&ref.t==="card"&&ref.seg)at=segTailIndex(ref.seg,next)
-        else if(ref&&ref.t==="seg")at=segTailIndex(ref.id,next)
+        let zone="note"
+        if(ref&&ref.t==="card"){
+            zone=zoneOfPart(ref.id)
+            if(ref.seg)at=segTailIndex(ref.seg,next)
+        }else if(ref&&ref.t==="seg"){
+            zone=ref.zone||"note"
+            at=segTailIndex(ref.id,next)
+        }
+        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false,zone:zone}
         next.splice(at,0,seg)
         orderState=next;editingSeg=seg.id
         commit()
@@ -414,12 +465,13 @@ Rectangle {
     }
     function updateDrag(p){
         if(!dragging)return
-        const inTray=p.y>header.height&&p.x>strip.width-190
+        const inTray=p.y>header.height&&p.x>strip.width-trayDropZone.width-16
         const inList=p.y>=flick.y-24&&p.y<=flick.y+flick.height+24
         const viewY=p.y-flick.y+flick.contentY-rows.y
         const refs=[]
         for(let i=0;i<viewModel.length;i++){
             const m=viewModel[i]
+            if(m.kind==="tier"||m.kind==="zone")continue
             if(dragKind==="card"&&m.kind==="card"&&m.id===dragId)continue
             if(dragKind==="seg"&&((m.kind==="seg"&&m.key===dragKey)||(m.kind==="card"&&m.seg===dragId)))continue
             const it=rowRep.itemAt(i)
@@ -656,9 +708,10 @@ Rectangle {
             Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
                 hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
                 tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
-            Tool{id:stripNewBtn;objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;onClicked:win.edit(null)
+            Tool{id:stripNewBtn;objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;hint:"新建碎片（悬停选择类型）"
+                onClicked:{if(!testing&&!win.dataSet.concept)stripNewMenu.showNow();else win.edit(null)}
                 HoverHandler{id:stripNewHover}
-                NewCardMenu{anchorItem:stripNewBtn;triggerHovered:stripNewHover.hovered;allowHover:!testing&&!win.dataSet.concept}
+                NewCardMenu{id:stripNewMenu;anchorItem:stripNewBtn;triggerHovered:stripNewHover.hovered;allowHover:!testing&&!win.dataSet.concept}
             }
             Tool{objectName:"stripAddSeg";symbol:"segment";text:"插入分段";size:12;tint:win.ink;hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
             Picker{
@@ -699,49 +752,91 @@ Rectangle {
         onContentYChanged:if(strip.dragging)strip.updateDrag(Qt.point(strip.pointerX,strip.pointerY))
         Item{
             id:rows
-            x:Math.max(18,(flick.width-width)/2);y:14
-            width:Math.max(260,Math.min(820,flick.width-(strip.trayOpen&&strip.holdState.length>0?206:0)-(strip.dragging&&strip.dragSource==="list"?150:0)-48))
+            readonly property bool rightOccupied:(strip.trayOpen&&strip.holdState.length>0)||(strip.dragging&&strip.dragSource==="list")
+            readonly property real rightReserve:(strip.dragging&&strip.dragSource==="list")?(trayDropZone.width+20):(strip.trayOpen&&strip.holdState.length>0?204:0)
+            x:rightOccupied?14:Math.max(18,(flick.width-width)/2);y:14
+            width:rightOccupied?Math.max(200,Math.min(820,flick.width-rightReserve-24)):Math.max(260,Math.min(820,flick.width-36))
             readonly property Item lastRow:rowRep.count>0?rowRep.itemAt(rowRep.count-1):null
             height:lastRow?(lastRow.y+lastRow.height):0
             Repeater{
                 id:rowRep;model:strip.viewModel
                 delegate:Item{
                     id:rowItem
-                    objectName:modelData.kind==="seg"?("stripSeg-"+modelData.id):("stripCard-"+modelData.id)
+                    objectName:modelData.kind==="seg"?("stripSeg-"+modelData.id):(modelData.kind==="zone"?("stripZone-"+modelData.zone):(modelData.kind==="tier"?("stripTier-"+modelData.tier):("stripCard-"+modelData.id)))
                     readonly property var m:modelData
                     readonly property bool seg:m.kind==="seg"
-                    readonly property bool isDragged:strip.dragging&&((strip.dragKind==="card"&&!seg&&m.id===strip.dragId)||(strip.dragKind==="seg"&&((seg&&m.key===strip.dragKey)||(!seg&&m.seg===strip.dragId))))
-                    readonly property var part:seg?null:(strip.partsById[m.id]||null)
+                    readonly property bool zoneRow:m.kind==="zone"
+                    readonly property bool tierRow:m.kind==="tier"
+                    readonly property bool isCard:m.kind==="card"
+                    readonly property bool isDragged:strip.dragging&&((strip.dragKind==="card"&&isCard&&m.id===strip.dragId)||(strip.dragKind==="seg"&&((seg&&m.key===strip.dragKey)||(isCard&&m.seg===strip.dragId))))
+                    readonly property var part:isCard?(strip.partsById[m.id]||null):null
                     readonly property bool hovered:rowHover.hovered
-                    readonly property bool selectedCard:!seg&&strip.selected===m.id
+                    readonly property bool selectedCard:isCard&&strip.selected===m.id
                     property Item prev:index>0?rowRep.itemAt(index-1):null
-                    readonly property string thumb:seg?"":strip.thumbnailOf(part)
-                    readonly property string preview:seg?"":strip.previewTextOf(part)
-                    readonly property bool previewRich:!seg&&strip.hasRich(preview)
+                    readonly property string thumb:isCard?strip.thumbnailOf(part):""
+                    readonly property string preview:isCard?strip.previewTextOf(part):""
+                    readonly property bool previewRich:isCard&&strip.hasRich(preview)
+                    readonly property string hitSnippet:isCard&&strip.searchActive?String(m.snippetHtml||""):""
                     // 标题一律纯文本渲染：名字里的 [[引用]] / 公式等标记不影响标题格式。
-                    readonly property string titleText:seg?"":strip.partTitle(part)
-                    readonly property string metaLine:seg?"":strip.metaLine(part)
-                    readonly property bool chipShown:rowItem.hovered&&!strip.dragging&&!strip.searchActive&&!seg
-                    readonly property real naturalH:seg?32:(strip.dense?42:(thumb.length>0?156:(preview.length>0?98:60)))
+                    readonly property string titleText:isCard?strip.partTitle(part):""
+                    readonly property string metaLine:isCard?strip.metaLine(part):""
+                    readonly property bool chipShown:rowItem.hovered&&!strip.dragging&&!strip.searchActive&&isCard
+                    readonly property real naturalH:tierRow?24:(zoneRow?30:(seg?32:(strip.dense?42:(thumb.length>0?156:((hitSnippet.length>0||preview.length>0)?98:60)))))
                     width:rows.width
                     height:isDragged?0:naturalH
                     opacity:isDragged?0:1
                     clip:true
-                    y:index===0?0:(prev?prev.y+prev.height+((prev.seg||seg)?4:6):0)
+                    y:index===0?0:(prev?prev.y+prev.height+((prev.seg||seg||prev.zoneRow||zoneRow||prev.tierRow||tierRow)?4:6):0)
                     Behavior on height{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
                     HoverHandler{id:rowHover}
 
+                    // —— 搜索分层彩色横线 ——
+                    Row{
+                        visible:rowItem.tierRow
+                        anchors.verticalCenter:parent.verticalCenter
+                        width:parent.width;spacing:8
+                        Rectangle{height:2;width:16;radius:1;color:rowItem.tierRow?(rowItem.m.color||win.accent):"transparent";anchors.verticalCenter:parent.verticalCenter}
+                        Text{
+                            text:rowItem.tierRow?(rowItem.m.label||""):""
+                            font.pixelSize:11;font.bold:true
+                            color:rowItem.tierRow?(rowItem.m.color||win.accent):win.muted
+                            textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter
+                        }
+                        Rectangle{height:2;width:Math.max(20,parent.width-120);radius:1;color:rowItem.tierRow?(rowItem.m.color||win.accent):"transparent";opacity:.65;anchors.verticalCenter:parent.verticalCenter}
+                    }
+
+                    // —— 自动分区头（概念 / 笔记） ——
+                    Rectangle{
+                        visible:rowItem.zoneRow;anchors.fill:parent;anchors.bottomMargin:2
+                        radius:6;color:rowItem.hovered?(win.dark?"#1c2228":"#edf1ee"):"transparent"
+                        Row{
+                            anchors.verticalCenter:parent.verticalCenter;anchors.left:parent.left;anchors.leftMargin:2;spacing:6
+                            Tool{width:22;height:24;inset:4;symbol:rowItem.m.collapsed?"right":"down";tint:rowItem.m.zone==="concept"?win.accent:win.muted
+                                hint:rowItem.m.collapsed?"展开分区":"收起分区";onClicked:strip.toggleZone(rowItem.m.zone)}
+                            Text{
+                                text:rowItem.zoneRow?(rowItem.m.title||""):""
+                                font.pixelSize:12;font.bold:true
+                                color:rowItem.m.zone==="concept"?win.accent:win.ink
+                                textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter
+                            }
+                            Text{
+                                text:rowItem.zoneRow?((rowItem.m.count||0)+" 张"):""
+                                font.pixelSize:11;color:win.muted;textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter
+                            }
+                        }
+                    }
+
                     // —— 卡片行（归属某分段时右缩进并显示左侧竖线，与下方未分组卡片明确区分） ——
                     Rectangle{
-                        visible:!rowItem.seg&&!!rowItem.m.seg
+                        visible:rowItem.isCard&&!!rowItem.m.seg
                         x:7;width:2;height:parent.height;radius:1
                         color:Qt.alpha(win.accent,.35)
                     }
                     Rectangle{
                         id:cardBox
-                        visible:!rowItem.seg
+                        visible:rowItem.isCard
                         anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.right:parent.right;anchors.left:parent.left
-                        anchors.leftMargin:(!rowItem.seg&&rowItem.m.seg)?18:0
+                        anchors.leftMargin:(rowItem.isCard&&rowItem.m.seg)?18:0
                         anchors.bottomMargin:2
                         radius:9
                         color:rowItem.selectedCard?(win.dark?"#1b3150":"#edf3fb"):(rowItem.hovered?(win.dark?"#232323":"#ffffff"):win.card)
@@ -793,16 +888,21 @@ Rectangle {
                                     }
                                 }
                                 Text{
-                                    visible:rowItem.thumb.length===0&&rowItem.preview.length>0&&!rowItem.previewRich
+                                    visible:rowItem.hitSnippet.length>0
+                                    width:parent.width;text:rowItem.hitSnippet;font.pixelSize:12;color:win.muted
+                                    wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.RichText
+                                }
+                                Text{
+                                    visible:rowItem.hitSnippet.length===0&&rowItem.thumb.length===0&&rowItem.preview.length>0&&!rowItem.previewRich
                                     width:parent.width;text:rowItem.preview;font.pixelSize:12;color:win.muted
                                     wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.PlainText
                                 }
                                 Content{
-                                    visible:rowItem.thumb.length===0&&rowItem.preview.length>0&&rowItem.previewRich
+                                    visible:rowItem.hitSnippet.length===0&&rowItem.thumb.length===0&&rowItem.preview.length>0&&rowItem.previewRich
                                     width:parent.width;body:rowItem.preview;px:12;ink:win.muted;allowPeek:false
                                 }
                                 Rectangle{
-                                    visible:rowItem.thumb.length>0;width:132;height:86;radius:6
+                                    visible:rowItem.hitSnippet.length===0&&rowItem.thumb.length>0;width:132;height:86;radius:6
                                     color:win.dark?"#2a2f35":"#f4f5f2";border.color:win.line;border.width:1
                                     Image{anchors.fill:parent;anchors.margins:3;fillMode:Image.PreserveAspectFit;source:rowItem.thumb.length>0?store.asset(rowItem.thumb):"";mipmap:true}
                                 }
@@ -972,10 +1072,10 @@ Rectangle {
         }
     }
 
-    // 拖拽时的暂存投放区（始终出现在右侧边缘）
+    // 拖拽时的暂存投放区（始终出现在右侧边缘，窄化不遮挡左侧卡片主体）
     Rectangle{
         id:trayDropZone;visible:strip.dragging&&strip.dragSource==="list";z:45
-        x:strip.width-width-12;y:header.height+8;width:180;height:strip.height-y-14;radius:10
+        x:strip.width-width-12;y:header.height+8;width:Math.min(156,Math.max(108,strip.width*0.26));height:strip.height-y-14;radius:10
         color:strip.dropTray?Qt.alpha(win.accent,.16):Qt.alpha(win.soft,.6)
         border.width:1.4;border.color:strip.dropTray?win.accent:win.line
         Column{anchors.centerIn:parent;spacing:6

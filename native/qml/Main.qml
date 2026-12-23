@@ -464,6 +464,102 @@ ApplicationWindow {
         }
         editor.begin(p,kind||"text",rect,body,position,templateSheets)
     }
+    function displayTitle(rawTitle,aliases){
+        const base=String(rawTitle||"")
+        const list=Array.isArray(aliases)?aliases.map(a=>String(a||"").trim()).filter(Boolean):[]
+        if(!list.length)return base
+        const missing=list.filter(a=>!base.includes("("+a+")")&&!base.includes("（"+a+"）"))
+        return missing.length?(base+" ("+missing.join(" / ")+")"):base
+    }
+    // ——— 大纲行右键快捷菜单 & 学习伴侣扩展钩子 ———
+    property var rowCompanionActions:[]
+    property int rowFavRevision:0
+    function registerRowCompanionAction(def){
+        if(!def||!def.id||typeof def.run!=="function")return false
+        rowCompanionActions=rowCompanionActions.filter(x=>x.id!==def.id).concat([def])
+        return true
+    }
+    function rowFavKey(pid){return "row-favs-"+String(pid||"")}
+    function rowFavorites(pid){
+        if(testing||!pid)return []
+        try{
+            const raw=views.value(rowFavKey(pid),"")
+            const arr=raw?JSON.parse(raw):[]
+            return Array.isArray(arr)?arr:[]
+        }catch(e){return []}
+    }
+    function isRowFavorited(pid,lineIdx){
+        const rev=rowFavRevision
+        if(testing||!pid||lineIdx<0)return false
+        return rowFavorites(pid).includes(lineIdx)
+    }
+    function toggleRowFavorite(pid,lineIdx){
+        if(testing||!pid||lineIdx<0)return false
+        const cur=rowFavorites(pid)
+        const next=cur.includes(lineIdx)?cur.filter(x=>x!==lineIdx):cur.concat([lineIdx])
+        views.setValue(rowFavKey(pid),JSON.stringify(next))
+        rowFavRevision++
+        notify(next.includes(lineIdx)?"已收藏此行":"已取消收藏")
+        return next.includes(lineIdx)
+    }
+    function createFlashcardFromRow(ctx){
+        if(!ctx)return false
+        let st=store.study()||{}
+        let decks=st.decks||[]
+        if(!decks.length){
+            if(!store.learn("addDeck",[{name:(dataSet.title||"默认卡组")}]))return false
+            st=store.study()||{}
+            decks=st.decks||[]
+        }
+        if(!decks.length)return false
+        const deckId=(typeof study!=="undefined"&&study&&study.deck)?study.deck:decks[0].id
+        const rowText=String(ctx.text||"").trim()
+        const children=String(ctx.childrenText||"").trim()
+        const title=String(ctx.title||"").trim()
+        const front=children?(title?title+" — "+rowText:rowText):(title||rowText)
+        const back=children||rowText
+        if(!front){notify("空行无法建立闪卡");return false}
+        const ok=store.learn("addFlashcard",[{deckId:deckId,front:front,hint:ctx.docTitle||"",back:back}])
+        if(ok){
+            if(typeof study!=="undefined"&&study&&study.refresh)study.refresh()
+            notify("已建立闪卡")
+        }
+        return ok
+    }
+    function rowCompanionMenuItems(ctx){
+        const fav=isRowFavorited(ctx?.partId,ctx?.sourceLine??-1)
+        const out=[
+            {id:"flashcard",label:"建立闪卡",symbol:"clock",run:c=>createFlashcardFromRow(c)},
+            {id:"favorite",label:fav?"取消收藏此行":"收藏此行",symbol:fav?"filledStar":"star",run:c=>toggleRowFavorite(c.partId,c.sourceLine)},
+            {id:"check",label:ctx?.checked?"取消勾选展示行":"勾选为展示行",symbol:"check",run:c=>{if(c.toggleCheck)c.toggleCheck()}},
+            {id:"copyLink",label:"复制此行双链",symbol:"link",run:c=>{
+                const clean=String(c.text||"").replace(/[\[\]|]/g," ").trim()
+                const token="[["+(c.title||"")+"#L"+((c.sourceLine??0)+1)+"|"+clean+"]]"
+                if(typeof store.copyText==="function")store.copyText(token)
+                notify("已复制双链")
+            }}
+        ]
+        for(const ext of (rowCompanionActions||[])){
+            try{
+                if(ext.visible&&!ext.visible(ctx))continue
+                out.push({id:ext.id,label:typeof ext.label==="function"?ext.label(ctx):String(ext.label||ext.id),symbol:ext.symbol||"leaf",run:ext.run})
+            }catch(e){}
+        }
+        return out
+    }
+    function quickCreateLinkedFragment(title,kind,templateSheets){
+        const t=String(title||"").trim()
+        if(!t)return false
+        const k=kind||"text"
+        const tpl=Array.isArray(templateSheets)&&templateSheets.length?templateSheets.map(x=>String(x||"").trim()).filter(Boolean):[]
+        const body=tpl.length?tpl.map(s=>"- "+s+"\n  - ").join("\n"):""
+        if(!store.apply("create",{title:t,body:body,kind:k,color:"mint",tags:[],aliases:[],compareTargets:[]}))return false
+        if(tpl.length&&store.created&&!testing){
+            views.setValue("sheets-"+store.created,JSON.stringify({on:true,tab:tpl[0]}))
+        }
+        notify("已创建「"+t+"」并建立双链")
+        return true
+    }
     function createFragment(kind,templateSheets){
         const k=kind||"text"
         const tpl=Array.isArray(templateSheets)&&templateSheets.length?templateSheets:null
@@ -794,15 +890,17 @@ ApplicationWindow {
                         hint:board.showTools?"收起画布工具":"显示画布工具";Accessible.checked:board.showTools
                         tint:board.showTools?win.accent:win.ink;fill:board.showTools?win.hover:"transparent"
                         onClicked:board.showTools=!board.showTools}
-                    Tool {id:writerNewBtn;visible:editor.pageOpen;objectName:"writerNew";symbol:"plus";text:right.width>430?"新建碎片":"";hint:"新建碎片";inset:12;tint:"#f1f6ff";fill:win.dark?"#2c64bc":"#3469bf";onClicked:{if(editor.finish())win.nextWriter()}
+                    Tool {id:writerNewBtn;visible:editor.pageOpen;objectName:"writerNew";symbol:"plus";text:right.width>430?"新建碎片":"";hint:"新建碎片（悬停选择类型）";inset:12;tint:"#f1f6ff";fill:win.dark?"#2c64bc":"#3469bf"
+                        onClicked:{if(!testing&&!win.dataSet.concept)writerNewMenu.showNow();else if(editor.finish())win.nextWriter()}
                         HoverHandler{id:writerNewHover}
-                        NewCardMenu{anchorItem:writerNewBtn;triggerHovered:writerNewHover.hovered;allowHover:!testing&&!win.dataSet.concept&&writerNewBtn.visible}
+                        NewCardMenu{id:writerNewMenu;anchorItem:writerNewBtn;triggerHovered:writerNewHover.hovered;allowHover:!testing&&!win.dataSet.concept&&writerNewBtn.visible}
                     }
                     Tool {id:newCardBtn;visible:!editor.pageOpen;objectName:"newCard";symbol:"plus"
                         fill:win.advanced&&win.mode!==1?(win.dark?"#345e99":"#315f56"):"transparent"
-                        tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片";onClicked:win.edit(null)
+                        tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片（悬停选择类型）"
+                        onClicked:{if(!testing&&!win.dataSet.concept)newCardMenu.showNow();else win.edit(null)}
                         HoverHandler{id:newCardHover}
-                        NewCardMenu{anchorItem:newCardBtn;triggerHovered:newCardHover.hovered;allowHover:!testing&&!win.dataSet.concept&&newCardBtn.visible}
+                        NewCardMenu{id:newCardMenu;anchorItem:newCardBtn;triggerHovered:newCardHover.hovered;allowHover:!testing&&!win.dataSet.concept&&newCardBtn.visible}
                     }
                     Rectangle{visible:!editor.pageOpen&&win.article&&right.width>760;width:1;height:18;y:7;color:win.line}
                     Tool {objectName:"filterButton";visible:!win.dataSet.concept&&(editor.pageOpen||win.article||win.advanced||filters.active||win.titlesOnly||(win.stripView&&win.mode===0))&&right.width>570;text:editor.pageOpen?"筛选":""

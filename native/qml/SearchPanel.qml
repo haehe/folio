@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SearchRank.js" as SearchRank
 SidePanel {
     id:searchPane
     objectName:"globalSearch"
@@ -22,18 +23,29 @@ SidePanel {
         const data=win.dataSet
         const key=token.toLowerCase()
         let found=[]
+        if(key){
+            if(scope!==1)for(const doc of data.docs){
+                const cls=SearchRank.classify({title:doc.title,body:(doc.label||"")+" "+(doc.description||"")},key)
+                if(cls.tier>0)found.push({id:doc.id,title:doc.title,owner:doc.concept?"概念":doc.paper?"论文精读":"文档",concept:doc.concept,tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+            }
+            if(scope!==2){
+                const frags=store.allFragments()||[]
+                for(const f of frags){
+                    const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:f.tags,docTitle:f.docTitle},key)
+                    if(cls.tier>0)found.push({title:f.title,aliases:f.aliases||[],sid:f.sid,id:f.id,doc:f.docId,owner:f.docTitle||"",body:f.body||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+                }
+            }
+            found.sort((a,b)=>a.tier-b.tier||b.score-a.score)
+            return SearchRank.attachTierHeaders(found)
+        }
         if(scope!==1)for(const doc of data.docs){
-            if(!key||[doc.title,doc.label,doc.description].some(v=>v&&v.toLowerCase().includes(key)))
-                found.push({id:doc.id,title:doc.title,owner:doc.concept?"概念":doc.paper?"论文精读":"文档",concept:doc.concept})
+            found.push({id:doc.id,title:doc.title,owner:doc.concept?"概念":doc.paper?"论文精读":"文档",concept:doc.concept})
         }
         if(scope!==2){
-            if(key)found=found.concat(store.search(token))
-            else {
-                for(const p of data.items)if(!p.reference)
-                    found.push({title:p.title,sid:p.sid,id:p.id,doc:data.id,owner:data.title,body:p.body})
-                for(const p of store.sources())
-                    found.push({title:p.title,id:p.id,doc:p.documentId,owner:p.origin,body:p.body})
-            }
+            for(const p of data.items)if(!p.reference)
+                found.push({title:p.title,aliases:p.aliases||[],sid:p.sid,id:p.id,doc:data.id,owner:data.title,body:p.body})
+            for(const p of store.sources())
+                found.push({title:p.title,id:p.id,doc:p.documentId,owner:p.origin,body:p.body})
         }
         return found
     }
@@ -112,44 +124,57 @@ SidePanel {
             id:list;objectName:"searchResults";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:searchPane.rows
             boundsBehavior:Flickable.StopAtBounds;highlightMoveDuration:0;spacing:3
             ScrollBar.vertical:ScrollBar{width:5}
-            delegate:Rectangle{
-                id:row;width:list.width-5;height:modelData.doc?61:46;radius:7
-                color:row.ListView.isCurrentItem&&field.activeFocus?Qt.alpha(win.link,.1):rowHover.hovered?win.hover:"transparent"
-                HoverHandler{id:rowHover}
-                Glyph{x:8;y:10;width:15;symbol:modelData.sid?"quote":modelData.concept?"concept":"leaf";tint:win.muted}
-                Column{
-                    x:30;y:7;width:parent.width-63;spacing:3
-                    Text{width:parent.width;text:modelData.title||"未命名";color:win.ink;font.pixelSize:13;font.weight:Font.DemiBold;elide:Text.ElideRight;textFormat:Text.PlainText}
-                    Text{visible:!!modelData.doc;width:parent.width;color:win.muted;text:(modelData.body||"").replace(/\s+/g," ");font.pixelSize:11;elide:Text.ElideRight;textFormat:Text.PlainText}
-                    Text{width:parent.width;text:modelData.owner;color:win.writerMuted;font.pixelSize:11;elide:Text.ElideRight;textFormat:Text.PlainText}
+            delegate:Item{
+                id:rowWrap
+                width:list.width-5
+                readonly property real headerH:modelData.tierStart?22:0
+                height:headerH+(modelData.doc?61:46)
+                Row{
+                    visible:!!modelData.tierStart
+                    width:parent.width;height:20;spacing:6;y:1
+                    Rectangle{width:12;height:2;radius:1;color:modelData.tierColor||win.accent;anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:modelData.tierLabel||"";font.pixelSize:11;font.bold:true;color:modelData.tierColor||win.accent;textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter}
+                    Rectangle{height:2;width:Math.max(16,parent.width-96);radius:1;color:modelData.tierColor||win.accent;opacity:.6;anchors.verticalCenter:parent.verticalCenter}
                 }
-                MouseArea{
-                    id:target;objectName:"hit-"+modelData.id;width:parent.width-32;height:parent.height;cursorShape:Qt.PointingHandCursor
-                    preventStealing:board.visible&&board.enabled&&searchPane.docked
-                    property point origin
-                    property bool moved:false
-                    onPressed:m=>{origin=Qt.point(m.x,m.y);moved=false}
-                    onPositionChanged:m=>{
-                        if(!pressed||!board.visible||!board.enabled||!searchPane.docked)return
-                        if(!moved&&Math.hypot(m.x-origin.x,m.y-origin.y)>=5){
-                            moved=true
-                            searchPane.moving=searchPane.resolve(modelData)
+                Rectangle{
+                    id:row;y:rowWrap.headerH;width:parent.width;height:parent.height-rowWrap.headerH;radius:7
+                    color:rowWrap.ListView.isCurrentItem&&field.activeFocus?Qt.alpha(win.link,.1):rowHover.hovered?win.hover:"transparent"
+                    HoverHandler{id:rowHover}
+                    Glyph{x:8;y:10;width:15;symbol:modelData.sid?"quote":modelData.concept?"concept":"leaf";tint:win.muted}
+                    Column{
+                        x:30;y:7;width:parent.width-63;spacing:3
+                        Text{width:parent.width;text:win.displayTitle(modelData.title||"未命名",modelData.aliases);color:win.ink;font.pixelSize:13;font.weight:Font.DemiBold;elide:Text.ElideRight;textFormat:Text.PlainText}
+                        Text{visible:!!modelData.doc;width:parent.width;color:win.muted;text:modelData.snippetHtml?modelData.snippetHtml:(modelData.body||"").replace(/\s+/g," ");font.pixelSize:11;elide:Text.ElideRight;textFormat:modelData.snippetHtml?Text.RichText:Text.PlainText}
+                        Text{width:parent.width;text:modelData.owner;color:win.writerMuted;font.pixelSize:11;elide:Text.ElideRight;textFormat:Text.PlainText}
+                    }
+                    MouseArea{
+                        id:target;objectName:"hit-"+modelData.id;width:parent.width-32;height:parent.height;cursorShape:Qt.PointingHandCursor
+                        preventStealing:board.visible&&board.enabled&&searchPane.docked
+                        property point origin
+                        property bool moved:false
+                        onPressed:m=>{origin=Qt.point(m.x,m.y);moved=false}
+                        onPositionChanged:m=>{
+                            if(!pressed||!board.visible||!board.enabled||!searchPane.docked)return
+                            if(!moved&&Math.hypot(m.x-origin.x,m.y-origin.y)>=5){
+                                moved=true
+                                searchPane.moving=searchPane.resolve(modelData)
+                            }
+                            if(searchPane.moving)board.ghostAt(target,Qt.point(m.x,m.y),modelData.title)
                         }
-                        if(searchPane.moving)board.ghostAt(target,Qt.point(m.x,m.y),modelData.title)
+                        onReleased:m=>{
+                            const rowData=searchPane.moving
+                            searchPane.cancelDrag()
+                            if(rowData&&(rowData.sid||rowData.concept))board.dropAt(target,m.x,m.y,rowData,false)
+                        }
+                        onCanceled:searchPane.cancelDrag()
+                        onClicked:if(!moved)searchPane.visit(modelData)
+                        Accessible.role:Accessible.Button;Accessible.name:modelData.title
+                        Accessible.onPressAction:searchPane.visit(modelData)
                     }
-                    onReleased:m=>{
-                        const row=searchPane.moving
-                        searchPane.cancelDrag()
-                        if(row&&(row.sid||row.concept))board.dropAt(target,m.x,m.y,row,false)
-                    }
-                    onCanceled:searchPane.cancelDrag()
-                    onClicked:if(!moved)searchPane.visit(modelData)
-                    Accessible.role:Accessible.Button;Accessible.name:modelData.title
-                    Accessible.onPressAction:searchPane.visit(modelData)
+                    Tool{objectName:"insert-"+modelData.id;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
+                        visible:!!modelData.doc||!!modelData.concept&&modelData.id!==win.dataSet.id
+                        hint:"引用「"+modelData.title+"」";symbol:"plus";tint:win.link;onClicked:searchPane.insert(modelData)}
                 }
-                Tool{objectName:"insert-"+modelData.id;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
-                    visible:!!modelData.doc||!!modelData.concept&&modelData.id!==win.dataSet.id
-                    hint:"引用「"+modelData.title+"」";symbol:"plus";tint:win.link;onClicked:searchPane.insert(modelData)}
             }
             Text{visible:!list.count;anchors.centerIn:parent;text:"没有匹配内容";color:win.muted;font.pixelSize:13}
         }

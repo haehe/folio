@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SearchRank.js" as SearchRank
 RowLayout {
     id:assist
     property bool floating:false
@@ -76,26 +77,26 @@ RowLayout {
                     const at=exact>=0?exact:(prefix>=0?prefix:-1)
                     return at>=0?(f.aliases||[])[at]:null
                 }
-                const contains=f=>{
-                    const t=(f.title||"").toLowerCase()
-                    return t.includes(q)||(f.docTitle||"").toLowerCase().includes(q)||(f.body||"").toLowerCase().includes(q)||(f.aliases||[]).some(a=>a.toLowerCase().includes(q))
+                let ranked=[]
+                if(q){
+                    for(const f of frags){
+                        const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:f.tags,docTitle:f.docTitle},q)
+                        if(cls.tier>0)ranked.push({f:f,tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+                    }
+                    ranked.sort((a,b)=>a.tier-b.tier||b.score-a.score)
+                }else{
+                    ranked=frags.map(f=>({f:f,tier:0,score:0,snippetHtml:""}))
                 }
-                const rank=f=>{
-                    const t=(f.title||"").toLowerCase(),list=aliases(f)
-                    if(list.includes(q))return -1
-                    if(list.some(a=>a.startsWith(q)))return 0
-                    if(t===q)return 1
-                    if(t.startsWith(q))return 2
-                    return 3
-                }
-                const sorted=frags.filter(contains).slice().sort((a,b)=>rank(a)-rank(b))
-                const out=sorted.map(f=>{
-                    const alias=matchedAlias(f)
+                const mapped=ranked.map(r=>{
+                    const f=r.f
+                    const alias=q?matchedAlias(f):null
                     return {insertText:alias||f.title,aliasUsed:alias||null,sheetTitle:f.title,conceptTitle:f.docTitle,
-                        previewLines:f.previewLines,docId:f.docId,id:f.id,aliases:f.aliases||[],lines:f.lines||[]}
+                        previewLines:f.previewLines,docId:f.docId,id:f.id,aliases:f.aliases||[],lines:f.lines||[],
+                        tier:r.tier,snippetHtml:r.snippetHtml}
                 })
-                if(q&&!kindNotice&&!sorted.some(f=>(f.title||"").toLowerCase()===q||(f.aliases||[]).some(a=>a.toLowerCase()===q)))
-                    out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"]})
+                const out=q?SearchRank.attachTierHeaders(mapped):mapped
+                if(q&&!kindNotice&&!ranked.some(r=>(r.f.title||"").toLowerCase()===q||(r.f.aliases||[]).some(a=>a.toLowerCase()===q)))
+                    out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"],tier:0})
                 return out
             }
             return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),link[1]])||[]
@@ -236,11 +237,19 @@ RowLayout {
             delegate:Item{
                 objectName:"candidate"+index
                 width:menu.width-10
-                height:modelData.isLine?lineBody.implicitHeight+14:(!testing&&!assist.linking?40:34)
+                readonly property real tierHeaderH:modelData.tierStart?20:0
+                height:tierHeaderH+(modelData.isLine?lineBody.implicitHeight+14:(!testing&&!assist.linking?40:34))
+                Row{
+                    visible:!!modelData.tierStart
+                    width:parent.width;height:18;spacing:6;y:1
+                    Rectangle{width:10;height:2;radius:1;color:modelData.tierColor||win.accent;anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:modelData.tierLabel||"";font.pixelSize:11;font.bold:true;color:modelData.tierColor||win.accent;textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter}
+                    Rectangle{height:2;width:Math.max(12,parent.width-96);radius:1;color:modelData.tierColor||win.accent;opacity:.6;anchors.verticalCenter:parent.verticalCenter}
+                }
                 Item{
                     id:latexRow
                     visible:!testing&&!assist.linking&&!modelData.isLine
-                    anchors.fill:parent
+                    y:parent.tierHeaderH;width:parent.width;height:parent.height-parent.tierHeaderH
                     property bool active:assist.pick===index
                     Rectangle{anchors.fill:parent;radius:7;color:latexRow.active?Qt.alpha(win.accent,win.dark?0.24:0.14):"transparent"}
                     Rectangle{visible:latexRow.active;x:0;y:0;width:3;height:latexRow.height;color:win.accent}
@@ -272,7 +281,7 @@ RowLayout {
                 }
                 Tool{
                     visible:!modelData.isLine&&(testing||assist.linking)
-                    anchors.fill:parent;aligned:true;focusPolicy:Qt.NoFocus
+                    y:parent.tierHeaderH;width:parent.width;height:parent.height-parent.tierHeaderH;aligned:true;focusPolicy:Qt.NoFocus
                     text:assist.linking?
                         (modelData.create?"＋ "+modelData.create+"  ":"")+
                         (modelData.aliasUsed?modelData.aliasUsed+"  ·  "+modelData.sheetTitle+(testing?"":"  ·  "+(modelData.conceptTitle||modelData.docTitle||"")):modelData.insertText+(testing?"":"  ·  "+(modelData.conceptTitle||modelData.docTitle||"")))
@@ -307,7 +316,12 @@ RowLayout {
             width:assist.width*.48-12;spacing:6
             property var selected:assist.choices[assist.pick]
             Text{width:parent.width;elide:Text.ElideRight;textFormat:Text.PlainText;font.bold:true;color:win.link
-                text:parent.selected?.sheetTitle||parent.selected?.fragTitle||parent.selected?.conceptTitle||parent.selected?.docTitle||parent.selected?.create||""}
+                text:parent.selected?.sheetTitle?win.displayTitle(parent.selected.sheetTitle,parent.selected.aliases):(parent.selected?.fragTitle||parent.selected?.conceptTitle||parent.selected?.docTitle||parent.selected?.create||"")}
+            Text{
+                visible:!!parent.selected?.snippetHtml
+                width:parent.width;wrapMode:Text.Wrap;font.pixelSize:13;color:win.ink;textFormat:Text.RichText
+                text:parent.selected?.snippetHtml||""
+            }
             Content{width:parent.width;body:parent.selected?.previewLines?.join("\n")||(parent.selected?.more?"继续查看候选":parent.selected?.create?"保存后创建":"暂无定义");px:14}
             Text{width:parent.width;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
                 visible:assist.linking&&!assist.expandedFrag&&!testing

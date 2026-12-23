@@ -88,11 +88,21 @@ Popup {
         const valid=a=>a&&!/[\[\]#|\r\n]/.test(a)
         let next=aliases.slice(),changed=false,guard=0
         while(guard++<8){
-            const m=text.match(/(\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?)\s*$/)
-            if(!m)break
-            const alias=(m[2]||"").trim()
-            text=text.slice(0,text.length-m[0].length)
-            if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
+            const star=text.match(/(\s*\*\*([^\s*\[\]#|]+)(?:\*\*)?)\s*$/)
+            if(star){
+                const alias=(star[2]||"").trim()
+                text=text.slice(0,text.length-star[0].length)
+                if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
+                continue
+            }
+            const paren=text.match(/(\s*[（(]([^()（）\[\]#|\r\n]{1,40})[）)])\s*$/)
+            if(paren&&text.slice(0,text.length-paren[0].length).trim().length>0){
+                const alias=(paren[2]||"").trim()
+                text=text.slice(0,text.length-paren[0].length)
+                if(valid(alias)&&!next.includes(alias)){next.push(alias);changed=true}
+                continue
+            }
+            break
         }
         if(!changed)return false
         aliases=next

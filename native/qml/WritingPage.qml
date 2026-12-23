@@ -59,8 +59,11 @@ Item {
     readonly property string compareTitle:compareReady?compareNames.join(" vs "):""
     readonly property var tags:tagField.text.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
     readonly property var pendingAlias:{
-        const m=title.text.match(/\*\*([^\s*\[\]#|]+)(?:\*\*)?\s*$/)
-        return m?(m[1]||"").trim():null
+        const star=title.text.match(/\*\*([^\s*\[\]#|]+)(?:\*\*)?\s*$/)
+        if(star)return (star[1]||"").trim()
+        const paren=title.text.match(/(\s*[（(]([^()（）\[\]#|\r\n]{1,40})[）)])\s*$/)
+        if(paren&&title.text.slice(0,title.text.length-paren[0].length).trim().length>0)return (paren[2]||"").trim()
+        return null
     }
     function commitAlias(){
         // 输入法组字中按下回车时先记下意图，组字结束后立刻提交，避免缩略被吞掉。
@@ -247,14 +250,14 @@ Item {
                 placeholderTextColor:Qt.alpha(win.writerMuted,.6);color:win.writerInk;selectByMouse:true
                 background:null
                 autoScroll:activeFocus
-                opacity:!activeFocus&&text&&(contentWidth>width||pageRoot.titleLinked)?0:1
+                opacity:!activeFocus&&text&&(contentWidth>width||pageRoot.titleLinked||(editPopup.aliases||[]).length>0)?0:1
                 onTextChanged:editPopup.changed()
                 Keys.onPressed:e=>{if(writing.suggesting&&writing.keys(e))e.accepted=true}
                 onAccepted:if(!inputMethodComposing&&!writing.suggesting){editPopup.extractTitleAliases();editPopup.flushPage();writing.focusBody()}
                 onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.extractTitleAliases();editPopup.flushPage()}
             }
             Text{
-                visible:title.opacity===0&&!pageRoot.titleLinked&&!pageRoot.compareMode;text:title.text;textFormat:Text.PlainText;color:win.writerInk
+                visible:title.opacity===0&&!pageRoot.titleLinked&&!pageRoot.compareMode;text:win.displayTitle(title.text,editPopup.aliases);textFormat:Text.PlainText;color:win.writerInk
                 width:title.width;font:title.font;elide:Text.ElideRight;topPadding:2;bottomPadding:8
                 TapHandler{onTapped:ev=>{title.forceActiveFocus();title.cursorPosition=title.positionAt(ev.position.x)}}
             }
@@ -266,7 +269,7 @@ Item {
                 Content{
                     id:titlePreviewContent
                     width:parent.width
-                    body:title.text
+                    body:win.displayTitle(title.text,editPopup.aliases)
                     strong:true
                     plain:true
                     px:Math.max(22,Math.min(31,title.width*.056))/Math.max(1,win.fontScale)

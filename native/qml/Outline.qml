@@ -190,11 +190,12 @@ FocusScope {
         }
         focusAt(current)
     }
-    // 切换 sheet 标签后把焦点放到该 sheet 的第一条可见行。
+    // 切换 sheet 标签后不自动进入第一行编辑，保持阅读/浏览态。
     function afterSheetChange(){
         const first=firstVisible()
-        if(first>=0)focusAt(first,0)
-        else focusAt(0)
+        current=first>=0?first:0
+        input=null;selected=[];codeRowFocus="";sourceId=""
+        if(writer.pageMode&&typeof sheet!=="undefined"&&sheet&&sheet.rest)sheet.rest()
         Qt.callLater(reveal)
     }
     // 一键转为平铺：展开全部层级，并把焦点放回原来所在 sheet 的父级行。
@@ -775,10 +776,98 @@ FocusScope {
         let list=items.slice()
         list[current]=Object.assign({},items[current],{mode:undefined});change(list,current)
     }
+    property var pendingLinkWrap:null
+    property int menuRowIndex:-1
+    property var menuItemsModel:[]
+    property var menuRowCtx:null
+    property string convertTargetText:""
+    property var convertTemplates:[]
+    function rowSourceLine(idx){
+        if(idx<0||idx>=items.length)return -1
+        return items.slice(0,idx).reduce((a,r)=>a+String(r.text||"").split("\n").length,0)
+    }
+    function openRowQuickMenu(idx,anchor){
+        if(idx<0||idx>=items.length||!hasEditor)return
+        const sl=rowSourceLine(idx)
+        const end=subtreeEndAt(idx)
+        const children=[]
+        for(let j=idx+1;j<end;j++){
+            const ct=String(items[j]?.text||"").trim()
+            if(ct)children.push(ct)
+        }
+        const ctx={
+            docId:win.dataSet.id,
+            docTitle:win.dataSet.title,
+            partId:editPopup.pid,
+            segmentId:editPopup.sourcePart?.sid||"",
+            title:editPopup.titleField?.text||"",
+            lineIndex:idx,
+            sourceLine:sl,
+            text:String(items[idx]?.text||""),
+            childrenText:children.join("\n"),
+            kind:editPopup.kind,
+            checked:isRowChecked(sl),
+            toggleCheck:()=>{editPopup.toggleLineCheck(sl)}
+        }
+        menuRowIndex=idx
+        menuRowCtx=ctx
+        menuItemsModel=win.rowCompanionMenuItems(ctx)
+        if(anchor&&Overlay.overlay){
+            const pt=anchor.mapToItem(Overlay.overlay,anchor.width/2,anchor.height)
+            rowQuickMenu.parent=Overlay.overlay
+            rowQuickMenu.x=Math.max(8,Math.min(pt.x,Overlay.overlay.width-rowQuickMenu.width-8))
+            rowQuickMenu.y=Math.max(8,Math.min(pt.y,Overlay.overlay.height-260))
+        }
+        rowQuickMenu.open()
+    }
+    function deleteRowAt(idx){
+        if(idx<0||idx>=items.length)return
+        const list=items.slice()
+        list.splice(idx,1)
+        change(list,Math.max(0,Math.min(idx,list.length-1)),0)
+    }
+    function openConvertPopup(text,field){
+        convertTargetText=String(text||"").trim()
+        convertTemplates=(typeof win.readSheetTemplates==="function")?win.readSheetTemplates():[]
+        if(field&&Overlay.overlay){
+            const r=field.cursorRectangle
+            const pt=field.mapToItem(Overlay.overlay,r.x,r.y+r.height+6)
+            selectionConvertPopup.x=Math.max(8,Math.min(pt.x,Overlay.overlay.width-selectionConvertPopup.width-8))
+            selectionConvertPopup.y=Math.max(8,Math.min(pt.y,Overlay.overlay.height-240))
+        }
+        selectionConvertPopup.open()
+    }
     function route(e,i,field){
-        let ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier,k=e.key
+        let ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier,alt=e.modifiers&Qt.AltModifier,k=e.key
         if(field?.inputMethodComposing)return false
         if(k===Qt.Key_Escape&&sourceId&&inSource(i)){exitSource();return true}
+        if(field&&!isBlockText(items[i]?.text||"")&&!isTableBlock(items[i]?.text||"")&&k===Qt.Key_BracketLeft&&!ctrl&&!alt){
+            if(field.selectionStart!==field.selectionEnd){
+                const sel=field.text.slice(field.selectionStart,field.selectionEnd)
+                const clean=sel.trim()
+                if(clean&&!sel.includes("\n")&&!/[\[\]]/.test(clean)){
+                    const start=field.selectionStart
+                    pendingLinkWrap={row:i,start:start,text:clean,at:Date.now()}
+                    field.remove(start,field.selectionEnd)
+                    field.insert(start,"["+clean)
+                    field.cursorPosition=start+1
+                    return true
+                }
+            }else if(pendingLinkWrap&&pendingLinkWrap.row===i&&Date.now()-pendingLinkWrap.at<1800&&
+                     field.cursorPosition===pendingLinkWrap.start+1&&
+                     field.text.slice(pendingLinkWrap.start,pendingLinkWrap.start+1+pendingLinkWrap.text.length)==="["+pendingLinkWrap.text){
+                const pw=pendingLinkWrap
+                pendingLinkWrap=null
+                const endPos=pw.start+1+pw.text.length
+                field.remove(pw.start,endPos)
+                field.insert(pw.start,"[["+pw.text+"]]")
+                field.cursorPosition=pw.start+pw.text.length+4
+                if(!testing)openConvertPopup(pw.text,field)
+                return true
+            }
+        }else if(pendingLinkWrap){
+            pendingLinkWrap=null
+        }
         if(field&&writer.keys(e))return true
         if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
         const blockText=items[i]?.text||""
@@ -818,6 +907,13 @@ FocusScope {
             let prev=items[i-1],next=items.slice()
             next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
             change(next,i-1,prev.text.length);return true
+        }else if(k===Qt.Key_Delete&&field.selectionStart===field.length&&field.selectionEnd===field.length&&i<items.length-1){
+            // 行尾 Delete：把下一行拉上来合并到当前行末尾（跳过隐藏行与块/表格行）。
+            if(sheetMode&&sheetView.active&&hidden(i+1))return true
+            if(isBlockText(items[i+1].text||"")||isTableBlock(items[i+1].text||""))return true
+            let cur=items[i],nxt=items[i+1],next=items.slice()
+            next.splice(i,2,Object.assign({},cur,{text:cur.text+nxt.text}))
+            change(next,i,cur.text.length);return true
         }
         return false
     }
@@ -1024,6 +1120,11 @@ FocusScope {
                         visible:row.page&&(!treeRoot.hasEditor||!editPopup.pickingLines)&&treeRoot.isRowChecked(row.sourceLine)
                         x:0;y:0;width:3;height:row.height;color:win.accent
                     }
+                    Text{
+                        visible:row.page&&treeRoot.hasEditor&&win.isRowFavorited(editPopup.pid,row.sourceLine)
+                        x:Math.max(0,row.indent+row.gutter-2);y:4;width:12;height:20
+                        text:"★";font.pixelSize:10;color:"#eab308";verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
+                    }
                     Tool{
                         x:row.indent+row.gutter;width:row.page?15:32;height:row.page?28:32;visible:row.childrenBelow;opacity:!row.page||hover.hovered||visualFocus||treeRoot.folds.includes(modelData.id)?1:0;objectName:"fold"+index
                         text:treeRoot.folds.includes(modelData.id)?"›":"⌄";hint:"折叠或展开子块"
@@ -1035,6 +1136,7 @@ FocusScope {
                         text:modelData.mode?"∑":handle.containsMouse?"⠿":"•";font.pixelSize:17
                         MouseArea{
                             id:handle;objectName:"handle"+index;anchors.fill:parent;preventStealing:true;hoverEnabled:true
+                            acceptedButtons:Qt.LeftButton
                             cursorShape:pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
                             property real sy:0
                             onPressed:m=>{
@@ -1054,6 +1156,11 @@ FocusScope {
                             onReleased:treeRoot.drop()
                             onCanceled:treeRoot.dest=-1
                             onDoubleClicked:if(modelData.mode)treeRoot.derive(index)
+                        }
+                        TapHandler{
+                            acceptedButtons:Qt.RightButton
+                            enabled:!testing&&treeRoot.hasEditor
+                            onTapped:treeRoot.openRowQuickMenu(index,handle)
                         }
                     }
                     property int num:index
@@ -1257,6 +1364,63 @@ FocusScope {
                     }
                 }
             }
+        }
+    }
+    FolioMenu{
+        id:rowQuickMenu
+        objectName:"rowQuickMenu"
+        width:204
+        Repeater{
+            model:treeRoot.menuItemsModel
+            FolioOption{
+                symbol:modelData.symbol||"leaf"
+                text:modelData.label||""
+                onTriggered:{
+                    const fn=modelData.run,c=treeRoot.menuRowCtx
+                    if(typeof fn==="function"&&c)fn(c)
+                }
+            }
+        }
+        MenuRule{}
+        FolioOption{
+            symbol:"trash";text:"删除此行";destructive:true
+            onTriggered:treeRoot.deleteRowAt(treeRoot.menuRowIndex)
+        }
+    }
+    Popup{
+        id:selectionConvertPopup
+        objectName:"selectionConvertPopup"
+        parent:Overlay.overlay
+        width:248;padding:8;modal:false;focus:true
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        background:Rectangle{
+            radius:10;color:win.surface;border.width:1;border.color:win.writerLine
+            Shade{blur:22;rise:6;strength:win.dark?.30:.12}
+        }
+        contentItem:Column{
+            width:selectionConvertPopup.width-16;spacing:3
+            Text{
+                width:parent.width;elide:Text.ElideRight;textFormat:Text.PlainText
+                font.pixelSize:12;font.bold:true;color:win.ink;leftPadding:6;topPadding:2;bottomPadding:4
+                text:"将「"+treeRoot.convertTargetText+"」转为碎片"
+            }
+            Tool{width:parent.width;height:30;aligned:true;symbol:"align";text:"思考笔记";tint:win.ink
+                onClicked:{selectionConvertPopup.close();win.quickCreateLinkedFragment(treeRoot.convertTargetText,"text",null)}}
+            Tool{width:parent.width;height:30;aligned:true;symbol:"concept";text:"概念学习";tint:win.accent
+                onClicked:{selectionConvertPopup.close();win.quickCreateLinkedFragment(treeRoot.convertTargetText,"concept",null)}}
+            Tool{width:parent.width;height:30;aligned:true;symbol:"sheets"
+                text:treeRoot.convertTemplates.length?("带模板概念学习（"+treeRoot.convertTemplates[0].name+"）"):"带模板概念学习（默认）"
+                tint:win.accent
+                onClicked:{
+                    const tpl=treeRoot.convertTemplates.length?treeRoot.convertTemplates[0].sheets:["定义","特征","原理"]
+                    selectionConvertPopup.close()
+                    win.quickCreateLinkedFragment(treeRoot.convertTargetText,"concept",tpl)
+                }}
+            Tool{width:parent.width;height:30;aligned:true;symbol:"t-cluster";text:"对比总结";tint:win.ink
+                onClicked:{selectionConvertPopup.close();win.quickCreateLinkedFragment(treeRoot.convertTargetText,"compare",null)}}
+            Rectangle{width:parent.width;height:1;color:win.writerLine}
+            Tool{width:parent.width;height:28;aligned:true;text:"仅保留 [[双链]]，不新建";tint:win.muted;size:12
+                onClicked:selectionConvertPopup.close()}
         }
     }
 }
