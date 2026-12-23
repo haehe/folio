@@ -94,13 +94,13 @@ Popup {
                     spacing: 1
                     Text {
                         width: parent.width; text: entry.label; textFormat: Text.PlainText
-                        elide: Text.ElideRight; font.pixelSize: 12.5
+                        elide: Text.ElideRight; font.pixelSize: 12
                         color: entryHover.hovered ? win.accent : win.ink
                     }
                     Text {
                         visible: !!entry.sublabel
                         width: parent.width; text: entry.sublabel; textFormat: Text.PlainText
-                        elide: Text.ElideRight; font.pixelSize: 10.5
+                        elide: Text.ElideRight; font.pixelSize: 11
                         color: win.muted
                     }
                 }
