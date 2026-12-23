@@ -60,6 +60,31 @@ FocusScope {
         if(!hit)return {active:true,overview:true,start:-1,end:-1,title:"__overview__",ids:units.map(x=>x.id)}
         return {active:true,overview:false,start:hit.start,end:hit.end,title:hit.title,ids:[]}
     })()
+    // 拖动 Sheet 标签左右交换位置：整棵顶层子树（父行 + 所有子项）整体搬移。
+    function reorderSheet(fromKey,toKey){
+        if(!sheetMode||!fromKey||!toKey||fromKey==="__overview__"||toKey==="__overview__")return false
+        if(String(fromKey).toLowerCase()===String(toKey).toLowerCase())return false
+        const sheets=sheetList
+        const fromUnit=sheets.find(s=>s.title.toLowerCase()===String(fromKey).toLowerCase())
+        const toUnit=sheets.find(s=>s.title.toLowerCase()===String(toKey).toLowerCase())
+        if(!fromUnit||!toUnit)return false
+        const list=items.slice()
+        const moved=list.splice(fromUnit.start,fromUnit.end-fromUnit.start)
+        let insertAt=toUnit.start
+        if(fromUnit.start<toUnit.start)insertAt=toUnit.end-moved.length
+        insertAt=Math.max(0,Math.min(insertAt,list.length))
+        list.splice(insertAt,0,...moved)
+        const curTitle=sheetView.active&&!sheetView.overview?sheetView.title.toLowerCase():String(fromKey).toLowerCase()
+        let focusIdx=Math.min(insertAt+1,list.length-1)
+        for(let i=0;i<list.length;i++){
+            if((list[i].depth||0)===0&&unitTitle(i).toLowerCase()===curTitle){
+                focusIdx=Math.min(i+1,list.length-1)
+                break
+            }
+        }
+        change(list,Math.max(0,focusIdx),0)
+        return true
+    }
     // 行的展开/收缩状态：行 id 每次解析都会重新生成，因此持久化时用「逐级标题路径」作为稳定键。
     function foldKeyOf(i){
         const norm=s=>String(s||"").trim().replace(/\s+/g," ")
@@ -482,6 +507,22 @@ FocusScope {
         const k=e.key,ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier
         if(!field||field.inputMethodComposing)return false
         if(writer.keys(e))return true
+        if(ctrl&&!shift&&k===Qt.Key_V){
+            const rawClip=clipboardText()
+            if(!rawClip)return false
+            const cleaned=rawClip.split(/\r?\n/).map(line=>{
+                let s=unwrapBoxedLatex(line)
+                s=s.replace(/^\s*\$\$([\s\S]*?)\$\$\s*$/,"$1").replace(/^\s*\\\[([\s\S]*?)\\\]\s*$/,"$1").replace(/^\s*\\\(([\s\S]*?)\\\)\s*$/,"$1")
+                return s.trim()===s?s:s.replace(/^\s+|\s+$/g,"")
+            }).join("\n")
+            if(cleaned!==rawClip){
+                const a=field.selectionStart,b=field.selectionEnd
+                field.remove(a,b);field.insert(a,cleaned)
+                field.cursorPosition=a+cleaned.length
+                return true
+            }
+            return false
+        }
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(ctrl&&!shift){exitBlock(i,field);return true}
             return false
@@ -790,6 +831,62 @@ FocusScope {
         copyBox.text=keep
         return String(value||"")
     }
+    function unwrapBoxedLatex(math){
+        let s=String(math||"")
+        for(let pass=0;pass<24;pass++){
+            const re=/\\boxed(?![A-Za-z])\s*\{/g
+            const m=re.exec(s)
+            if(!m)break
+            const openIdx=m.index+m[0].length-1
+            let depth=1,j=openIdx+1
+            while(j<s.length&&depth>0){
+                if(s[j]==="\\"){j+=2;continue}
+                if(s[j]==="{")depth++
+                else if(s[j]==="}")depth--
+                j++
+            }
+            if(depth!==0)break
+            const inner=s.slice(openIdx+1,j-1).trim()
+            s=s.slice(0,m.index)+inner+s.slice(j)
+        }
+        return s
+    }
+    // 仅在剪贴板粘贴时转换：$$...$$ / \[...\] / \(...\) 转为行内 $...$，并剥离 \boxed{...}；代码块内保持原样。
+    function normalizePastedLatex(raw){
+        const src=String(raw||"")
+        if(!src||(!src.includes("$$")&&!src.includes("\\boxed")&&!src.includes("\\[")&&!src.includes("\\(")))return src
+        const cleanMath=(inner,collapseLines)=>{
+            let out=unwrapBoxedLatex(inner)
+            if(collapseLines)out=out.replace(/\s*\r?\n\s*/g," ")
+            return out.trim()
+        }
+        const transformSegment=seg=>{
+            // 先按块边界切分，防止未闭合的 $$ 吞掉后续 <!-- chenxi:... --> 标记；
+            // 先处理单行公式再处理多行，避免单行少打一个 $ 的公式吞掉下一行。
+            const blocks=seg.split(/(?=<!-- chenxi:(?:block|reference) )/)
+            return blocks.map(b=>{
+                let s=b.replace(/(^|[^\\])\$\$([^$\n]+?)\$\$/g,(_,pre,inner)=>pre+"$"+cleanMath(inner,false)+"$")
+                s=s.replace(/(^|[^\\])\$\$([^$\n]+?)\$(?!\$)/g,(_,pre,inner)=>pre+"$"+cleanMath(inner,false)+"$")
+                s=s.replace(/(^|[^\\])\$\$([\s\S]*?)\$\$/g,(_,pre,inner)=>pre+"$"+cleanMath(inner,true)+"$")
+                s=s.replace(/\\\[([\s\S]*?)\\\]/g,(_,inner)=>"$"+cleanMath(inner,true)+"$")
+                s=s.replace(/\\\(([\s\S]*?)\\\)/g,(_,inner)=>"$"+cleanMath(inner,false)+"$")
+                s=s.replace(/(^|[^\\\$])\$([^$\n]+?)\$/g,(whole,pre,inner)=>{
+                    if(!inner.includes("\\boxed"))return whole
+                    return pre+"$"+unwrapBoxedLatex(inner)+"$"
+                })
+                return s
+            }).join("")
+        }
+        const codeRe=/(```[\s\S]*?```|"""[\s\S]*?"""|`[^`\n]*`)/g
+        let out="",last=0,m
+        while((m=codeRe.exec(src))){
+            if(m.index>last)out+=transformSegment(src.slice(last,m.index))
+            out+=m[0]
+            last=m.index+m[0].length
+        }
+        if(last<src.length)out+=transformSegment(src.slice(last))
+        return out
+    }
     function pastedParts(raw){
         const text=raw.replace(/\r\n?/g,"\n").replace(/\n+$/,"")
         const parts=text.split("\n")
@@ -798,13 +895,23 @@ FocusScope {
     function isStructuredPaste(parts){
         return parts.some(l=>/^\s*(?:[-*+]|\d+\.)\s+/.test(l))||/^\s*(?::::+|：：：+|""")[ \t]*$/.test(parts[0]||"")||/^\s*\|.*\|\s*$/.test(parts[0]||"")
     }
-    // 大纲行内粘贴多行内容：拆成多条大纲行（保留列表层级/围栏块），而不是把换行塞进同一个块。
+    // 大纲行内粘贴：先执行粘贴 LaTeX 规整（仅粘贴触发），多行内容拆成多条大纲行。
     function pasteOutlineLines(i,field){
         if(i<0||!items[i]||!field)return false
         const cur=items[i]
         if(isBlockText(cur.text||"")||isTableBlock(cur.text||""))return false
-        const parsedText=pastedParts(clipboardText())
-        if(parsedText.parts.length<2)return false
+        const rawClip=clipboardText()
+        const cleaned=normalizePastedLatex(rawClip)
+        const parsedText=pastedParts(cleaned)
+        if(parsedText.parts.length<2){
+            if(cleaned!==rawClip){
+                const a=field.selectionStart,b=field.selectionEnd
+                field.remove(a,b);field.insert(a,cleaned)
+                field.cursorPosition=a+cleaned.length
+                return true
+            }
+            return false
+        }
         const parts=parsedText.parts,text=parsedText.text
         const baseMarker=cur.marker||"- ",baseDepth=cur.depth||0
         const parsed=author.run("parseBody",[text,[]])||[]
@@ -833,10 +940,10 @@ FocusScope {
         change(list,last,texts[texts.length-1].length-after.length)
         return true
     }
-    // 多选（无输入框）状态下粘贴：把剪贴板内容解析成大纲行插入到当前行之后。
+    // 多选（无输入框）状态下粘贴：把剪贴板内容规整 LaTeX 并解析成大纲行插入到当前行之后。
     function pasteOutlineRows(i){
         if(i<0||!items[i])return false
-        const parsedText=pastedParts(clipboardText())
+        const parsedText=pastedParts(normalizePastedLatex(clipboardText()))
         if(!parsedText.text)return false
         const parsed=author.run("parseBody",[parsedText.text,[]])||[]
         if(!parsed.length)return false

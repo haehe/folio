@@ -378,7 +378,10 @@ void Vault::save(const Library &before, const Library &after) {
     revision=updated;
 }
 QString Vault::asset(QString path) const {
+    path=path.trimmed();
+    if(path.startsWith('<')&&path.endsWith('>')) path=path.mid(1,path.size()-2).trimmed();
     if(path.startsWith("../assets/")) path.remove(0,3);
+    else if(path.startsWith("./assets/")) path.remove(0,2);
     if(!QRegularExpression(R"(^assets/[^/\\:]+$)").match(path).hasMatch()) return {};
     QFileInfo info(root.filePath(path));
     if(!info.isFile() || !plain(info) || !plain(QFileInfo(root.filePath("assets")))) return {};

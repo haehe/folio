@@ -626,8 +626,13 @@ QVariantList Session::search(QString query) const {
             if(p.reference)continue;
             auto names=p.names();
             if(doc.conceptPage())names<<doc.title;
+            QStringList aliases;
+            for(const auto &av:lib.meta("segments",p.segment).value("aliases").toArray()){
+                const auto a=av.toString().trimmed();
+                if(!a.isEmpty())aliases<<a;
+            }
             auto label=lib.meta("segments",p.segment)["source"].toObject()["label"].toString();
-            auto haystack=(p.title+"\n"+p.body+"\n"+doc.title+"\n"+label+"\n"+names.join("\n")).toLower();
+            auto haystack=(p.title+"\n"+p.body+"\n"+doc.title+"\n"+label+"\n"+names.join("\n")+"\n"+aliases.join("\n")).toLower();
             bool ok=true;
             for(auto token:tokens){
                 if(!token.startsWith('#')&&!token.startsWith("[[")){ok=haystack.contains(token);}
@@ -636,6 +641,7 @@ QVariantList Session::search(QString query) const {
                     if(token.startsWith("[[")&&token.endsWith("]]"))token=token.mid(2,token.size()-4);
                     ok=p.title.toLower()==token;
                     for(auto name:names)if(name.toLower()==token||name.toLower().startsWith(token+"/"))ok=true;
+                    for(const auto &a:aliases)if(a.toLower()==token)ok=true;
                 }
                 if(!ok)break;
             }

@@ -13,7 +13,7 @@ Rectangle {
     property string query:""
     property string selected:""
     property bool trayOpen:false
-    property var orderState:[]     // [{t:"card",id} | {t:"seg",id,title,collapsed}]
+    property var orderState:[]     // [{t:"card",id,seg:""} | {t:"seg",id,title,collapsed}]
     property var holdState:[]      // 暂存栏中的卡片 id
     property var viewModel:[]      // 当前可见行 [{kind:"card"|"seg",id,key,...}]
     property bool loaded:false
@@ -41,6 +41,8 @@ Rectangle {
     property int dropTarget:-1
     property real dropY:0
     property bool dropTray:false
+    property string dropSegId:""
+    property string dropOnSegId:""
     property real pointerX:0
     property real pointerY:0
     // 卡片 id -> part 字典（避免每个委托绑定里 O(n) 扫描文档条目，长文档下数据变化时不再 O(n²)）。
@@ -67,16 +69,26 @@ Rectangle {
     function matches(p,q){
         if(!p)return false
         const kindLabel=({text:"笔记",concept:"概念",compare:"对比",formula:"公式",image:"图像",excerpt:"摘录"})[p.kind]||"笔记"
-        const text=String(p.title||"")+"\n"+String(p.body||"")+"\n"+(p.tags||[]).join(" ")+"\n"+kindLabel+" "+String(p.placementTitle||"")
+        const text=String(p.title||"")+"\n"+String(p.body||"")+"\n"+(p.tags||[]).join(" ")+"\n"+(p.aliases||[]).join(" ")+"\n"+kindLabel+" "+String(p.placementTitle||"")
         return text.toLowerCase().includes(q)
     }
+    function segTailIndex(segId,list){
+        const arr=list||orderState
+        const si=arr.findIndex(e=>e.t==="seg"&&e.id===segId)
+        if(si<0)return arr.length
+        let end=si+1
+        for(let i=si+1;i<arr.length;i++)if(arr[i].t==="card"&&arr[i].seg===segId)end=i+1
+        return end
+    }
     function sectionCount(i){
+        const seg=orderState[i]
+        if(!seg||seg.t!=="seg")return 0
         let n=0
-        for(let j=i+1;j<orderState.length&&orderState[j].t!=="seg";j++)if(orderState[j].t==="card")n++
+        for(const e of orderState)if(e.t==="card"&&e.seg===seg.id&&!holdState.includes(e.id))n++
         return n
     }
     function entrySig(m){
-        return m.kind==="seg"?("S\u001f"+m.key+"\u001f"+m.title+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count):("C\u001f"+m.key+"\u001f"+m.id)
+        return m.kind==="seg"?("S\u001f"+m.key+"\u001f"+m.title+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count):("C\u001f"+m.key+"\u001f"+m.id+"\u001f"+(m.seg||""))
     }
     function rebuild(){
         const q=query.trim().toLowerCase(),out=[]
@@ -84,21 +96,22 @@ Rectangle {
             for(const e of orderState){
                 if(e.t!=="card")continue
                 const p=partOf(e.id)
-                if(p&&matches(p,q))out.push({kind:"card",id:e.id,key:"card:"+e.id,ord:-1})
+                if(p&&matches(p,q))out.push({kind:"card",id:e.id,key:"card:"+e.id,seg:e.seg||"",ord:-1})
             }
         }else{
             const fids=filteredIds()
-            let collapsed=false
+            const collapsedMap={}
+            for(const e of orderState)if(e.t==="seg")collapsedMap[e.id]=!!e.collapsed
             for(let i=0;i<orderState.length;i++){
                 const e=orderState[i]
                 if(e.t==="seg"){
-                    collapsed=!!e.collapsed
-                    out.push({kind:"seg",id:e.id,key:"seg:"+i,title:e.title,collapsed:collapsed,count:sectionCount(i),ord:i})
+                    out.push({kind:"seg",id:e.id,key:"seg:"+i,title:e.title,collapsed:!!e.collapsed,count:sectionCount(i),ord:i})
                     continue
                 }
-                if(collapsed||holdState.includes(e.id))continue
+                const sg=e.seg||""
+                if((sg&&collapsedMap[sg])||holdState.includes(e.id))continue
                 if(!fids[e.id])continue
-                out.push({kind:"card",id:e.id,key:"card:"+e.id,ord:i})
+                out.push({kind:"card",id:e.id,key:"card:"+e.id,seg:sg,ord:i})
             }
         }
         const nextSig=out.map(entrySig).join("\u001e")
@@ -107,7 +120,7 @@ Rectangle {
     }
     function save(){
         if(testing||!docId)return
-        views.setValue("strip-"+docId,JSON.stringify({order:orderState,hold:holdState,sort:sortMode}))
+        views.setValue("strip-"+docId,JSON.stringify({v:2,order:orderState,hold:holdState,sort:sortMode}))
         win.stripRevision++
     }
     function flushOrder(){
@@ -125,16 +138,25 @@ Rectangle {
         try{saved=raw?JSON.parse(raw):null}catch(e){saved=null}
         const items=win.dataSet.items||[]
         const idSet={};for(const p of items)idSet[p.id]=true
+        const hasV2=!!(saved&&Number(saved.v)>=2)
+        const segIds={}
+        if(saved&&Array.isArray(saved.order)){
+            for(const e of saved.order)if(e&&e.t==="seg"&&e.id)segIds[String(e.id)]=true
+        }
         const order=[],seen={}
         if(saved&&Array.isArray(saved.order)){
             for(const e of saved.order){
                 if(!e||!e.t)continue
-                if(e.t==="card"&&idSet[e.id]&&!seen[e.id]){seen[e.id]=true;order.push({t:"card",id:e.id})}
+                if(e.t==="card"&&idSet[e.id]&&!seen[e.id]){
+                    seen[e.id]=true
+                    const sg=(hasV2&&e.seg&&segIds[String(e.seg)])?String(e.seg):""
+                    order.push({t:"card",id:e.id,seg:sg})
+                }
                 else if(e.t==="seg"&&e.id)order.push({t:"seg",id:String(e.id),title:String(e.title||"未命名分段"),collapsed:!!e.collapsed})
             }
         }
-        // 初始排序继承文档内已有卡片顺序；未入列的新卡片（含连续摘录新增卡）按序追加。
-        for(const p of items)if(!seen[p.id]){seen[p.id]=true;order.push({t:"card",id:p.id})}
+        // 初始排序继承文档内已有卡片顺序；未入列的新卡片（含连续摘录新增卡）按序追加（默认不属于任何分段）。
+        for(const p of items)if(!seen[p.id]){seen[p.id]=true;order.push({t:"card",id:p.id,seg:""})}
         const hold=(saved&&Array.isArray(saved.hold)?saved.hold:[]).filter(id=>idSet[id]&&!seen[id])
         orderState=order;holdState=hold;trayOpen=hold.length>0
         const savedSort=saved&&typeof saved.sort==="string"?saved.sort:"manual"
@@ -150,22 +172,27 @@ Rectangle {
         refreshParts()
         const items=win.dataSet.items||[]
         const idSet={};for(const p of items)idSet[p.id]=true
+        const segIds={};for(const e of orderState)if(e.t==="seg")segIds[e.id]=true
         let changed=false
         const next=[]
         for(const e of orderState){
             if(e.t==="seg"){next.push(e);continue}
-            if(idSet[e.id])next.push(e);else changed=true
+            if(idSet[e.id]){
+                const sg=e.seg&&segIds[e.seg]?e.seg:""
+                if(sg!==(e.seg||"")){next.push({t:"card",id:e.id,seg:sg});changed=true}
+                else next.push(e)
+            }else changed=true
         }
         const placed={};for(const e of next)if(e.t==="card")placed[e.id]=true
         for(const p of items){
             if(placed[p.id])continue
             placed[p.id]=true;changed=true
-            let ins=next.length
+            let ins=next.length,sg=""
             if(pendingSegId){
                 const si=next.findIndex(e=>e.t==="seg"&&e.id===pendingSegId)
-                if(si>=0){ins=si+1;pendingSegId=""}
+                if(si>=0){ins=segTailIndex(pendingSegId,next);sg=pendingSegId;pendingSegId=""}
             }
-            next.splice(ins,0,{t:"card",id:p.id})
+            next.splice(ins,0,{t:"card",id:p.id,seg:sg})
         }
         if(pendingSegId&&!next.some(e=>e.t==="seg"&&e.id===pendingSegId))pendingSegId=""
         const hold=holdState.filter(id=>idSet[id]&&!placed[id])
@@ -222,7 +249,10 @@ Rectangle {
         const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
         const next=orderState.slice()
         let at=next.length
-        if(selected){const i=next.findIndex(e=>e.t==="card"&&e.id===selected);if(i>=0)at=i+1}
+        if(selected){
+            const i=next.findIndex(e=>e.t==="card"&&e.id===selected)
+            if(i>=0)at=next[i].seg?segTailIndex(next[i].seg,next):i+1
+        }
         next.splice(at,0,seg)
         orderState=next;editingSeg=seg.id
         commit()
@@ -231,7 +261,10 @@ Rectangle {
     function insertSegmentAfter(orderIdx){
         const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
         const next=orderState.slice()
-        const at=Math.max(0,Math.min(orderIdx+1,next.length))
+        let at=Math.max(0,Math.min(orderIdx+1,next.length))
+        const ref=next[orderIdx]
+        if(ref&&ref.t==="card"&&ref.seg)at=segTailIndex(ref.seg,next)
+        else if(ref&&ref.t==="seg")at=segTailIndex(ref.id,next)
         next.splice(at,0,seg)
         orderState=next;editingSeg=seg.id
         commit()
@@ -247,9 +280,22 @@ Rectangle {
         orderState=next;commit()
     }
     function removeSeg(id){
-        orderState=orderState.filter(e=>!(e.t==="seg"&&e.id===id))
+        orderState=orderState.filter(e=>!(e.t==="seg"&&e.id===id)).map(e=>e.t==="card"&&e.seg===id?Object.assign({},e,{seg:""}):e)
         if(editingSeg===id)editingSeg=""
         commit()
+    }
+    function ejectFromSeg(id){
+        const i=orderState.findIndex(e=>e.t==="card"&&e.id===id)
+        if(i<0||!orderState[i].seg)return
+        const segId=orderState[i].seg
+        const next=orderState.slice()
+        const card=Object.assign({},next.splice(i,1)[0],{seg:""})
+        const at=segTailIndex(segId,next)
+        next.splice(at,0,card)
+        orderState=next
+        sortMode="manual"
+        commit()
+        selected=id
     }
     function allCollapsed(){
         const segs=orderState.filter(e=>e.t==="seg")
@@ -292,25 +338,30 @@ Rectangle {
             return a.i-b.i
         }
         const result=[]
-        let section=[]
+        let section=[],sectionSeg=null
         const flush=()=>{
             if(!section.length)return
             section=section.map((e,i)=>({e:e,i:i}))
                 .sort(cmp)
                 .map(x=>x.e)
             for(const e of section)result.push(e)
-            section=[]
+            section=[];sectionSeg=null
         }
         for(const e of orderState){
             if(e.t==="seg"){flush();result.push(e)}
-            else section.push(e)
+            else{
+                const sg=e.seg||""
+                if(sectionSeg!==null&&sectionSeg!==sg)flush()
+                sectionSeg=sg
+                section.push(e)
+            }
         }
         flush()
         orderState=result
         commit()
     }
 
-    // ——— 键盘微调：Alt+↑/↓ 上下移动一位（跨分段边界自然进入相邻分段） ———
+    // ——— 键盘微调：Alt+↑/↓ 上下移动一位（自动沿用目标位置所属分段） ———
     function moveSelected(step){
         if(!selected)return
         const i=orderState.findIndex(e=>e.t==="card"&&e.id===selected)
@@ -319,7 +370,8 @@ Rectangle {
         for(let j=i+step;j>=0&&j<orderState.length;j+=step)if(orderState[j].t==="card"){target=j;break}
         if(target<0)return
         const next=orderState.slice()
-        const entry=next.splice(i,1)[0]
+        const targetSeg=next[target].seg||""
+        const entry=Object.assign({},next.splice(i,1)[0],{seg:targetSeg})
         next.splice(target,0,entry)
         orderState=next
         sortMode="manual"
@@ -350,7 +402,7 @@ Rectangle {
         pointerX=p.x;pointerY=p.y
         dragging=true;dragKind=kind;dragId=id;dragKey=String(key||"");dragTitle=title||""
         dragSource=kind==="seg"?"list":(trayStart?"tray":"list")
-        dropSlot=-1;dropTarget=-1;dropTray=false
+        dropSlot=-1;dropTarget=-1;dropTray=false;dropSegId="";dropOnSegId=""
         updateDrag(p)
         autoScroll.restart()
     }
@@ -369,21 +421,35 @@ Rectangle {
         for(let i=0;i<viewModel.length;i++){
             const m=viewModel[i]
             if(dragKind==="card"&&m.kind==="card"&&m.id===dragId)continue
-            if(dragKind==="seg"&&m.kind==="seg"&&m.key===dragKey)continue
+            if(dragKind==="seg"&&((m.kind==="seg"&&m.key===dragKey)||(m.kind==="card"&&m.seg===dragId)))continue
             const it=rowRep.itemAt(i)
             if(!it)continue
-            refs.push({idx:m.kind==="seg"?m.ord:m.ord,y:it.y,h:it.height})
+            refs.push({idx:m.ord,kind:m.kind,id:m.id,seg:m.seg||"",y:it.y,h:it.height})
         }
-        // 拖出到暂存栏（仅列表中的卡片/分段可暂存；暂存栏里的卡片拖回列表）
-        if(dragSource==="list"&&inTray){
-            dropTray=true;dropSlot=-1;dropTarget=-1
+        // 拖出到暂存栏（仅列表中的卡片可暂存；暂存栏里的卡片拖回列表）
+        if(dragSource==="list"&&dragKind==="card"&&inTray){
+            dropTray=true;dropSlot=-1;dropTarget=-1;dropSegId="";dropOnSegId=""
             dropLine.visible=false
             return
         }
         dropTray=false
+        dropOnSegId=""
         if(!inList){
-            dropSlot=-1;dropTarget=-1;dropLine.visible=false
+            dropSlot=-1;dropTarget=-1;dropSegId="";dropLine.visible=false
             return
+        }
+        // 拖卡片直接悬停在分段条中央：松开即加入该分段。
+        if(dragKind==="card"){
+            for(const r of refs){
+                if(r.kind==="seg"&&viewY>=r.y+r.h*0.18&&viewY<=r.y+r.h*0.82){
+                    dropOnSegId=r.id
+                    dropSegId=r.id
+                    dropSlot=0
+                    dropTarget=segTailIndex(r.id,orderState)
+                    dropLine.visible=false
+                    return
+                }
+            }
         }
         let k=refs.length
         for(let i=0;i<refs.length;i++)if(viewY<refs[i].y+refs[i].h/2){k=i;break}
@@ -392,20 +458,38 @@ Rectangle {
         else if(k===0)target=refs[0].idx
         else if(k>=refs.length)target=refs[refs.length-1].idx+1
         else target=refs[k].idx
+        let assignedSeg=""
+        if(dragKind==="card"&&refs.length){
+            const prevRef=k>0?refs[k-1]:null
+            const nextRef=k<refs.length?refs[k]:null
+            if(prevRef&&nextRef&&prevRef.kind==="card"&&prevRef.seg&&nextRef.kind==="card"&&nextRef.seg===prevRef.seg){
+                assignedSeg=prevRef.seg
+            }else if(prevRef&&(prevRef.kind==="seg"||(prevRef.kind==="card"&&prevRef.seg))&&p.x>rows.x+28){
+                assignedSeg=prevRef.kind==="seg"?prevRef.id:prevRef.seg
+            }
+        }else if(dragKind==="seg"&&k>0&&k<refs.length){
+            // 分段不能插入到另一个分段的成员中间，自动贴到该分段末尾。
+            const nextRef=refs[k]
+            if(nextRef.kind==="card"&&nextRef.seg){
+                target=segTailIndex(nextRef.seg,orderState)
+                while(k<refs.length&&refs[k].kind==="card"&&refs[k].seg===nextRef.seg)k++
+            }
+        }
         let ly
         if(!refs.length)ly=8
         else if(k===0)ly=Math.max(0,refs[0].y-5)
         else if(k>=refs.length)ly=refs[refs.length-1].y+refs[refs.length-1].h+3
         else ly=(refs[k-1].y+refs[k-1].h+refs[k].y)/2
-        dropSlot=k;dropTarget=target;dropY=ly
-        dropLine.x=rows.x
-        dropLine.width=rows.width
+        dropSlot=k;dropTarget=target;dropY=ly;dropSegId=assignedSeg
+        const indent=assignedSeg?18:0
+        dropLine.x=rows.x+indent
+        dropLine.width=Math.max(40,rows.width-indent)
         dropLine.y=flick.y+rows.y+ly-flick.contentY
         dropLine.visible=dropLine.y>flick.y+2&&dropLine.y<flick.y+flick.height-2
     }
-    function expandForInsertion(ins){
-        let si=-1
-        for(let i=Math.min(ins-1,orderState.length-1);i>=0;i--)if(orderState[i].t==="seg"){si=i;break}
+    function expandSeg(segId){
+        if(!segId)return
+        const si=orderState.findIndex(e=>e.t==="seg"&&e.id===segId)
         if(si>=0&&orderState[si].collapsed){
             const next=orderState.slice()
             next[si]=Object.assign({},next[si],{collapsed:false})
@@ -420,16 +504,17 @@ Rectangle {
         autoScroll.stop()
         const src=dragSource,kind=dragKind,id=dragId
         const wantTray=dropTray,slot=dropSlot,target=dropTarget
+        const assignedSeg=dropSegId,onSeg=dropOnSegId
         dragging=false;dragSource="";dragKind="";dragId="";dragKey="";dragTitle=""
-        dropSlot=-1;dropTarget=-1;dropTray=false;dropLine.visible=false
+        dropSlot=-1;dropTarget=-1;dropTray=false;dropSegId="";dropOnSegId="";dropLine.visible=false
         if(src==="tray"){
             if(slot>=0&&target>=0){
                 const next=orderState.slice()
-                const ins=Math.max(0,Math.min(target,next.length))
-                next.splice(ins,0,{t:"card",id:id})
+                const ins=onSeg?segTailIndex(onSeg,next):Math.max(0,Math.min(target,next.length))
+                next.splice(ins,0,{t:"card",id:id,seg:onSeg||assignedSeg||""})
                 orderState=next
                 holdState=holdState.filter(x=>x!==id)
-                expandForInsertion(ins)
+                expandSeg(onSeg||assignedSeg)
                 if(!holdState.length)trayOpen=false
                 sortMode="manual"
                 commit()
@@ -441,12 +526,19 @@ Rectangle {
             if(slot<0||target<0)return
             const from=orderState.findIndex(e=>e.t==="seg"&&e.id===id)
             if(from<0)return
-            const next=orderState.slice()
-            const entry=next.splice(from,1)[0]
-            let ins=target
-            if(from<ins)ins--
+            const head=orderState[from]
+            const block=[head]
+            const removedIdx={}
+            removedIdx[from]=true
+            for(let i=0;i<orderState.length;i++){
+                if(orderState[i].t==="card"&&orderState[i].seg===id){block.push(orderState[i]);removedIdx[i]=true}
+            }
+            let ins=0
+            for(let i=0;i<Math.min(target,orderState.length);i++)if(!removedIdx[i])ins++
+            const next=[]
+            for(let i=0;i<orderState.length;i++)if(!removedIdx[i])next.push(orderState[i])
             ins=Math.max(0,Math.min(ins,next.length))
-            next.splice(ins,0,entry)
+            next.splice(ins,0,...block)
             orderState=next
             sortMode="manual"
             commit()
@@ -468,12 +560,13 @@ Rectangle {
         if(slot<0||target<0)return
         const next=orderState.slice()
         next.splice(from,1)
-        let ins=target
-        if(from<ins)ins--
+        const finalSeg=onSeg||assignedSeg||""
+        let ins=onSeg?segTailIndex(onSeg,next):target
+        if(!onSeg&&from<ins)ins--
         ins=Math.max(0,Math.min(ins,next.length))
-        next.splice(ins,0,{t:"card",id:id})
+        next.splice(ins,0,{t:"card",id:id,seg:finalSeg})
         orderState=next
-        expandForInsertion(ins)
+        expandSeg(finalSeg)
         sortMode="manual"
         commit()
         selected=id
@@ -481,7 +574,7 @@ Rectangle {
     function returnHeld(id){
         if(!id||!holdState.includes(id))return
         const next=orderState.slice()
-        next.push({t:"card",id:id})
+        next.push({t:"card",id:id,seg:""})
         orderState=next
         holdState=holdState.filter(x=>x!==id)
         if(!holdState.length)trayOpen=false
@@ -563,7 +656,10 @@ Rectangle {
             Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
                 hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
                 tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
-            Tool{objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;onClicked:win.edit(null)}
+            Tool{id:stripNewBtn;objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;onClicked:win.edit(null)
+                HoverHandler{id:stripNewHover}
+                NewCardMenu{anchorItem:stripNewBtn;triggerHovered:stripNewHover.hovered;allowHover:!testing&&!win.dataSet.concept}
+            }
             Tool{objectName:"stripAddSeg";symbol:"segment";text:"插入分段";size:12;tint:win.ink;hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
             Picker{
                 id:sortPicker;objectName:"stripSort"
@@ -614,7 +710,7 @@ Rectangle {
                     objectName:modelData.kind==="seg"?("stripSeg-"+modelData.id):("stripCard-"+modelData.id)
                     readonly property var m:modelData
                     readonly property bool seg:m.kind==="seg"
-                    readonly property bool isDragged:strip.dragging&&((strip.dragKind==="card"&&!seg&&m.id===strip.dragId)||(strip.dragKind==="seg"&&seg&&m.key===strip.dragKey))
+                    readonly property bool isDragged:strip.dragging&&((strip.dragKind==="card"&&!seg&&m.id===strip.dragId)||(strip.dragKind==="seg"&&((seg&&m.key===strip.dragKey)||(!seg&&m.seg===strip.dragId))))
                     readonly property var part:seg?null:(strip.partsById[m.id]||null)
                     readonly property bool hovered:rowHover.hovered
                     readonly property bool selectedCard:!seg&&strip.selected===m.id
@@ -635,10 +731,18 @@ Rectangle {
                     Behavior on height{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
                     HoverHandler{id:rowHover}
 
-                    // —— 卡片行 ——
+                    // —— 卡片行（归属某分段时右缩进并显示左侧竖线，与下方未分组卡片明确区分） ——
+                    Rectangle{
+                        visible:!rowItem.seg&&!!rowItem.m.seg
+                        x:7;width:2;height:parent.height;radius:1
+                        color:Qt.alpha(win.accent,.35)
+                    }
                     Rectangle{
                         id:cardBox
-                        visible:!rowItem.seg;anchors.fill:parent;anchors.bottomMargin:2
+                        visible:!rowItem.seg
+                        anchors.top:parent.top;anchors.bottom:parent.bottom;anchors.right:parent.right;anchors.left:parent.left
+                        anchors.leftMargin:(!rowItem.seg&&rowItem.m.seg)?18:0
+                        anchors.bottomMargin:2
                         radius:9
                         color:rowItem.selectedCard?(win.dark?"#1b3150":"#edf3fb"):(rowItem.hovered?(win.dark?"#232323":"#ffffff"):win.card)
                         border.width:rowItem.selectedCard?1.6:1
@@ -652,7 +756,7 @@ Rectangle {
                             Text{
                                 id:compactMeta;objectName:"stripMeta-"+rowItem.m.id
                                 anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
-                                anchors.rightMargin:rowItem.chipShown?64:0
+                                anchors.rightMargin:rowItem.chipShown?(rowItem.m.seg?104:64):0
                                 visible:text.length>0
                                 text:rowItem.metaLine;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
                             }
@@ -705,16 +809,26 @@ Rectangle {
                             }
                         }
 
-                        // 行尾悬停：在此卡片后插入分段条（悬停时才创建按钮，降低整列表实例数）
+                        // 行尾悬停：在此卡片后插入分段条 / 移出分段（悬停时才创建按钮，降低整列表实例数）
                         Loader{
                             active:rowItem.chipShown
                             anchors.right:parent.right;anchors.bottom:parent.bottom;anchors.rightMargin:10;anchors.bottomMargin:2
                             sourceComponent:Component{
-                                Tool{
-                                    objectName:"segAfter-"+rowItem.m.id
-                                    height:18;size:10;inset:4;text:"+ 分段";tint:win.accent;fill:win.card
-                                    hint:"在此卡片后插入分段条"
-                                    onClicked:strip.insertSegmentAfter(rowItem.m.ord)
+                                Row{
+                                    spacing:4
+                                    Tool{
+                                        visible:!!rowItem.m.seg
+                                        objectName:"segEject-"+rowItem.m.id
+                                        height:18;size:10;inset:4;text:"移出";tint:win.muted;fill:win.card
+                                        hint:"将此卡片移出当前分段"
+                                        onClicked:strip.ejectFromSeg(rowItem.m.id)
+                                    }
+                                    Tool{
+                                        objectName:"segAfter-"+rowItem.m.id
+                                        height:18;size:10;inset:4;text:"+ 分段";tint:win.accent;fill:win.card
+                                        hint:"在此卡片后插入分段条"
+                                        onClicked:strip.insertSegmentAfter(rowItem.m.ord)
+                                    }
                                 }
                             }
                         }
@@ -739,7 +853,10 @@ Rectangle {
                     // —— 分段头行 ——
                     Rectangle{
                         visible:rowItem.seg;anchors.fill:parent;anchors.bottomMargin:2
-                        radius:6;color:rowItem.hovered?(win.dark?"#1f1f1f":"#eef0ec"):"transparent"
+                        radius:6
+                        color:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?Qt.alpha(win.accent,.16):(rowItem.hovered?(win.dark?"#1f1f1f":"#eef0ec"):"transparent")
+                        border.width:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?1.5:0
+                        border.color:win.accent
                         Row{
                             id:segRow
                             anchors.verticalCenter:parent.verticalCenter;anchors.left:parent.left;anchors.leftMargin:2
@@ -758,8 +875,9 @@ Rectangle {
                                 }
                                 Text{
                                     visible:strip.editingSeg!==rowItem.m.id
-                                    x:Math.min(parent.width-64,titleSeg.implicitWidth+8);anchors.verticalCenter:parent.verticalCenter
-                                    text:(rowItem.m.count||0)+" 张";font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+                                    x:Math.min(parent.width-80,titleSeg.implicitWidth+8);anchors.verticalCenter:parent.verticalCenter
+                                    text:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?"松开加入分段":((rowItem.m.count||0)+" 张")
+                                    font.pixelSize:11;color:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?win.accent:win.muted;textFormat:Text.PlainText
                                 }
                                 TextMetrics{id:titleSeg;font.pixelSize:13;font.bold:true;text:rowItem.seg?(rowItem.m.title||""):""}
                                 InkField{
@@ -775,7 +893,6 @@ Rectangle {
                                 TapHandler{
                                     acceptedButtons:Qt.LeftButton
                                     enabled:strip.editingSeg!==rowItem.m.id
-                                    onSingleTapped:strip.toggleSeg(rowItem.m.id)
                                     onDoubleTapped:{strip.editingSeg=rowItem.m.id}
                                 }
                                 DragHandler{

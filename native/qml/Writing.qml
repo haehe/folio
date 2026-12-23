@@ -80,6 +80,12 @@ ColumnLayout {
         persistState()
         return true
     }
+    function reorderSheet(fromKey,toKey){
+        if(!outline||!tree)return false
+        if(!tree.reorderSheet(fromKey,toKey))return false
+        persistState()
+        return true
+    }
     // 新建碎片时套用 Sheet 模板：每个模板 sheet 生成一个顶层父行与一条空子行，并直接进入 Sheet 制度。
     function applyTemplate(names){
         const list=(names||[]).map(n=>String(n||"").trim()).filter(Boolean)
@@ -256,6 +262,17 @@ ColumnLayout {
             background:Rectangle{visible:!writer.pageMode;color:win.tools;radius:7;border.color:raw.activeFocus?win.accent:win.line}
             Keys.onPressed:e=>{
                 if(writer.keys(e)){e.accepted=true;return}
+                if(!readOnly&&!inputMethodComposing&&(e.modifiers&Qt.ControlModifier)&&!(e.modifiers&Qt.ShiftModifier)&&e.key===Qt.Key_V){
+                    const rawClip=tree.clipboardText()
+                    const cleaned=tree.normalizePastedLatex(rawClip)
+                    if(cleaned!==rawClip){
+                        const a=selectionStart,b=selectionEnd
+                        remove(a,b);insert(a,cleaned)
+                        cursorPosition=a+cleaned.length
+                        e.accepted=true
+                        return
+                    }
+                }
                 if(readOnly||inputMethodComposing||!(e.key===Qt.Key_Tab||e.key===Qt.Key_Backtab))return
                 let start=text.slice(0,cursorPosition).lastIndexOf("\n")+1
                 if(e.key===Qt.Key_Backtab||e.modifiers&Qt.ShiftModifier){

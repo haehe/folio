@@ -179,7 +179,7 @@ Item {
                 FolioOption{objectName:"toggleSheets";symbol:"sheets";text:writing.sheets?"转为平铺（取消 Sheet）":"转换为 Sheet 制度"
                     enabled:writing.outline&&(writing.sheets||(writing.sheetList&&writing.sheetList.length>0));onTriggered:pageRoot.toggleSheets()}
                 FolioOption{objectName:"save";symbol:"check";enabled:!editPopup.saving&&!editPopup.leaving&&!editPopup.composing&&!editPopup.deriving&&(editPopup.compareMode?pageRoot.compareReady:!!title.text.trim())
-                    text:"保存并关闭";shortcutLabel:"Ctrl+S";onTriggered:editPopup.save()}
+                    text:"保存";shortcutLabel:"Ctrl+S";onTriggered:editPopup.saveInPlace()}
                 MenuRule{}
                 FolioOption{objectName:"cancelEdit";symbol:"undo";text:editPopup.liveSaved?"撤销本轮编辑…":"放弃未保存修改";onTriggered:{editPopup.confirmDelete=false;editPopup.cancel()}}
                 FolioOption{visible:!!editPopup.pid;height:visible?implicitHeight:0;objectName:"removeCard";symbol:"trash";text:"删除碎片…";destructive:true;onTriggered:editPopup.removeCurrent()}
@@ -371,24 +371,70 @@ Item {
                     Keys.onPressed:e=>{if(!inputMethodComposing&&e.key===Qt.Key_Backspace&&!text&&pageRoot.tags.length){tagField.text=pageRoot.tags.slice(0,-1).join("，");e.accepted=true}}
                 }
             }
-            // Sheet 制度：在碎片上方切换不同的 sheet（顶层带子项的行变成标签）。
+            // Sheet 制度：在碎片上方切换不同的 sheet（顶层带子项的行变成标签，左右拖动可交换位置）。
             Flow{
+                id:sheetTabFlow
+                property string dragKey:""
+                property string dropKey:""
                 visible:editPopup.pageOpen&&writing.outline&&writing.sheets&&!pageRoot.compareMode
                 width:parent.width;spacing:6;topPadding:4;bottomPadding:10
-                Repeater{model:pageRoot.sheetTabs
+                Repeater{id:sheetTabRep;model:pageRoot.sheetTabs
                     Rectangle{
                         id:sheetTab;objectName:"sheetTab"+index
                         readonly property bool current:writing.activeSheet.toLowerCase()===String(modelData.key).toLowerCase()
+                        readonly property bool isDragSource:sheetTabFlow.dragKey===modelData.key
+                        readonly property bool isDropTarget:!!sheetTabFlow.dragKey&&sheetTabFlow.dropKey===modelData.key&&sheetTabFlow.dragKey!==modelData.key
                         width:Math.min(200,Math.max(56,sheetTabLabel.implicitWidth+24));height:28;radius:7
+                        opacity:isDragSource?0.55:1
                         color:current?(win.dark?"#2c4a78":"#e4eeea"):win.soft
-                        border.width:1;border.color:current?win.accent:win.line
+                        border.width:isDropTarget?2:1
+                        border.color:(current||isDropTarget)?win.accent:win.line
                         Accessible.role:Accessible.PageTab;Accessible.name:modelData.title;Accessible.checked:current
                         Text{id:sheetTabLabel;anchors.centerIn:parent;width:Math.min(180,implicitWidth);elide:Text.ElideRight;textFormat:Text.PlainText
                             text:modelData.title;font.pixelSize:12;font.bold:sheetTab.current
                             color:sheetTab.current?win.accent:win.ink}
-                        MouseArea{anchors.fill:parent;cursorShape:Qt.PointingHandCursor;preventStealing:true
-                            onClicked:writing.setSheet(modelData.key)
-                            onDoubleClicked:pageRoot.beginRenameSheet(modelData.key)}
+                        MouseArea{
+                            id:tabDragArea
+                            anchors.fill:parent;preventStealing:true
+                            cursorShape:moved?Qt.ClosedHandCursor:Qt.PointingHandCursor
+                            property real pressX:0
+                            property bool moved:false
+                            onPressed:m=>{pressX=m.x;moved=false}
+                            onPositionChanged:m=>{
+                                if(!pressed||modelData.key==="__overview__")return
+                                if(!moved){
+                                    if(Math.abs(m.x-pressX)<6)return
+                                    moved=true
+                                    sheetTabFlow.dragKey=modelData.key
+                                }
+                                const pt=mapToItem(sheetTabFlow,m.x,m.y)
+                                let best="",bestDist=1e9
+                                for(let i=0;i<sheetTabRep.count;i++){
+                                    const item=sheetTabRep.itemAt(i)
+                                    const meta=pageRoot.sheetTabs[i]
+                                    if(!item||!meta||meta.key==="__overview__")continue
+                                    if(pt.x>=item.x&&pt.x<=item.x+item.width&&pt.y>=item.y-4&&pt.y<=item.y+item.height+4){
+                                        best=meta.key;break
+                                    }
+                                    if(pt.y>=item.y-10&&pt.y<=item.y+item.height+10){
+                                        const cx=item.x+item.width/2
+                                        const d=Math.abs(pt.x-cx)
+                                        if(d<bestDist){bestDist=d;best=meta.key}
+                                    }
+                                }
+                                sheetTabFlow.dropKey=best
+                            }
+                            onReleased:m=>{
+                                if(moved){
+                                    const fk=sheetTabFlow.dragKey,tk=sheetTabFlow.dropKey
+                                    moved=false;sheetTabFlow.dragKey="";sheetTabFlow.dropKey=""
+                                    if(fk&&tk&&fk!==tk)writing.reorderSheet(fk,tk)
+                                }
+                            }
+                            onCanceled:{moved=false;sheetTabFlow.dragKey="";sheetTabFlow.dropKey=""}
+                            onClicked:if(!moved)writing.setSheet(modelData.key)
+                            onDoubleClicked:if(!moved)pageRoot.beginRenameSheet(modelData.key)
+                        }
                     }
                 }
                 Tool{objectName:"addSheet";symbol:"plus";text:"Sheet";size:11;height:28;inset:8;tint:win.accent;hint:"新建一个 Sheet";onClicked:writing.addSheet()}
@@ -400,7 +446,7 @@ Item {
             Item{height:36;width:1}
             Rectangle{height:1;width:parent.width;color:win.writerLine}
             Text{width:parent.width;topPadding:12;font.pixelSize:11;color:win.writerMuted;wrapMode:Text.Wrap;lineHeight:1.6
-                text:writing.outline?"Enter 新块     Shift+Enter 块内换行     Tab / Shift+Tab 层级     $ 公式 + Tab 补全     [[ 双链":"Markdown 源码     Ctrl+S 保存并关闭"}
+                text:writing.outline?"Enter 新块     Shift+Enter 块内换行     Tab / Shift+Tab 层级     $ 公式 + Tab 补全     [[ 双链":"Markdown 源码     Ctrl+S 保存"}
             // 被引用的位置：列出全库指向本碎片的位置；对比总结（compare）单独分一栏。
             Rectangle{visible:!!editPopup.pid&&!pageRoot.compareMode&&editPopup.pageOpen;height:1;width:parent.width;color:win.writerLine}
             Column{

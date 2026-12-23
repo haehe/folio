@@ -160,11 +160,11 @@ public:
         if(!(width>0&&width<8192&&rise>0&&rise+depth>0&&rise+depth<2500&&width*(rise+depth)<3600000))return {};
         const auto ops=data[3].toArray();
         if(ops.isEmpty())return {};
-        QImage image(qCeil(width)+4,qCeil(rise+depth)+4,QImage::Format_ARGB32_Premultiplied);
+        QImage image(qCeil(width)+4,qCeil(rise+depth)+6,QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.translate(2,rise+2);
+        painter.translate(2,rise+3);
         painter.scale(em,em);
         for(const auto &op:ops){
             const auto command=op.toArray();

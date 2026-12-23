@@ -138,7 +138,7 @@ Column {
         // 相邻纯文本（含双链）合并为同一段，保持段落与空白不被破坏。
         // 围栏块（""" 代码、::: / ：：： 推导）优先整体切分，保护内部不被拆碎。
         const linkRe=/(\[\[[^\]\n]+\]\])/g
-        const blockRe=/(\$\$[\s\S]*?\$\$|!\[[^\]]*\]\((?:\.\.\/)?assets\/[^)]+\))/
+        const blockRe=/(\$\$[\s\S]*?\$\$|!\[[^\]]*\]\(\s*<?(?:\.\.\/|\.\/)?assets\/[^)>]+>?\s*\))/
         const fenceRe=/(^|\n)[ \t]*("""+|:::+|：：：+)[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g
         let out=[],text=""
         const flush=()=>{
@@ -153,7 +153,12 @@ Column {
             for(let t of seg.split(blockRe)){
                 if(!t)continue
                 if(t.startsWith("$$")){flush();out.push({type:1,value:t.slice(2,-2)})}
-                else if(t.startsWith("![")){flush();out.push({type:2,value:t.split("](").pop().slice(0,-1)})}
+                else if(t.startsWith("![")){
+                    flush()
+                    const m=/^!\[[^\]]*\]\(\s*<?((?:\.\.\/|\.\/)?assets\/[^)>]+)>?\s*\)$/.exec(t)
+                    const target=(m?m[1]:t.slice(t.indexOf("](")+2,-1)).trim().replace(/^<|>$/g,"").replace(/^\.\//,"")
+                    out.push({type:2,value:target})
+                }
                 else text+=t
             }
         }

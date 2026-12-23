@@ -103,13 +103,17 @@ function typeset(source,display) {
                 stack.push({child,start,width,offset})
             }
             for(const row of stack){
-                if(row.child){move(row.child,row.start,row.offset);box.ops.push(...row.child.ops)}
-                else{
+                if(row.child){
+                    move(row.child,row.start,row.offset)
+                    box.ops.push(...row.child.ops)
+                    box.top=Math.min(box.top,row.child.top)
+                    box.bottom=Math.max(box.bottom,row.child.bottom)
+                }else{
                     const border=row.inner.style
                     const thickness=(num(border.borderBottomWidth)||num(border.borderWidth)||.04)*em
                     const height=num(border.height)*em
                     box.ops.push([0,row.offset,thickness,height?"box":"line",box.w,height])
-                    box.top=Math.min(box.top,row.offset-thickness)
+                    box.top=Math.min(box.top,row.offset-(height||thickness))
                     box.bottom=Math.max(box.bottom,row.offset)
                 }
             }

@@ -295,7 +295,7 @@ Popup {
     property var clipRect:null
     property var sourceLines:[]
     readonly property bool naming:kind==="document"||kind==="rename"||(testing&&kind==="concept")
-    function begin(p,k,r,b,point){
+    function begin(p,k,r,b,point,templateSheets){
         if(visible&&(!pageOpen||p?.id===pid||!finish()))return
         confirmDelete=false;sheet.reset()
         origin=win.dataSet.id;libraryPath=store.folder;originPage=store.reader.page||0
@@ -315,6 +315,10 @@ Popup {
         open()
         if(page){
             writing.startPage(!pid&&kind==="formula")
+            if(!pid&&Array.isArray(templateSheets)&&templateSheets.length){
+                writing.applyTemplate(templateSheets)
+                initial=snapshot()
+            }
             // 旧对比碎片仍带手写标题时，打开即把标题迁移为自动生成的「概念A vs 概念B」。
             if(compareMode&&pid&&sourcePart?.title&&sheet.compareReady&&sourcePart.title!==sheet.compareTitle)
                 Qt.callLater(()=>{if(editPopup.visible&&editPopup.pid===pid&&!editPopup.saving)editPopup.save(true)})
@@ -327,14 +331,21 @@ Popup {
         else if(p?.derivations?.length)writing.switchView()
         else {bodyField.forceActiveFocus();if(!pid&&kind==="formula")bodyField.select(2,bodyField.length-2)}
     }
-    function save(live){
+    function save(live,explicitSave){
         if(!visible||saving||leaving||openedAt!==win.libraryEpoch)return false
         if(composing||deriving)return false
         saving=true
-        try{return submit(live)}
+        try{return submit(live,explicitSave)}
         finally{saving=false}
     }
-    function submit(live){
+    function saveInPlace(){
+        if(!testing&&page&&!reference&&!naming&&!(testing&&win.dataSet.concept)){
+            if(save(true,true))win.notify("已保存")
+            return true
+        }
+        return save()
+    }
+    function submit(live,explicitSave){
         flush.stop()
         if(composing||deriving)return false
         Qt.inputMethod.commit()
@@ -345,7 +356,7 @@ Popup {
             win.notify("来源已切换，请核对文档和页码。草稿已保留")
             return
         }
-        if(live&&(!visible||recovered||reference||naming||(testing&&win.dataSet.concept)))return false
+        if(live&&(!visible||(!explicitSave&&recovered)||reference||naming||(testing&&win.dataSet.concept)))return false
         if(!live&&liveSaved&&snapshot()===initial){close();return true}
         // 对比总结的标题只来自所选概念，不使用标题输入框。
         const finalTitle=compareMode?autoTitle:titleField.text
@@ -391,7 +402,7 @@ Popup {
             return true
         }else {board.previous={};again=false;return false}
     }
-    Shortcut{sequence:"Ctrl+S";enabled:editPopup.visible&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:editPopup.save()}
+    Shortcut{sequence:"Ctrl+S";enabled:editPopup.visible&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:editPopup.saveInPlace()}
     Shortcut{sequence:"Ctrl+Return";enabled:editPopup.pageOpen&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:{if(writing.exitBlock())return;if(editPopup.flushPage())writing.focusBody()}}
     Shortcut{sequence:"Escape";enabled:editPopup.visible&&!editPopup.deriving&&!editPopup.composing&&!writing.suggesting&&!sheet.popupOpen&&!formulaReview.visible&&!comparison.visible&&!writing.configuring
         onActivated:{

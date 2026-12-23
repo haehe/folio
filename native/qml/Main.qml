@@ -376,7 +376,7 @@ ApplicationWindow {
         if(!w)return
         w.requestActivate();w.raise()
     }
-    function openFragmentWindow(p,kind,rect,body,position,anchor){
+    function openFragmentWindow(p,kind,rect,body,position,anchor,templateSheets){
         if(testing||!anchor)return false
         const have=existingFragmentWindow(p?.id)
         if(have){focusWindow(have.w);return true}
@@ -391,7 +391,7 @@ ApplicationWindow {
         const entry={id:"fw"+(++fragmentWindowSeq),w:w,ed:ed,closed:false}
         fragmentWindows=fragmentWindows.concat([entry])
         ed.externalDone.connect(()=>win.closeFragmentWindow(entry))
-        ed.begin(p,kind||p?.kind||"text",rect,body,position)
+        ed.begin(p,kind||p?.kind||"text",rect,body,position,templateSheets)
         w.requestActivate()
         return true
     }
@@ -455,14 +455,24 @@ ApplicationWindow {
     function nextWriter(){
         afterPage(()=>{if(free)win.edit(null)})
     }
-    function edit(p,kind,rect,body,position){
+    function edit(p,kind,rect,body,position,templateSheets){
         if(!navJumping&&navTrail.length)navTrail=[]
         hideSidePanels();catalog=false;toast.close()
         if(!testing&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
             const anchor=pinnedEditor()
-            if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor))return
+            if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor,templateSheets))return
         }
-        editor.begin(p,kind||"text",rect,body,position)
+        editor.begin(p,kind||"text",rect,body,position,templateSheets)
+    }
+    function createFragment(kind,templateSheets){
+        const k=kind||"text"
+        const tpl=Array.isArray(templateSheets)&&templateSheets.length?templateSheets:null
+        if(editor.pageOpen){
+            if(!editor.finish())return
+            afterPage(()=>{if(free)win.edit(null,k,null,"",null,tpl)})
+            return
+        }
+        win.edit(null,k,null,"",null,tpl)
     }
     function focusCard(id){
         if(!id)return
@@ -784,10 +794,16 @@ ApplicationWindow {
                         hint:board.showTools?"收起画布工具":"显示画布工具";Accessible.checked:board.showTools
                         tint:board.showTools?win.accent:win.ink;fill:board.showTools?win.hover:"transparent"
                         onClicked:board.showTools=!board.showTools}
-                    Tool {visible:editor.pageOpen;objectName:"writerNew";symbol:"plus";text:right.width>430?"新建碎片":"";hint:"新建碎片";inset:12;tint:"#f1f6ff";fill:win.dark?"#2c64bc":"#3469bf";onClicked:{if(editor.finish())win.nextWriter()}}
-                    Tool {visible:!editor.pageOpen;objectName:"newCard";symbol:"plus"
+                    Tool {id:writerNewBtn;visible:editor.pageOpen;objectName:"writerNew";symbol:"plus";text:right.width>430?"新建碎片":"";hint:"新建碎片";inset:12;tint:"#f1f6ff";fill:win.dark?"#2c64bc":"#3469bf";onClicked:{if(editor.finish())win.nextWriter()}
+                        HoverHandler{id:writerNewHover}
+                        NewCardMenu{anchorItem:writerNewBtn;triggerHovered:writerNewHover.hovered;allowHover:!testing&&!win.dataSet.concept&&writerNewBtn.visible}
+                    }
+                    Tool {id:newCardBtn;visible:!editor.pageOpen;objectName:"newCard";symbol:"plus"
                         fill:win.advanced&&win.mode!==1?(win.dark?"#345e99":"#315f56"):"transparent"
-                        tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片";onClicked:win.edit(null)}
+                        tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片";onClicked:win.edit(null)
+                        HoverHandler{id:newCardHover}
+                        NewCardMenu{anchorItem:newCardBtn;triggerHovered:newCardHover.hovered;allowHover:!testing&&!win.dataSet.concept&&newCardBtn.visible}
+                    }
                     Rectangle{visible:!editor.pageOpen&&win.article&&right.width>760;width:1;height:18;y:7;color:win.line}
                     Tool {objectName:"filterButton";visible:!win.dataSet.concept&&(editor.pageOpen||win.article||win.advanced||filters.active||win.titlesOnly||(win.stripView&&win.mode===0))&&right.width>570;text:editor.pageOpen?"筛选":""
                         symbol:"filter";hint:"筛选碎片";tint:filters.active||win.titlesOnly?win.accent:win.ink;onClicked:filters.show()}
