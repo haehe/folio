@@ -33,6 +33,7 @@ RowLayout {
     anchors.fill:floating?parent:null
     property var field:null
     property bool mathOnly:false
+    property bool suppressed:false
     // Deactivating the window clears activeFocus but retains the focus-scope owner.
     readonly property bool editing:!!field?.visible&&(field.activeFocus||(!win.active&&field.focus))
     property string prefix:editing&&!field.readOnly&&!field.inputMethodComposing?field.text.slice(0,field.cursorPosition):""
@@ -57,7 +58,7 @@ RowLayout {
         return shown
     }
     property var allChoices:{
-        if(!prefix||dismissed===prefix)return []
+        if(suppressed||!prefix||dismissed===prefix)return []
         if(link){
             if(!testing){
                 if(expandedFrag){

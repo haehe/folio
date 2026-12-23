@@ -293,7 +293,9 @@ Graphics::Graphics():QQuickImageProvider(Image),typesetter(std::make_unique<Math
     icon("segment",R"(<path d="M4 7h16M4 12h16M4 17h10"/>)");
     icon("compact",R"(<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>)");
     icon("preview",R"(<path d="M4 5h16v9H4zM4 18h10M18 18h2"/>)");
-    icon("drag",R"(<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>)");;
+    icon("drag",R"(<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>)");
+    icon("t-depth",R"(<circle cx="12" cy="12" r="2.2"/><circle cx="12" cy="12" r="6" stroke-dasharray="3 2"/><circle cx="12" cy="12" r="9.5"/>)");
+    icon("doubt",R"(<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 1 1 4.2 2.1c-.9.7-1.7 1.2-1.7 2.4"/><circle cx="12" cy="17.2" r="0.8"/>)");;
 }
 Graphics::~Graphics()=default;
 bool Graphics::originalMath(QString latex){

@@ -297,6 +297,7 @@ ColumnLayout {
         floating:(linking&&(!testing||win.width>=1000))||(!testing&&!linking&&assist.choices.length>0)
         field:(typeof editPopup!=="undefined"&&typeof sheet!=="undefined"&&editPopup.page&&sheet.titleInput.activeFocus)?sheet.titleInput:(writer.outline?tree.input:raw)
         mathOnly:tree.mathLine
+        suppressed:writer.outline&&tree.inCodeEditor
     }
     ScrollView{
         visible:writer.showPreview&&!writer.definition&&!assist.visible&&win.height>590&&!!raw.text&&tree.proposal<0

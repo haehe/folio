@@ -282,6 +282,15 @@ Popup {
         if(discard){win.notify("请先确认放弃修改或继续编辑");return false}
         return finish()
     }
+    function bodyText(){return bodyField?bodyField.text:""}
+    function replaceBodyText(nextBody){
+        if(!bodyField)return
+        restoring=true
+        writing.load(String(nextBody||""),writing.marks)
+        if(page)writing.startPage(false)
+        restoring=false
+        changed()
+    }
     function reloadPart(){
         let p=win.dataSet.items.find(v=>v.id===pid)
         if(!p)return

@@ -48,7 +48,7 @@ Column {
             if(atStart)v=v.replace(/^[ \t]+/,expand)
             return v.replace(/\n[ \t]+/g,m=>"\n"+expand(m.slice(1)))
         }
-        let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\])/g)
+        let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?)/g)
         return tokens.map((t,i)=>{
             if(i%2===0){
                 let v=keepIndent(escapeText(t),i===0)
@@ -56,6 +56,10 @@ Column {
                 v=v.replace(/&lt;br\s*\/?&gt;/gi,"<br/>")
                 if(emphasis&&!/[<>&]/.test(emphasis))v=v.replace(emphasis,"<u>"+emphasis+"</u>")
                 return v.replace(/\*\*(.+?)\*\*|__(.+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
+            }
+            if(t.startsWith("??")&&t.endsWith("??")&&t.length>4){
+                const bg=win.dark?"#854d0e":"#fef08a",fg=win.dark?"#fef08a":"#1c1917"
+                return "<span style='background-color:"+bg+";color:"+fg+";'>"+escapeText(t.slice(2,-2))+"</span>"
             }
             if(t.startsWith("\x60"))return "<code>"+escapeText(t.slice(1,-1))+"</code>"
             if(t.startsWith("[[")){
@@ -199,6 +203,31 @@ Column {
         if(buf.length)scanBlock(buf.join("\n"))
         return out
     }
+    function highlightCodeHtml(raw){
+        const src=String(raw||"")
+        const cComment=win.dark?"#6a9955":"#2e7d32"
+        const cPre=win.dark?"#c586c0":"#7c3aed"
+        const cStr=win.dark?"#ce9178":"#b45309"
+        const cKw=win.dark?"#569cd6":"#1d4ed8"
+        const cNum=win.dark?"#b5cea8":"#0f766e"
+        const keepSp=s=>escapeText(s).replace(/ /g,"&nbsp;").replace(/\t/g,"&nbsp;&nbsp;&nbsp;&nbsp;").replace(/\n/g,"<br/>")
+        const span=(col,txt)=>"<font color='"+col+"'>"+keepSp(txt)+"</font>"
+        const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/|^[ \t]*#(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b[^\n]*|(?:^|[ \t])#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:if|else|for|while|do|switch|case|break|continue|return|function|const|let|var|class|struct|enum|typedef|void|int|uint8_t|uint16_t|uint32_t|int32_t|float|double|char|bool|unsigned|signed|static|extern|volatile|public|private|protected|new|delete|try|catch|throw|import|export|from|def|lambda|pass|True|False|None|true|false|null|nullptr|this|self|async|await)\b|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)/gm
+        let out="",last=0,m
+        while((m=re.exec(src))){
+            if(m.index>last)out+=keepSp(src.slice(last,m.index))
+            const tok=m[0]
+            if(tok.startsWith("//")||tok.startsWith("/*"))out+=span(cComment,tok)
+            else if(/^[ \t]*#(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif)\b/.test(tok))out+=span(cPre,tok)
+            else if(/^[ \t]*#/.test(tok))out+=span(cComment,tok)
+            else if(tok[0]==='"'||tok[0]==="'")out+=span(cStr,tok)
+            else if(/^\d/.test(tok))out+=span(cNum,tok)
+            else out+=span(cKw,tok)
+            last=m.index+tok.length
+        }
+        if(last<src.length)out+=keepSp(src.slice(last))
+        return out
+    }
     function derivationRows(s){
         return String(s||"").split("\n").map(line=>{
             const indented=/^[ \t]+/.test(line)
@@ -227,7 +256,7 @@ Column {
                 // 行内有较高的公式图片时加高行距，避免压住相邻行。
                 lineHeight: Math.max(naturalLine,content.inlineImageHeight(parent.heading?modelData.value.slice(parent.heading.length+1):modelData.value)+Math.round(content.scaled*.4))
                 lineHeightMode: Text.FixedHeight
-                textFormat: Text.StyledText
+                textFormat: (modelData.type===0&&String(modelData.value||"").includes("??"))?Text.RichText:Text.StyledText
                 wrapMode: Text.Wrap
                 onLinkActivated: link=>{
                     content.linkUnderMouse=true
@@ -300,28 +329,58 @@ Column {
                     height:11;policy:viewport.overflow?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
                 }
             }
-            Flickable{
-                id:codeView
+            Item{
                 visible:modelData.type===3
                 width:parent.width
-                height:codeText.implicitHeight+18
-                contentWidth:Math.max(width,codeText.implicitWidth+18)
-                contentHeight:height
-                clip:true;interactive:codeText.implicitWidth+18>width
-                flickableDirection:Flickable.HorizontalFlick;boundsBehavior:Flickable.StopAtBounds
-                Rectangle{anchors.fill:parent;radius:8;color:win.dark?"#1e2427":"#f2f3ef";border.color:win.writerLine}
-                Text{
-                    id:codeText
-                    x:9;y:9
-                    text:modelData.value
-                    font.family:"Consolas"
-                    font.pixelSize:Math.round(content.scaled*.92)
-                    color:win.ink
-                    textFormat:Text.PlainText
-                    wrapMode:Text.NoWrap
-                    lineHeight:1.5
+                height:codeView.height
+                HoverHandler{id:codeHover}
+                Flickable{
+                    id:codeView
+                    width:parent.width
+                    height:codeText.implicitHeight+24
+                    contentWidth:Math.max(width,codeText.implicitWidth+24)
+                    contentHeight:height
+                    clip:true;interactive:codeText.implicitWidth+24>width
+                    flickableDirection:Flickable.HorizontalFlick;boundsBehavior:Flickable.StopAtBounds
+                    Rectangle{anchors.fill:parent;radius:8;color:win.dark?"#1e2427":"#f2f3ef";border.color:win.writerLine}
+                    Text{
+                        id:codeText
+                        x:10;y:12
+                        text:modelData.type===3?content.highlightCodeHtml(modelData.value):""
+                        font.family:"Consolas"
+                        font.pixelSize:Math.round(content.scaled*.92)
+                        color:win.ink
+                        textFormat:Text.RichText
+                        wrapMode:Text.NoWrap
+                        lineHeight:1.5
+                    }
+                    ScrollBar.horizontal:ScrollBar{height:9;policy:codeText.implicitWidth+24>codeView.width?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff}
                 }
-                ScrollBar.horizontal:ScrollBar{height:9;policy:codeText.implicitWidth+18>codeView.width?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff}
+                Rectangle{
+                    id:codeCopyBtn
+                    property bool copied:false
+                    x:6;y:6;z:5;height:22;width:copied?48:40;radius:5
+                    opacity:codeHover.hovered||copied?0.85:0
+                    Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:120}}
+                    color:win.dark?"#2b3338":"#e6e9e4"
+                    border.width:1;border.color:win.dark?"#465159":"#c7cec6"
+                    Text{
+                        anchors.centerIn:parent
+                        text:codeCopyBtn.copied?"已复制":"复制"
+                        font.pixelSize:11
+                        color:codeCopyBtn.copied?win.accent:win.ink
+                        textFormat:Text.PlainText
+                    }
+                    Timer{id:codeCopyReset;interval:1200;onTriggered:codeCopyBtn.copied=false}
+                    MouseArea{
+                        anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                        onClicked:{
+                            if(typeof store.copyText==="function")store.copyText(modelData.value)
+                            codeCopyBtn.copied=true
+                            codeCopyReset.restart()
+                        }
+                    }
+                }
             }
             Column{
                 id:derivView

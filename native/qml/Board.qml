@@ -67,7 +67,8 @@ Rectangle {
     property var rowHit:null
     property bool spotlight:false
     property int graphDepth:1
-    property var graphFocusState:({centerId:"",distById:{},sids:[]})
+    property bool onlyLinkedStaged:false
+    property var graphFocusState:({centerId:"",distById:{},angleById:{},sids:[]})
     readonly property string graphFocusId:(win.graph&&typeof editor!=="undefined"&&editor&&editor.pageOpen&&!!editor.pid&&win.fragmentWindows.length===0)?editor.pid:""
     readonly property string graphSpotlightCenterId:graphFocusId||(win.graph&&spotlight&&activePart?activePart.id:"")
     property var routes:[]
@@ -82,14 +83,14 @@ Rectangle {
         return chain?[sid].concat(chain.upstream,chain.downstream,chain.parallel):[]
     }
     function graphDistancesFrom(centerId){
-        if(!centerId)return {centerId:"",distById:{},sids:[]}
+        if(!centerId)return {centerId:"",distById:{},angleById:{},sids:[]}
         const list=tiles(),adj=graphCache.adj||[]
         const idxById={}
         for(let i=0;i<list.length;i++)idxById[list[i].part.id]=i
         const start=idxById[centerId]
-        if(start===undefined)return {centerId:"",distById:{},sids:[]}
+        if(start===undefined)return {centerId:"",distById:{},angleById:{},sids:[]}
         const maxD=Math.max(1,Math.min(5,graphDepth))
-        const dist={},sidSet={},q=[start]
+        const dist={},parent={},layers=[],sidSet={},q=[start]
         dist[start]=0
         for(const m of (list[start].members||[]))if(m.sid)sidSet[m.sid]=true
         let head=0
@@ -99,24 +100,78 @@ Rectangle {
             const nbs=adj[cur]||[]
             for(const nb of nbs){
                 if(dist[nb]!==undefined)continue
-                dist[nb]=d+1
+                dist[nb]=d+1;parent[nb]=cur
+                if(!layers[d+1])layers[d+1]=[]
+                layers[d+1].push(nb)
                 q.push(nb)
                 for(const m of (list[nb].members||[]))if(m.sid)sidSet[m.sid]=true
             }
         }
-        const distById={}
-        for(const k in dist)distById[list[Number(k)].part.id]=dist[k]
-        return {centerId:centerId,distById:distById,sids:Object.keys(sidSet)}
+        const angleByIdx={}
+        angleByIdx[start]=0
+        for(let d=1;d<=maxD;d++){
+            const layer=layers[d]||[]
+            if(!layer.length)continue
+            if(d===1){
+                for(let k=0;k<layer.length;k++)angleByIdx[layer[k]]=(Math.PI*2*k)/layer.length-Math.PI/2
+            }else{
+                // 按父节点扇区均匀展开，保持放射状层次清晰不打结。
+                const byParent={}
+                for(const idx of layer){
+                    const pid=parent[idx]
+                    if(!byParent[pid])byParent[pid]=[]
+                    byParent[pid].push(idx)
+                }
+                for(const pk in byParent){
+                    const group=byParent[pk]
+                    const baseA=angleByIdx[pk]||0
+                    const spread=Math.min(Math.PI*0.7,0.38*group.length)
+                    for(let k=0;k<group.length;k++){
+                        const off=group.length===1?0:(-spread/2+spread*(k/(group.length-1)))
+                        angleByIdx[group[k]]=baseA+off
+                    }
+                }
+            }
+        }
+        const distById={},angleById={}
+        for(const k in dist){
+            const id=list[Number(k)].part.id
+            distById[id]=dist[k]
+            angleById[id]=angleByIdx[k]||0
+        }
+        return {centerId:centerId,distById:distById,angleById:angleById,sids:Object.keys(sidSet)}
     }
+    function fitGraphFocus(){
+        if(!win.graph||!graphFocusState.centerId)return
+        const list=tiles()
+        let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity,cnt=0
+        for(const t of list){
+            if(graphFocusState.distById[t.part.id]===undefined)continue
+            minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
+            maxX=Math.max(maxX,t.x+t.width);maxY=Math.max(maxY,t.y+t.height)
+            cnt++
+        }
+        if(!cnt)return
+        const spanX=Math.max(220,maxX-minX+96),spanY=Math.max(160,maxY-minY+96)
+        const targetZoom=G.clamp(Math.min((width-64)/spanX,(height-124)/spanY),0.35,1.55)
+        zoom=targetZoom
+        scroll.contentX=G.clamp((minX+maxX)/2*zoom-width/2,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
+        scroll.contentY=G.clamp((minY+maxY)/2*zoom-height/2,-scroll.topMargin,scroll.contentHeight-scroll.height+scroll.bottomMargin)
+        scroll.returnToBounds()
+    }
+    Timer{id:focusFitTimer;interval:240;repeat:false;onTriggered:desk.fitGraphFocus()}
     function updateGraphFocus(reheat){
         if(!win.graph){
-            if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},sids:[]}
+            if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},angleById:{},sids:[]}
             return
         }
         const cid=graphSpotlightCenterId
-        graphFocusState=cid?graphDistancesFrom(cid):{centerId:"",distById:{},sids:[]}
+        graphFocusState=cid?graphDistancesFrom(cid):{centerId:"",distById:{},angleById:{},sids:[]}
         lines.requestPaint()
-        if(reheat&&graphSim)graphRun(0.55)
+        if(reheat&&graphSim){
+            graphRun(0.6)
+            if(cid)focusFitTimer.restart()
+        }
     }
     onGraphSpotlightCenterIdChanged:if(win.graph)Qt.callLater(()=>updateGraphFocus(true))
     onGraphDepthChanged:if(win.graph)updateGraphFocus(true)
@@ -376,11 +431,53 @@ Rectangle {
         shelf=!shelf
         if(!testing)prefs.knowledgeTray=shelf
     }
+    function linkedPartIdsFor(focusId){
+        const set={}
+        if(!focusId)return set
+        const items=win.dataSet.items||[]
+        const focus=items.find(p=>p.id===focusId)
+        if(!focus)return set
+        const bySid={},byName={}
+        for(const p of items){
+            if(p.sid)bySid[p.sid]=p.id
+            const names=[p.title,p.placementTitle].concat(Array.isArray(p.aliases)?p.aliases:[],Array.isArray(p.concepts)?p.concepts:[])
+            for(const nm of names){
+                const k=String(nm||"").trim().toLowerCase()
+                if(k&&!byName[k])byName[k]=p.id
+            }
+        }
+        for(const l of (win.dataSet.links||[])){
+            if(l.a===focus.sid&&bySid[l.b])set[bySid[l.b]]=true
+            if(l.b===focus.sid&&bySid[l.a])set[bySid[l.a]]=true
+        }
+        const re=/\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\]/g
+        const fBody=String(focus.body||"")
+        if(fBody.includes("[[")){
+            let m;while((m=re.exec(fBody))){const tid=byName[m[1].trim().toLowerCase()];if(tid&&tid!==focusId)set[tid]=true}
+        }
+        for(const sid of (focus.compareTargets||[]))if(bySid[sid])set[bySid[sid]]=true
+        const fNames=[focus.title,focus.placementTitle].concat(Array.isArray(focus.aliases)?focus.aliases:[],Array.isArray(focus.concepts)?focus.concepts:[]).map(x=>String(x||"").trim().toLowerCase()).filter(Boolean)
+        for(const p of items){
+            if(p.id===focusId)continue
+            if((p.compareTargets||[]).includes(focus.sid))set[p.id]=true
+            const pb=String(p.body||"")
+            if(pb.includes("[[")){
+                re.lastIndex=0
+                let m;while((m=re.exec(pb))){if(fNames.includes(m[1].trim().toLowerCase())){set[p.id]=true;break}}
+            }
+        }
+        return set
+    }
+    readonly property string knowledgeFocusId:(typeof editor!=="undefined"&&editor&&editor.pageOpen&&editor.pid)?editor.pid:selected
     // 待选框按「长条重排」中的卡片顺序与分段顺序展示（未入列的卡片排在最后）。
     property var staged:{
         const rev=win.stripRevision
         if(!visible)return []
-        const list=win.filtered.filter(p=>p.knowledgeStaged)||[]
+        let list=win.filtered.filter(p=>p.knowledgeStaged)||[]
+        if(onlyLinkedStaged&&knowledgeFocusId){
+            const linked=linkedPartIdsFor(knowledgeFocusId)
+            list=list.filter(p=>!!linked[p.id])
+        }
         const rank=win.stripRank()
         return list.slice().sort((a,b)=>{const ra=rank[a.id],rb=rank[b.id];return (ra===undefined?1e9:ra)-(rb===undefined?1e9:rb)})
     }
@@ -593,7 +690,8 @@ Rectangle {
         }
         const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
         const focusDist=focusCid?graphFocusState.distById:null
-        const outerR=Math.max(360,125*(Math.max(1,Math.min(5,graphDepth))+1)+120)
+        const focusAng=focusCid?graphFocusState.angleById:null
+        const outerR=Math.max(380,145*(Math.max(1,Math.min(5,graphDepth))+1)+120)
         for(const a of nodes){
             if(a.fx!==null)continue
             if(focusCid){
@@ -601,17 +699,20 @@ Rectangle {
                 const dx=a.x-sim.centerX,dy=a.y-sim.centerY
                 const r=Math.max(1,Math.sqrt(dx*dx+dy*dy))
                 if(d===0){
-                    a.vx+=(-dx)*0.045*alpha
-                    a.vy+=(-dy)*0.045*alpha
+                    a.vx+=(-dx)*0.075*alpha
+                    a.vy+=(-dy)*0.075*alpha
                 }else if(d!==undefined){
-                    const targetR=130*d
-                    const pull=(targetR-r)*0.018*alpha
-                    a.vx+=(dx/r)*pull
-                    a.vy+=(dy/r)*pull
+                    // 放射状圆环定位：围绕中心节点按深度层均匀散开。
+                    const ang=focusAng[a.id]||0
+                    const targetR=145*d
+                    const tx=sim.centerX+Math.cos(ang)*targetR
+                    const ty=sim.centerY+Math.sin(ang)*targetR
+                    a.vx+=(tx-a.x)*0.055*alpha
+                    a.vy+=(ty-a.y)*0.055*alpha
                 }else{
                     // 无双链或超出深度的节点暂时往外围散开，让中心及深度层更清晰。
                     const targetR=Math.max(outerR,r)
-                    const push=(targetR-r)*0.022*alpha
+                    const push=(targetR-r)*0.025*alpha
                     a.vx+=(dx/r)*push
                     a.vy+=(dy/r)*push
                 }
@@ -1195,7 +1296,7 @@ Rectangle {
         text:"没有匹配的碎片，清除筛选";fill:win.card;tint:win.link;onClicked:filters.clear()
     }
     Row {
-        id:modeSwitch;visible:win.advanced&&!editor.docked;spacing:4;x:16;y:15
+        id:modeSwitch;visible:win.advanced;spacing:4;x:16;y:15;z:7
         Repeater{
             model:testing?["知识梳理","散点整理"]:["知识梳理","关系图","长条重排"]
             Tool{
@@ -1209,7 +1310,7 @@ Rectangle {
         }
     }
     Column {
-        visible:desk.knowledge&&!editor.docked;spacing:0;x:15;y:desk.width<590?102:desk.shelf?56:14;z:6
+        visible:desk.knowledge;spacing:0;x:15;y:desk.width<590?102:desk.shelf?56:14;z:6
         Tool{objectName:"toggleShelf";text:"待选框  "+desk.staged.length;symbol:"case";fill:win.card;size:13
             x:!desk.shelf&&desk.width>=590?modeSwitch.width+10:0;width:desk.shelf?226:implicitWidth;aligned:desk.shelf;onClicked:desk.toggleShelf()
             Glyph{visible:desk.shelf;symbol:"close";tint:win.muted;width:14;x:parent.width-26;y:9}}
@@ -1222,6 +1323,16 @@ Rectangle {
                     Row{spacing:4
                         Tool{objectName:"stageAll";size:12;width:98;text:"全部收回";fill:win.soft;onClicked:store.apply("stage",{value:true})}
                         Tool{objectName:"releaseAll";size:12;width:100;text:"全部放上画布";fill:Qt.alpha(win.link,.1);tint:win.link;onClicked:store.apply("stage",{value:false})}
+                    }
+                    Tool{
+                        objectName:"stagedOnlyLinked"
+                        width:shelfList.width;height:26;size:11;aligned:true
+                        symbol:"t-link"
+                        text:desk.onlyLinkedStaged?"✓ 仅看当前双链相关":"仅看当前双链相关"
+                        tint:desk.onlyLinkedStaged?"white":win.ink
+                        fill:desk.onlyLinkedStaged?win.accent:win.soft
+                        hint:"勾选后只显示与当前打开/选中碎片存在双链且尚未放上画布的卡片"
+                        onClicked:desk.onlyLinkedStaged=!desk.onlyLinkedStaged
                     }
                     Text{visible:!desk.staged.length;text:"暂无待选卡片";font.pixelSize:12;color:win.muted;anchors.horizontalCenter:parent.horizontalCenter;topPadding:12;bottomPadding:8}
                     Repeater {model:desk.staged
@@ -1292,18 +1403,83 @@ Rectangle {
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"makeFrame";visible:win.advanced&&win.scatter;symbol:"t-zone";hint:"按住 Ctrl 多选后创建分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null)}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"emptyFrame";visible:win.advanced&&win.scatter&&desk.width>540;symbol:"t-empty-zone";hint:"新建空分类区";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:frameEdit.begin(null,[])}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"spotlight";visible:win.advanced;symbol:"t-spotlight";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
-            Row{
+            Item{
+                id:depthBtnWrap
                 visible:win.graph
-                spacing:2;anchors.verticalCenter:parent.verticalCenter
-                Text{text:"深度";font.pixelSize:11;color:"#b8c4c7";anchors.verticalCenter:parent.verticalCenter;leftPadding:4;rightPadding:2}
-                Repeater{model:[1,2,3,4,5]
-                    Tool{
-                        objectName:"graphDepth"+modelData
-                        width:24;height:24;size:11;inset:2;text:String(modelData)
-                        hint:"关系图展示深度 "+modelData+"（1=直接双链，"+modelData+"="+modelData+" 跳以内双链）"
-                        tint:desk.graphDepth===modelData?"white":"#c8d3d6"
-                        fill:desk.graphDepth===modelData?win.accent:"transparent"
-                        onClicked:desk.graphDepth=modelData
+                width:38;height:32
+                HoverHandler{
+                    id:depthBtnHover
+                    onHoveredChanged:{
+                        if(hovered){depthCloseTimer.stop();depthSliderPopup.open()}
+                        else depthCloseTimer.restart()
+                    }
+                }
+                Tool{
+                    id:depthBtn;objectName:"graphDepthBtn"
+                    anchors.fill:parent;inset:6;text:"";microMotion:true
+                    symbol:"t-depth";hint:"关系图深度："+desk.graphDepth+" 跳（悬停拖动滑块）"
+                    tint:"#e3eaeb";fill:depthSliderPopup.visible?"#455359":"transparent"
+                    onClicked:depthSliderPopup.visible?depthSliderPopup.close():depthSliderPopup.open()
+                }
+                Rectangle{
+                    anchors.right:parent.right;anchors.bottom:parent.bottom
+                    anchors.rightMargin:2;anchors.bottomMargin:2
+                    width:14;height:14;radius:7;color:win.accent
+                    Text{anchors.centerIn:parent;text:String(desk.graphDepth);font.pixelSize:9;font.bold:true;color:"white";textFormat:Text.PlainText}
+                }
+                Timer{
+                    id:depthCloseTimer;interval:180
+                    onTriggered:if(!depthBtnHover.hovered&&!depthPopHover.hovered)depthSliderPopup.close()
+                }
+                Popup{
+                    id:depthSliderPopup
+                    parent:win.contentItem
+                    objectName:"graphDepthPopup"
+                    width:196;padding:10;modal:false;focus:false
+                    closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutsideParent
+                    onAboutToShow:{
+                        const pt=depthBtnWrap.mapToItem(win.contentItem,depthBtnWrap.width/2-width/2,0)
+                        x=Math.max(8,Math.min(win.width-width-8,pt.x))
+                        y=Math.max(8,pt.y-height-8)
+                    }
+                    background:Rectangle{
+                        radius:10;color:win.surface;border.width:1;border.color:win.writerLine
+                        Shade{blur:20;rise:6;strength:win.dark?.30:.12}
+                    }
+                    contentItem:Column{
+                        spacing:6
+                        HoverHandler{
+                            id:depthPopHover
+                            onHoveredChanged:{
+                                if(hovered)depthCloseTimer.stop()
+                                else if(!depthBtnHover.hovered)depthCloseTimer.restart()
+                            }
+                        }
+                        Text{
+                            text:"展示深度："+desk.graphDepth+" 跳"
+                            font.pixelSize:12;font.bold:true;color:win.ink;textFormat:Text.PlainText
+                        }
+                        Slider{
+                            id:depthSlider
+                            objectName:"graphDepthSlider"
+                            width:parent.width
+                            from:1;to:5;stepSize:1;snapMode:Slider.SnapAlways
+                            value:desk.graphDepth
+                            onMoved:desk.graphDepth=Math.round(value)
+                        }
+                        Row{
+                            width:parent.width
+                            Repeater{model:[1,2,3,4,5]
+                                Text{
+                                    width:parent.width/5
+                                    horizontalAlignment:Text.AlignHCenter
+                                    text:String(modelData)
+                                    font.pixelSize:10
+                                    font.bold:desk.graphDepth===modelData
+                                    color:desk.graphDepth===modelData?win.accent:win.muted
+                                }
+                            }
+                        }
                     }
                 }
             }

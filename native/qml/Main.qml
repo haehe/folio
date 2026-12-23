@@ -254,6 +254,42 @@ ApplicationWindow {
         property string mirror:""
         property bool hfMirror:false
         property string sheetTemplates:"[]"
+        property real doubtOrbX:-1
+        property real doubtOrbY:-1
+    }
+    property int doubtRevision:0
+    function resolveDoubt(item){
+        if(!item||!item.partId||!item.rawToken)return false
+        const replaceOnce=(body,tok,plain)=>{
+            const s=String(body||"")
+            const idx=s.indexOf(tok)
+            if(idx<0)return s
+            return s.slice(0,idx)+plain+s.slice(idx+tok.length)
+        }
+        // 1) 若该碎片正在编辑器中打开，直接更新并原地写回。
+        if(editor.pageOpen&&editor.pid===item.partId){
+            const curBody=editor.bodyText()
+            const nextBody=replaceOnce(curBody,item.rawToken,item.phrase)
+            if(nextBody!==curBody){
+                editor.replaceBodyText(nextBody)
+                editor.save(true,true)
+                doubtRevision++
+                notify("已消除疑问「"+item.phrase+"」")
+                return true
+            }
+        }
+        // 2) 切换到目标文档后更新对应碎片正文并保存。
+        if(item.docId&&item.docId!==dataSet.id){
+            store.select(item.docId)
+            updateView()
+        }
+        const p=(dataSet.items||[]).find(x=>x.id===item.partId)
+        if(!p)return false
+        const nextBody=replaceOnce(p.body,item.rawToken,item.phrase)
+        if(nextBody===p.body)return false
+        const ok=store.apply("edit",{id:p.id,title:p.title,body:nextBody,kind:p.kind||"text",color:p.color||"mint",tags:p.tags||[],aliases:p.aliases||[],compareTargets:p.compareTargets||[],live:false})
+        if(ok){doubtRevision++;notify("已消除疑问「"+item.phrase+"」")}
+        return ok
     }
     function readSheetTemplates(){
         try{
@@ -1036,6 +1072,7 @@ ApplicationWindow {
         }
     }
     DraftShelf{id:draftShelf}
+    DoubtOrb{id:doubtOrb}
     Preferences{id:optionsPage}
     Shortcut{sequence:"Ctrl+,";enabled:win.free;onActivated:optionsPage.open()}
     SearchPanel{id:searchPane}

@@ -9,8 +9,9 @@ Paper {
     property int rank:["position-quote","position-question","position-vector","position-rotation"].indexOf(part.sid)
     // 关系图节点模式：圆点 + 纯文本标题（可拖动、选中、聚光），不显示卡片内容与纸面。
     readonly property bool graphMode:!!win.graph
-    readonly property real graphDot:4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3)
-    readonly property bool graphHot:chosen||hoveredAny
+    readonly property bool graphCenter:tile.graphMode&&desk.graphSpotlightCenterId===tile.part.id
+    readonly property real graphDot:(4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3))+(graphCenter?4:0)
+    readonly property bool graphHot:chosen||hoveredAny||graphCenter
     property real homeX:0
     property real homeY:0
     property bool chosen:members.some(p=>p.id===desk.selected||desk.multi.includes(p.id)||desk.wire?.hit===p.id)
@@ -24,8 +25,8 @@ Paper {
     property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
     opacity:dimmed&&!grab.containsMouse?.25:1
     Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:135}}
-    width:graphMode?(2+18+5+nodeTitle.width+4):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
-    height:graphMode?26:stack.height+2
+    width:graphMode?(2+22+6+nodeTitle.width+8):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
+    height:graphMode?(graphCenter?32:26):stack.height+2
     readonly property color hue:(prefs.palette&&win.extensions.themes?.[0]?.colors[part.color])||({mint:"#e5ebdc",sand:"#f3ead3",lavender:"#ece6f2",blue:"#e0ecf1",rose:"#f2e0de",peach:"#f4e6da"})[part.color]||"#e5ebdc"
     color:graphMode?"transparent":(win.advanced&&!win.dark?tile.hue:win.card)
     border.color: accentBorder.a>0 ? accentBorder : (win.dark?"#373737":"#dedfd8")
@@ -35,7 +36,7 @@ Paper {
     readonly property bool hoveredAny: grab.containsMouse || outerHover.hovered || toolsHover.hovered || hoveredPortCount>0
     lift:held
     hot:hoveredAny&&!held
-    z:held?12:chosen?3:1
+    z:held?12:graphCenter?8:chosen?3:1
     activeFocusOnTab:true
     clip:false
     onHeightChanged: if(!desk.dragging&&!desk.frameDrag)Qt.callLater(desk.layout)
@@ -209,35 +210,38 @@ Paper {
         }
         onDoubleClicked:m=>{plain=false;inspector.close();win.edit(tile.targetAt(m.y))}
     }
-    // 关系图节点外观：度数为 0 的小圆点，连接越多圆点越大；标题纯文本（不受名字中的 [[引用]] 影响格式）。
+    // 关系图节点外观：中心选中节点放大并高亮蓝色光环，其余按度数缩放。
     Row{
         id:graphRow
         visible:tile.graphMode
         x:2;y:Math.round((tile.height-height)/2)
-        spacing:5
+        spacing:6
         Item{
-            width:18;height:18
-            Rectangle{
-                anchors.centerIn:parent
-                width:tile.graphDot;height:tile.graphDot;radius:width/2
-                color:tile.graphHot?win.accent:(win.dark?"#e6e6e6":"#4c504a")
-                Behavior on width{enabled:!win.reduced;NumberAnimation{duration:130}}
-            }
+            width:22;height:22
             Rectangle{
                 visible:tile.graphHot
                 anchors.centerIn:parent
-                width:tile.graphDot+8;height:width;radius:width/2;color:"transparent"
-                border.width:1.3;border.color:win.accent
+                width:tile.graphDot+(tile.graphCenter?12:8);height:width;radius:width/2
+                color:tile.graphCenter?Qt.alpha("#3b82f6",0.20):"transparent"
+                border.width:tile.graphCenter?1.8:1.3
+                border.color:tile.graphCenter?"#3b82f6":win.accent
+            }
+            Rectangle{
+                anchors.centerIn:parent
+                width:tile.graphDot;height:tile.graphDot;radius:width/2
+                color:tile.graphCenter?"#3b82f6":(tile.graphHot?win.accent:(win.dark?"#e6e6e6":"#4c504a"))
+                Behavior on width{enabled:!win.reduced;NumberAnimation{duration:130}}
             }
         }
         Text{
             id:nodeTitle
             objectName:"nodeTitle-"+tile.part.id
             anchors.verticalCenter:parent.verticalCenter
-            width:Math.min(220,implicitWidth)
+            width:Math.min(240,implicitWidth)
             text:tile.members.length>1?(win.displayTitle(tile.part.placementTitle,tile.part.aliases)+" +"+(tile.members.length-1)):win.displayTitle(tile.part.placementTitle,tile.part.aliases)
-            font.pixelSize:Math.round(12.5*win.fontScale);font.weight:tile.graphHot?Font.DemiBold:Font.Normal
-            color:tile.graphHot?win.accent:win.ink
+            font.pixelSize:Math.round((tile.graphCenter?15:13)*win.fontScale)
+            font.weight:tile.graphCenter?Font.Bold:(tile.graphHot?Font.DemiBold:Font.Normal)
+            color:tile.graphCenter?"#3b82f6":(tile.graphHot?win.accent:win.ink)
             textFormat:Text.PlainText
             elide:Text.ElideRight;maximumLineCount:1
         }

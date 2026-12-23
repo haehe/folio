@@ -487,10 +487,16 @@ FocusScope {
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indentCodeLines(field,k===Qt.Key_Backtab||shift);return true}
         return false
     }
-    // 代码块正常态：输入区只编辑围栏之间的正文，Tab/Shift+Tab 缩进，Ctrl+Enter 退出。
+    readonly property bool inCodeEditor:!!input&&!!items[current]&&isCodeBlock(items[current].text||"")
+    // 代码块正常态：输入区只编辑围栏之间的正文，Tab/Shift+Tab 缩进，Ctrl+Z/Y 行内撤销，Ctrl+Enter 退出。
     function routeCodeNormal(e,i,field){
         const k=e.key,ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier
         if(!field||field.inputMethodComposing)return false
+        if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){
+            if(k===Qt.Key_Y||shift){if(field.canRedo)field.redo();else restore(true)}
+            else{if(field.canUndo)field.undo();else restore(false)}
+            return true
+        }
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(ctrl&&!shift){exitBlock(i,field);return true}
             return false
@@ -503,10 +509,15 @@ FocusScope {
         return false
     }
     // 推导块正常态：与代码块一样的多行输入区，每行一条 LaTeX；Tab/Shift+Tab 把当前行切为缩进的原因行，
-    // Ctrl+Enter 退出块；公式补全（\alp 等）沿用 Assist。
+    // Ctrl+Z/Y 行内撤销，Ctrl+Enter 退出块；公式补全（\alp 等）沿用 Assist。
     function routeDerivNormal(e,i,field){
         const k=e.key,ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier
         if(!field||field.inputMethodComposing)return false
+        if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){
+            if(k===Qt.Key_Y||shift){if(field.canRedo)field.redo();else restore(true)}
+            else{if(field.canUndo)field.undo();else restore(false)}
+            return true
+        }
         if(writer.keys(e))return true
         if(ctrl&&!shift&&k===Qt.Key_V){
             const rawClip=clipboardText()
@@ -777,6 +788,7 @@ FocusScope {
         list[current]=Object.assign({},items[current],{mode:undefined});change(list,current)
     }
     property var pendingLinkWrap:null
+    property var pendingDoubtWrap:null
     property int menuRowIndex:-1
     property var menuItemsModel:[]
     property var menuRowCtx:null
@@ -868,6 +880,38 @@ FocusScope {
         }else if(pendingLinkWrap){
             pendingLinkWrap=null
         }
+        // 选中文字连续输入 ?? / ？？：荧光标记为疑似概念（可由悬浮球统一查看与消除）。
+        if(field&&!isBlockText(items[i]?.text||"")&&!isTableBlock(items[i]?.text||"")&&
+           !ctrl&&!alt&&(k===Qt.Key_Question||e.text==="?"||e.text==="？")){
+            if(field.selectionStart!==field.selectionEnd){
+                const sel=field.text.slice(field.selectionStart,field.selectionEnd)
+                const clean=sel.trim()
+                if(clean&&!sel.includes("\n")&&!clean.includes("?")){
+                    const start=field.selectionStart
+                    pendingDoubtWrap={row:i,start:start,text:clean,at:Date.now()}
+                    field.remove(start,field.selectionEnd)
+                    field.insert(start,"?"+clean)
+                    field.cursorPosition=start+1
+                    return true
+                }
+            }else if(pendingDoubtWrap&&pendingDoubtWrap.row===i&&Date.now()-pendingDoubtWrap.at<1800&&
+                     field.cursorPosition===pendingDoubtWrap.start+1&&
+                     field.text.slice(pendingDoubtWrap.start,pendingDoubtWrap.start+1+pendingDoubtWrap.text.length)==="?"+pendingDoubtWrap.text){
+                const pw=pendingDoubtWrap
+                pendingDoubtWrap=null
+                const endPos=pw.start+1+pw.text.length
+                field.remove(pw.start,endPos)
+                field.insert(pw.start,"??"+pw.text+"??")
+                field.cursorPosition=pw.start+pw.text.length+4
+                if(!testing){
+                    win.doubtRevision++
+                    win.notify("已标记疑似概念「"+pw.text+"」")
+                }
+                return true
+            }
+        }else if(pendingDoubtWrap){
+            pendingDoubtWrap=null
+        }
         if(field&&writer.keys(e))return true
         if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
         const blockText=items[i]?.text||""
@@ -894,9 +938,20 @@ FocusScope {
             if(ctrl&&k===Qt.Key_V&&pasteOutlineRows(i))return true
             if(k===Qt.Key_Delete||k===Qt.Key_Backspace||(ctrl&&(k===Qt.Key_C||k===Qt.Key_X))){
                 let spans=author.run("selectedSubtreeRanges",[items,selected])
+                // Sheet 模式下不把隐藏的 Sheet 顶层头行一并复制/删除。
+                if(sheetMode&&sheetView.active&&!sheetView.overview){
+                    spans=spans.filter(r=>r.start!==sheetView.start)
+                }
                 let next=items.slice(),collected=[]
                 for(let r of spans.reverse())collected=next.splice(r.start,r.end-r.start).concat(collected)
-                if(ctrl){copyBox.text=author.run("serialize",[collected]).body;copyBox.selectAll();copyBox.copy()}
+                if(ctrl&&collected.length){
+                    // 仅复制选中的行及其相对缩进关系，不夹带外层层级或 Sheet 头。
+                    let minDepth=collected.reduce((m,x)=>Math.min(m,x.depth||0),Infinity)
+                    if(!isFinite(minDepth))minDepth=0
+                    const cleanRows=collected.map(x=>Object.assign({},x,{depth:Math.max(0,(x.depth||0)-minDepth),indent:undefined,originalDepth:undefined}))
+                    copyBox.text=author.run("serialize",[cleanRows]).body
+                    copyBox.selectAll();copyBox.copy()
+                }
                 if(k!==Qt.Key_C)change(next,i)
                 return true
             }
@@ -1273,12 +1328,13 @@ FocusScope {
                         id:codeBox;objectName:"codeBox"+index
                         visible:row.codeNormal&&!row.preview&&!row.summary
                         x:area.x;y:row.page?2:4
-                        width:Math.max(1,area.width);height:codeArea.implicitHeight+16
+                        width:Math.max(1,area.width);height:codeArea.implicitHeight+24
                         radius:8;color:win.dark?"#1e2427":"#f2f3ef"
                         border.width:1;border.color:codeArea.activeFocus?win.accent:win.writerLine
+                        HoverHandler{id:codeBoxHover}
                         TextArea{
                             id:codeArea;objectName:"code"+index;Accessible.name:"代码块 "+(index+1)
-                            x:8;y:8;width:Math.max(1,codeBox.width-16);height:implicitHeight
+                            x:8;y:12;width:Math.max(1,codeBox.width-16);height:implicitHeight
                             padding:0
                             property int blockIndex:index
                             color:win.ink;font.family:"Consolas";font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
@@ -1296,6 +1352,31 @@ FocusScope {
                                 onSingleTapped:e=>{if(treeRoot.areaTapped(index,e.scenePosition.x,e.scenePosition.y))e.accepted=true}
                                 // 代码块正常态双击进入源码态。
                                 onDoubleTapped:{treeRoot.recentFocusRow=-1;treeRoot.recentFocusAt=0;treeRoot.doubleTap(index)}
+                            }
+                        }
+                        Rectangle{
+                            id:editCodeCopyBtn
+                            property bool copied:false
+                            x:6;y:4;z:5;height:20;width:copied?46:38;radius:5
+                            opacity:codeBoxHover.hovered||copied?0.85:0
+                            Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:120}}
+                            color:win.dark?"#2b3338":"#e6e9e4"
+                            border.width:1;border.color:win.dark?"#465159":"#c7cec6"
+                            Text{
+                                anchors.centerIn:parent
+                                text:editCodeCopyBtn.copied?"已复制":"复制"
+                                font.pixelSize:10
+                                color:editCodeCopyBtn.copied?win.accent:win.ink
+                                textFormat:Text.PlainText
+                            }
+                            Timer{id:editCodeCopyReset;interval:1200;onTriggered:editCodeCopyBtn.copied=false}
+                            MouseArea{
+                                anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                                onClicked:{
+                                    if(typeof store.copyText==="function")store.copyText(codeArea.text)
+                                    editCodeCopyBtn.copied=true
+                                    editCodeCopyReset.restart()
+                                }
                             }
                         }
                     }
