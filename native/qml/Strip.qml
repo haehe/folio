@@ -183,7 +183,6 @@ Rectangle {
     function selectCard(id){
         if(!id)return
         selected=id
-        Qt.callLater(()=>scrollToKey("card:"+id))
         openCard(id)
     }
     function openCard(id){
@@ -329,7 +328,7 @@ Rectangle {
     }
     function stepSelection(step){
         if(!selected){
-            for(let i=0;i<viewModel.length;i++)if(viewModel[i].kind==="card"){chooseOnly(viewModel[i].id);return}
+            for(let i=0;i<viewModel.length;i++)if(viewModel[i].kind==="card"){chooseOnly(viewModel[i].id,true);return}
             return
         }
         const cur=viewModel.findIndex(m=>m.kind==="card"&&m.id===selected)
@@ -337,9 +336,12 @@ Rectangle {
         let n=cur+step
         while(n>=0&&n<viewModel.length&&viewModel[n].kind!=="card")n+=step
         if(n<0||n>=viewModel.length)return
-        chooseOnly(viewModel[n].id)
+        chooseOnly(viewModel[n].id,true)
     }
-    function chooseOnly(id){selected=id;Qt.callLater(()=>scrollToKey("card:"+id))}
+    function chooseOnly(id,scroll){
+        selected=id
+        if(scroll)Qt.callLater(ensureSelected)
+    }
 
     // ——— 拖拽：抽出换位 / 分段移动 / 暂存栏 ———
     function sceneToLocal(p){return strip.mapFromItem(win.contentItem,p.x,p.y)}
@@ -550,12 +552,14 @@ Rectangle {
         else if(loaded)flushOrder()
     }
 
-    // ——— 顶部工具条 ———
+    // ——— 顶部工具条（窄屏自动换行，避免右侧编辑页展开时重叠） ———
     Rectangle{
         id:header
-        width:parent.width;height:46;color:win.canvas
-        Row{
-            x:18;anchors.verticalCenter:parent.verticalCenter;spacing:4
+        width:parent.width;height:Math.max(46,headerFlow.implicitHeight+18);color:win.canvas
+        Flow{
+            id:headerFlow
+            anchors.left:parent.left;anchors.right:parent.right;anchors.leftMargin:14;anchors.rightMargin:14
+            y:9;spacing:6
             Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
                 hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
                 tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
@@ -571,12 +575,9 @@ Rectangle {
             Tool{objectName:"stripToggleAll";symbol:"align";text:strip.allCollapsed()?"展开全部":"收起全部";size:12;tint:win.ink
                 visible:strip.orderState.some(e=>e.t==="seg");onClicked:strip.toggleAll()}
             Tool{objectName:"stripCanvas";symbol:"scatter";text:"画布视图";size:12;tint:win.ink;hint:"切换到碎片画布";onClicked:win.setBoardView("canvas")}
-        }
-        Row{
-            anchors.right:parent.right;anchors.rightMargin:18;anchors.verticalCenter:parent.verticalCenter;spacing:8
-            Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;anchors.verticalCenter:parent.verticalCenter}
+            Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;height:28;verticalAlignment:Text.AlignVCenter}
             InkField{
-                id:searchField;objectName:"stripSearch";width:190;height:30;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12
+                id:searchField;objectName:"stripSearch";width:Math.min(180,Math.max(120,header.width-28));height:28;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12
                 placeholderText:"搜索卡片…";Accessible.name:"搜索卡片"
                 onTextEdited:strip.setQuery(text)
                 Keys.onEscapePressed:e=>{text="";strip.setQuery("");e.accepted=true}
@@ -720,7 +721,7 @@ Rectangle {
 
                         TapHandler{
                             id:cardTap;acceptedButtons:Qt.LeftButton
-                            onSingleTapped:{strip.chooseOnly(rowItem.m.id);strip.forceActiveFocus()}
+                            onSingleTapped:{strip.chooseOnly(rowItem.m.id,false);strip.forceActiveFocus()}
                             onDoubleTapped:{strip.selectCard(rowItem.m.id);strip.forceActiveFocus()}
                         }
                         DragHandler{

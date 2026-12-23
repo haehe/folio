@@ -66,7 +66,6 @@ Rectangle {
         win.hideSidePanels()
         show(d.concept,false)
         win.drawer=false
-        win.advanced=false
         win.manuscript=false
         if(id!==win.dataSet.id){filters.clear();win.titlesOnly=false;inspector.close()}
         store.select(id)

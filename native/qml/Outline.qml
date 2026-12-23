@@ -770,17 +770,13 @@ FocusScope {
                 if(k!==Qt.Key_C)change(next,i)
                 return true
             }
-        }else if(k===Qt.Key_Backspace&&field.selectionStart===0&&field.selectionEnd===0){
-            const d=items[i]?.depth||0
-            if(d>0&&!(sheetMode&&sheetView.active&&!sheetView.overview&&d<=1)){
-                indent(true);return true
-            }
-            if(i>0){
-                if(sheetMode&&sheetView.active&&hidden(i-1))return true
-                let prev=items[i-1],next=items.slice()
-                next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
-                change(next,i-1,prev.text.length);return true
-            }
+        }else if(k===Qt.Key_Backspace&&field.selectionStart===0&&field.selectionEnd===0&&i>0){
+            // 行首 Backspace：无论缩进层级，直接把当前行并入上一行（不做 Shift+Tab 式反缩进）。
+            // Sheet 视图中，上一行若是被隐藏的 sheet 头/折叠行则不合并，避免文字跑进不可见的行。
+            if(sheetMode&&sheetView.active&&hidden(i-1))return true
+            let prev=items[i-1],next=items.slice()
+            next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
+            change(next,i-1,prev.text.length);return true
         }
         return false
     }

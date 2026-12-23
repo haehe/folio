@@ -13,6 +13,7 @@ ApplicationWindow {
     property var placement
     property var pdfPlacement
     property var navTrail: []
+    property bool navJumping: false
     Shortcut{sequence:"F11";enabled:win.active&&!testing;onActivated:win.placement.toggle()}
     onDetachedChanged:{
         if(!ready)return
@@ -141,6 +142,7 @@ ApplicationWindow {
     property bool folded: false
     property bool drawer: false
     property bool catalog:false
+    onCatalogChanged:if(catalog)navTrail=[]
     property string studyMode:"stem"
     function setStudyMode(m){
         if(m!=="stem"&&m!=="humanities")m="stem"
@@ -174,6 +176,7 @@ ApplicationWindow {
     }
     function showView(next){
         if(catalog)catalog=false
+        navTrail=[]
         if(manuscript&&next!==1){
             manuscript=false;advanced=true
             if(!testing){
@@ -288,6 +291,7 @@ ApplicationWindow {
         stripView=!testing&&views.value("stripView-"+id,"strip")==="strip"
     }
     function switchCanvas(state){
+        navTrail=[]
         if(testing)testCanvas[dataSet.id]=state
         else views.setValue("canvas-"+dataSet.id,state)
         restoreCanvas(dataSet.id)
@@ -298,6 +302,7 @@ ApplicationWindow {
     function setBoardView(v){
         if(testing)return
         if(v==="strip"&&dataSet.concept)return
+        navTrail=[]
         if(stripView&&v!=="strip")strip.flushOrder()
         stripView=v==="strip"
         if(stripView){mode=0;manuscript=false}
@@ -451,6 +456,7 @@ ApplicationWindow {
         afterPage(()=>{if(free)win.edit(null)})
     }
     function edit(p,kind,rect,body,position){
+        if(!navJumping&&navTrail.length)navTrail=[]
         hideSidePanels();catalog=false;toast.close()
         if(!testing&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
             const anchor=pinnedEditor()
@@ -462,7 +468,11 @@ ApplicationWindow {
         if(!id)return
         catalog=false
         if(filters.active&&!filtered.some(p=>p.id===id))filters.clear()
-        if(advanced&&!board.groups.some(g=>g.some(p=>p.id===id)))advanced=false
+        if(stripView&&!dataSet.concept){
+            mode=0;manuscript=false;strip.chooseOnly(id,false)
+            return
+        }
+        if(testing&&advanced&&!board.groups.some(g=>g.some(p=>p.id===id)))advanced=false
         mode=0;manuscript=false;board.selected=id
         afterPage(()=>{if(board.selected===id){board.layout();board.locate(id)}})
     }
@@ -497,22 +507,30 @@ ApplicationWindow {
         mode=1;drawer=false;advanced=false;manuscript=false
         conceptPage.activate(name)
     }
-    function openFragmentAt(docId,pid,line){
+    function openFragmentAt(docId,pid,line,fromNav){
+        if(fromNav)navJumping=true
         if(docId&&docId!==dataSet.id)side.go(docId,pid)
         else if(pid)focusCard(pid)
-        afterPage(()=>{
-            let part=dataSet.items.find(p=>p.id===pid)
-            if(!part)return
-            editor.hoverLine=line>=0?line:-1
-            win.edit(part)
+        const epoch=libraryEpoch, targetDoc=docId||dataSet.id
+        Qt.callLater(()=>{
+            try{
+                if(!ready||epoch!==libraryEpoch||dataSet.id!==targetDoc)return
+                let part=dataSet.items.find(p=>p.id===pid)
+                if(!part)return
+                editor.hoverLine=line>=0?line:-1
+                win.edit(part)
+            }finally{
+                if(fromNav)win.navJumping=false
+            }
         })
     }
     function jumpTrail(index){
-        navTrail=navTrail.slice(0,index+1)
         const entry=navTrail[index]
         if(!entry)return
-        if(editor.visible)editor.finish()
-        openFragmentAt(entry.docId,entry.id,entry.line??-1)
+        navTrail=index<=0?[]:navTrail.slice(0,index+1)
+        navJumping=true
+        if(editor.visible&&!editor.finish()){navJumping=false;return}
+        openFragmentAt(entry.docId,entry.id,entry.line??-1,true)
     }
     function openLink(url){
         clearPreview()
@@ -520,26 +538,28 @@ ApplicationWindow {
         const pinned=!testing?pinnedEditor():null
         // 钉住的碎片窗口在打开链接时保持不动（新碎片会打开在它左侧）。
         const keep=pinned&&editor.visible&&pinned.ed===editor
-        if((!keep&&editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
         const frag=fragmentFor(url)
-        if(frag){
-            if(!testing){
-                if(sourceId){
-                    const source=dataSet.items.find(p=>p.id===sourceId)
-                    const last=navTrail[navTrail.length-1]
-                    const lastIsSource=source&&last&&last.docId===dataSet.id&&last.id===source.id
-                    if(source&&!lastIsSource)navTrail=navTrail.concat([{docId:dataSet.id,id:source.id,title:source.title,line:-1}])
-                }
-                const target={docId:frag.docId,id:frag.id,title:frag.title,line:frag.line}
+        if(frag&&!testing){
+            navJumping=true
+            if((!keep&&editor.visible&&!editor.finish())||conceptPage.editing){navJumping=false;notify("请先保存当前编辑再打开概念");return}
+            if(sourceId){
+                const source=dataSet.items.find(p=>p.id===sourceId)
                 const last=navTrail[navTrail.length-1]
-                if(last&&last.docId===frag.docId&&last.id===frag.id)navTrail=navTrail.slice(0,-1).concat([target])
-                else navTrail=navTrail.concat([target])
-                navTrail=navTrail.slice(-12)
-                openFragmentAt(frag.docId,frag.id,frag.line)
-            }else{
-                if(frag.docId===dataSet.id)focusCard(frag.id)
-                else side.go(frag.docId,frag.id)
+                const lastIsSource=source&&last&&last.docId===dataSet.id&&last.id===source.id
+                if(source&&!lastIsSource)navTrail=navTrail.concat([{docId:dataSet.id,id:source.id,title:source.title,line:-1}])
             }
+            const target={docId:frag.docId,id:frag.id,title:frag.title,line:frag.line}
+            const last=navTrail[navTrail.length-1]
+            if(last&&last.docId===frag.docId&&last.id===frag.id)navTrail=navTrail.slice(0,-1).concat([target])
+            else navTrail=navTrail.concat([target])
+            navTrail=navTrail.slice(-12)
+            openFragmentAt(frag.docId,frag.id,frag.line,true)
+            return
+        }
+        if((!keep&&editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
+        if(frag){
+            if(frag.docId===dataSet.id)focusCard(frag.id)
+            else side.go(frag.docId,frag.id)
             return
         }
         let result=conceptFor(url)
@@ -891,6 +911,10 @@ ApplicationWindow {
             text:editor.hoverLine>=0?"关联第 "+(editor.hoverLine+1)+" 行":store.stale?"源文件有变动":editor.recovered?"待核对草稿":editor.snapshot()!==editor.initial?"正在编辑":"本地工作区";font.pixelSize:11;color:win.writerMuted}
     }
     Editor {id:editor}
+    Connections{
+        target:editor
+        function onVisibleChanged(){if(!editor.visible&&!win.navJumping&&win.navTrail.length)win.navTrail=[]}
+    }
     FormulaPeek{id:comparison}
     function changeFormula(id,aid,value){
         if(!store.apply("formula",{id:id,attachment:aid,latex:value}))return false
