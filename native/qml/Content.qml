@@ -53,23 +53,30 @@ Column {
         }
         const applyAutoLinks=rawHtml=>{
             if(!content.autoLinks||!content.autoLinks.length)return rawHtml
-            const faint=win.dark?"#7aa2f7":"#6b8fd4"
-            const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
-            let res=rawHtml
-            for(const item of content.autoLinks){
-                const phrase=String(item?.phrase||"").trim()
-                const target=String(item?.targetTitle||"").trim()
-                if(!phrase||!target)continue
-                const ep=escapeText(phrase)
-                const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
-                const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(ep)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"gi")
-                const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")
-                res=res.split(/(<[^>]+>)/g).map((seg,idx)=>{
-                    if(idx%2===1)return seg
-                    return seg.replace(re,"<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$1</font></a>")
-                }).join("")
-            }
-            return res
+            try{
+                const faint=win.dark?"#7aa2f7":"#6b8fd4"
+                const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+                let res=rawHtml
+                for(const item of content.autoLinks){
+                    const phrase=String(item?.phrase||"").trim()
+                    const target=String(item?.targetTitle||"").trim()
+                    if(!phrase||!target)continue
+                    const ep=escapeText(phrase)
+                    const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
+                    const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")
+                    const re=isAscii
+                        ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(ep)+")(?![A-Za-z0-9_])","gi")
+                        :new RegExp("("+escRe(ep)+")","gi")
+                    const rep=isAscii
+                        ?("$1<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$2</font></a>")
+                        :("<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$1</font></a>")
+                    res=res.split(/(<[^>]+>)/g).map((seg,idx)=>{
+                        if(idx%2===1)return seg
+                        return seg.replace(re,rep)
+                    }).join("")
+                }
+                return res
+            }catch(e){return rawHtml}
         }
         let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?)/g)
         return tokens.map((t,i)=>{

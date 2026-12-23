@@ -297,58 +297,94 @@ ApplicationWindow {
         }
         return out
     }
-    function detectSuspectedLinks(lineText,currentPartId){
-        if(testing||!prefs.autoLinkSuggest)return []
+    function prepareAutoLinkScan(lineText,currentPartId){
+        if(testing||!prefs.autoLinkSuggest)return null
         const raw=String(lineText||"")
-        if(!raw.trim())return []
+        if(!raw.trim())return null
         // 屏蔽已有 [[...]]、??...??、$...$、`...` 内容，避免重复标记。
         const stripped=raw.replace(/\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|\$[^$\n]+\$|`[^`\n]*`/g," ")
-        if(!stripped.trim())return []
-        const dismissed=dismissedAutoLinks(currentPartId)
-        const frags=store.allFragments()||[]
-        const candidates=[]
-        const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
-        const found=[],seenPhrase={}
+        if(!stripped.trim())return null
+        return {
+            raw:raw,
+            stripped:stripped,
+            strippedLow:stripped.toLowerCase(),
+            partId:String(currentPartId||""),
+            dismissed:dismissedAutoLinks(currentPartId),
+            frags:store.allFragments()||[],
+            cursor:0,
+            candidates:[],
+            found:[],
+            seenPhrase:Object.create(null)
+        }
+    }
+    function stepAutoLinkScan(job,batchSize){
+        if(!job||!job.frags)return true
+        const limit=Math.min(job.frags.length,job.cursor+(batchSize||25))
+        const isWordChar=ch=>!!ch&&/[A-Za-z0-9_]/.test(ch)
+        const s=job.stripped,sLow=job.strippedLow,sLen=sLow.length
         const tryMatch=(term,targetTitle,allowPlural)=>{
             const clean=String(term||"").trim()
             if(clean.length<2||/[\[\]#|\r\n]/.test(clean))return
-            candidates.push({term:clean,targetTitle:targetTitle})
+            job.candidates.push({term:clean,targetTitle:targetTitle})
             const vars=allowPlural?singularPluralVariants(clean):[clean.toLowerCase()]
             const isAscii=/^[A-Za-z0-9 _-]+$/.test(clean)
-            for(const v of vars){
-                const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(v)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"i")
-                const m=re.exec(stripped)
-                if(m){
-                    const phrase=m[1]
-                    const key=phrase.toLowerCase()
-                    if(!dismissed.includes(key)&&!seenPhrase[key]){
-                        seenPhrase[key]=true
-                        found.push({phrase:phrase,targetTitle:targetTitle})
+            for(let vi=0;vi<vars.length;vi++){
+                const v=vars[vi],vLen=v.length
+                if(vLen<2)continue
+                let pos=0,matched=false
+                while((pos=sLow.indexOf(v,pos))>=0){
+                    if(!isAscii||(!isWordChar(pos>0?s[pos-1]:"")&&!isWordChar(pos+vLen<sLen?s[pos+vLen]:""))){
+                        const phrase=s.slice(pos,pos+vLen)
+                        const key=phrase.toLowerCase()
+                        if(!job.dismissed.includes(key)&&!job.seenPhrase[key]){
+                            job.seenPhrase[key]=true
+                            job.found.push({phrase:phrase,targetTitle:targetTitle})
+                        }
+                        matched=true
+                        break
                     }
-                    break
+                    pos+=1
                 }
+                if(matched)break
             }
         }
-        for(const f of frags){
-            if(!f||f.id===currentPartId)continue
+        for(;job.cursor<limit;job.cursor++){
+            const f=job.frags[job.cursor]
+            if(!f||f.id===job.partId)continue
             const title=String(f.title||"").replace(/\s*[（(][^()（）\[\]#|\r\n]{1,40}[）)]\s*$/g,"").trim()
             if(title)tryMatch(title,f.title||title,true)
-            for(const al of (f.aliases||[]))tryMatch(al,f.title||al,false)
+            const aliases=f.aliases
+            if(aliases&&aliases.length){
+                for(let j=0;j<aliases.length;j++)tryMatch(aliases[j],f.title||aliases[j],false)
+            }
         }
+        return job.cursor>=job.frags.length
+    }
+    function finishAutoLinkScan(job){
+        if(!job)return []
         if(typeof autoLinkProvider==="function"){
             try{
-                const extra=autoLinkProvider(raw,candidates,{partId:currentPartId,docId:dataSet.id})
-                if(Array.isArray(extra)){
-                    for(const it of extra){
+                const extra=autoLinkProvider(job.raw,job.candidates,{partId:job.partId,docId:dataSet.id})
+                if(extra&&extra.length){
+                    for(let i=0;i<extra.length;i++){
+                        const it=extra[i]
                         const ph=String(it?.phrase||"").trim(),tg=String(it?.targetTitle||"").trim()
                         const k=ph.toLowerCase()
-                        if(ph&&tg&&!dismissed.includes(k)&&!seenPhrase[k]){seenPhrase[k]=true;found.push({phrase:ph,targetTitle:tg})}
+                        if(ph&&tg&&!job.dismissed.includes(k)&&!job.seenPhrase[k]){job.seenPhrase[k]=true;job.found.push({phrase:ph,targetTitle:tg})}
                     }
                 }
             }catch(e){}
         }
-        found.sort((a,b)=>b.phrase.length-a.phrase.length)
-        return found
+        job.found.sort((a,b)=>b.phrase.length-a.phrase.length)
+        return job.found
+    }
+    function detectSuspectedLinks(lineText,currentPartId){
+        try{
+            const job=prepareAutoLinkScan(lineText,currentPartId)
+            if(!job)return []
+            while(!stepAutoLinkScan(job,200)){}
+            return finishAutoLinkScan(job)
+        }catch(e){return []}
     }
     function openConvertDialog(phrase,field){
         if(editor.pageOpen&&editor.openConvertDialog)editor.openConvertDialog(phrase,field)

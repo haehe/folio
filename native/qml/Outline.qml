@@ -212,6 +212,56 @@ FocusScope {
         if(bestRow>=0){current=bestRow;Qt.callLater(reveal)}
     }
     property var rowAutoLinks:({})
+    property var autoLinkQueue:[]
+    property var autoLinkJob:null
+    Timer{
+        id:autoLinkTimer
+        interval:180;repeat:false
+        onTriggered:treeRoot.pumpAutoLinkScan()
+    }
+    function enqueueAutoLinkScan(rowId,text,partId){
+        if(!rowId||!text||!String(text).trim())return
+        const q=autoLinkQueue.filter(x=>x.rowId!==rowId)
+        q.push({rowId:rowId,text:String(text),partId:String(partId||"")})
+        autoLinkQueue=q
+        if(!autoLinkTimer.running){
+            autoLinkTimer.interval=180
+            autoLinkTimer.start()
+        }
+    }
+    function pumpAutoLinkScan(){
+        try{
+            if(!autoLinkJob){
+                if(!autoLinkQueue.length)return
+                const q=autoLinkQueue.slice()
+                const item=q.shift()
+                autoLinkQueue=q
+                const scan=win.prepareAutoLinkScan(item.text,item.partId)
+                if(!scan){
+                    if(autoLinkQueue.length){autoLinkTimer.interval=20;autoLinkTimer.restart()}
+                    return
+                }
+                autoLinkJob={rowId:item.rowId,text:item.text,scan:scan}
+            }
+            const done=win.stepAutoLinkScan(autoLinkJob.scan,25)
+            if(!done){
+                autoLinkTimer.interval=16
+                autoLinkTimer.restart()
+                return
+            }
+            const hits=win.finishAutoLinkScan(autoLinkJob.scan)
+            const rid=autoLinkJob.rowId
+            autoLinkJob=null
+            if(items.some(x=>x&&x.id===rid)){
+                const copy=Object.assign({},rowAutoLinks)
+                copy[rid]=hits
+                rowAutoLinks=copy
+            }
+            if(autoLinkQueue.length){autoLinkTimer.interval=40;autoLinkTimer.restart()}
+        }catch(e){
+            autoLinkJob=null
+        }
+    }
     property bool ctrlHeld:false
     property var selLinkTarget:null
     Timer{
@@ -228,10 +278,18 @@ FocusScope {
         const row=items[idx],text=String(row.text||"")
         const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
         const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
-        const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(phrase)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"i")
+        const re=isAscii
+            ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(phrase)+")(?![A-Za-z0-9_])","i")
+            :new RegExp("("+escRe(phrase)+")","i")
         let replaced=false
         const nextText=text.split(/(\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|`[^`\n]*`|\$[^$\n]+\$)/g).map((seg,k)=>{
             if(k%2===1||replaced)return seg
+            if(isAscii){
+                return seg.replace(re,(full,pre,m)=>{
+                    replaced=true
+                    return pre+(m.toLowerCase()===targetTitle.toLowerCase()?("[["+targetTitle+"]]"):("[["+targetTitle+"|"+m+"]]"))
+                })
+            }
             return seg.replace(re,m=>{
                 replaced=true
                 return m.toLowerCase()===targetTitle.toLowerCase()?("[["+targetTitle+"]]"):("[["+targetTitle+"|"+m+"]]")
@@ -985,14 +1043,13 @@ FocusScope {
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(shift&&field)return false
-            if(!testing&&prefs.autoLinkSuggest&&field&&!isBlockText(items[i]?.text||"")&&!isTableBlock(items[i]?.text||"")){
-                const hits=win.detectSuspectedLinks(items[i].text,hasEditor?editPopup.pid:"")
-                const copy=Object.assign({},rowAutoLinks)
-                copy[items[i].id]=hits
-                rowAutoLinks=copy
-            }
+            const prevRowId=items[i]?.id||""
+            const prevRowText=field?field.text.slice(0,field.selectionStart):(items[i]?.text||"")
             if(proposal>=0||items[i].mode)derive(proposal>=0?proposal:i)
             else split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
+            // 先立即完成换行，再异步分片扫描上一行的疑似双链，不阻塞输入线程。
+            if(!testing&&prefs.autoLinkSuggest&&field&&prevRowId&&prevRowText.trim()&&!isBlockText(prevRowText)&&!isTableBlock(prevRowText))
+                enqueueAutoLinkScan(prevRowId,prevRowText,hasEditor?editPopup.pid:"")
             return true
         }
         if(k===Qt.Key_Up||k===Qt.Key_Down){
