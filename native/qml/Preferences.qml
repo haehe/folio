@@ -91,6 +91,7 @@ Popup{
                         choices:[[13,"紧凑 13"],[14,"标准 14"],[16,"舒适 16"],[18,"大字 18"],[24,"特大 24"],[30,"超大 30"]];onChosen:n=>prefs.fontSize=n}
                     Option{text:"默认收起左侧栏（Ctrl+\\ 切换）";checked:prefs.defaultFold;onApplied:prefs.defaultFold=checked}
                     Option{text:"减少动态效果";checked:win.reduced;onApplied:win.reduced=checked}
+                    Option{objectName:"autoLinkSuggestOption";text:"换行自动检测疑似双链（匹配已有标题与缩略）";checked:prefs.autoLinkSuggest;onApplied:prefs.autoLinkSuggest=checked}
                     Tool{symbol:"book";width:parent.width;aligned:true;text:"版本日志";size:13;onClicked:settingsPage.tab=5
                         Glyph{symbol:"right";width:13;anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;tint:win.muted}}
                 }

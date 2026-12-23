@@ -34,12 +34,16 @@ RowLayout {
     property var field:null
     property bool mathOnly:false
     property bool suppressed:false
+    property string selQuery:""
+    property int selStart:-1
+    property int selEnd:-1
+    property var selField:null
     // Deactivating the window clears activeFocus but retains the focus-scope owner.
     readonly property bool editing:!!field?.visible&&(field.activeFocus||(!win.active&&field.focus))
     property string prefix:editing&&!field.readOnly&&!field.inputMethodComposing?field.text.slice(0,field.cursorPosition):""
     property string dismissed:""
     property var link:mathOnly?null:prefix.match(/\[\[([^\[\]\n|]*)$/)
-    property bool linking:!!link
+    property bool linking:!!link||(!suppressed&&selQuery.length>0&&!!selField)
     property var expandedFrag:null
     readonly property string kindNotice:{
         if(testing||!link)return ""
@@ -58,8 +62,11 @@ RowLayout {
         return shown
     }
     property var allChoices:{
-        if(suppressed||!prefix||dismissed===prefix)return []
-        if(link){
+        if(suppressed)return []
+        const selMode=!link&&selQuery.length>0&&!!selField
+        if(!selMode&&(!prefix||dismissed===prefix))return []
+        if(link||selMode){
+            const rawQuery=link?link[1]:selQuery
             if(!testing){
                 if(expandedFrag){
                     return (expandedFrag.lines||[]).map(l=>({
@@ -70,7 +77,7 @@ RowLayout {
                         previewLines:[l.text]
                     }))
                 }
-                const q=link[1].trim().toLowerCase()
+                const q=rawQuery.trim().toLowerCase()
                 const frags=(store.allFragments()||[]).filter(f=>f.kind!=="text")
                 const aliases=f=>(f.aliases||[]).map(a=>a.toLowerCase())
                 const matchedAlias=f=>{
@@ -98,10 +105,10 @@ RowLayout {
                 })
                 const out=q?SearchRank.attachTierHeaders(mapped):mapped
                 if(q&&!kindNotice&&!ranked.some(r=>(r.f.title||"").toLowerCase()===q||(r.f.aliases||[]).some(a=>a.toLowerCase()===q)))
-                    out.push({create:"新建碎片",insertText:link[1].trim(),conceptTitle:"待整理",previewLines:["点击链接后将在「待整理」中新建该碎片"],tier:0})
+                    out.push({create:"新建碎片",insertText:rawQuery.trim(),conceptTitle:"当前文档 · "+(win.dataSet.title||""),previewLines:["选择后询问碎片类型，并在当前文档中创建"],tier:0})
                 return out
             }
-            return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),link[1]])||[]
+            return author.run("candidates",[win.dataSet.docs.filter(d=>d.concept).map(d=>({id:d.id,title:d.title,description:d.description,concept:true,sheets:d.sheets})),rawQuery])||[]
         }
         if(!/\\[a-zA-Z]*$/.test(prefix))return []
         return author.run("completion",[prefix,mathOnly])||[]
@@ -119,7 +126,7 @@ RowLayout {
     Layout.fillWidth:true
     Layout.preferredHeight:Math.min(128,choices.length*32)
     Layout.minimumHeight:32
-    function reset(){stops=[];stop=-1;target=null;dismissed="";expandedFrag=null}
+    function reset(){stops=[];stop=-1;target=null;dismissed="";expandedFrag=null;selQuery="";selStart=-1;selEnd=-1;selField=null}
     function selectStop(n){
         let delta=field.length-previous
         if(stop>=0){
@@ -151,17 +158,34 @@ RowLayout {
     }
     function accept(n){
         let entry=choices[n]
-        if(!entry||!field||field.readOnly||field.inputMethodComposing)return
+        if(!entry)return
+        const selMode=!link&&selQuery.length>0&&!!selField
+        const f=selMode?selField:field
+        if(!f||f.readOnly||f.inputMethodComposing)return
         if(entry.more){
             let first=pageSize
-            pageSize+=(testing?12:20);pick=Math.min(first,choices.length-1);field.forceActiveFocus()
+            pageSize+=(testing?12:20);pick=Math.min(first,choices.length-1);f.forceActiveFocus()
             return
         }
-        let end=field.cursorPosition
+        if(selMode){
+            const s0=selStart,s1=selEnd,isCreate=!!entry.create,createName=entry.insertText
+            reset()
+            f.forceActiveFocus()
+            if(s1>=s0&&s1<=f.length){
+                f.remove(s0,s1)
+                f.insert(s0,"[["+createName+"]]")
+                f.cursorPosition=s0+createName.length+4
+            }
+            if(isCreate&&!testing)win.openConvertDialog(createName,f)
+            return
+        }
+        let end=f.cursorPosition
         if(link){
-            let after=field.text.slice(end)
-            replaceAt(end-link[1].length,end+(after.startsWith("]]")?2:0),entry.insertText+"]]",[])
+            let after=f.text.slice(end)
+            const isCreate=!!entry.create,createName=entry.insertText
+            replaceAt(end-link[1].length,end+(after.startsWith("]]")?2:0),createName+"]]",[])
             if(entry.isLine)expandedFrag=null
+            if(isCreate&&!testing)win.openConvertDialog(createName,f)
         }else replaceAt(entry.at,end,entry.text,entry.slots)
     }
     function insert(value,plain){
@@ -182,6 +206,7 @@ RowLayout {
             if(k===Qt.Key_Down||k===Qt.Key_Up){pick=(pick+(k===Qt.Key_Down?1:choices.length-1))%choices.length;return true}
             if(k===Qt.Key_Escape){
                 if(expandedFrag){expandedFrag=null;pick=0;return true}
+                if(selQuery){reset();return true}
                 dismissed=prefix;return true
             }
             if(k===Qt.Key_Return||k===Qt.Key_Enter||tab){

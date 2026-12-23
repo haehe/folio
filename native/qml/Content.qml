@@ -8,6 +8,9 @@ Column {
     property var hostPart:null
     property int lineNumber:-1
     property bool linkUnderMouse:false
+    property var autoLinks:[]
+    signal acceptAutoLink(string phrase, string targetTitle)
+    signal dismissAutoLink(string phrase)
     // The link may replace its whole page before this pointer event has finished.
     function releaseLink(){linkUnderMouse=false}
     function attachment(t){
@@ -48,6 +51,26 @@ Column {
             if(atStart)v=v.replace(/^[ \t]+/,expand)
             return v.replace(/\n[ \t]+/g,m=>"\n"+expand(m.slice(1)))
         }
+        const applyAutoLinks=rawHtml=>{
+            if(!content.autoLinks||!content.autoLinks.length)return rawHtml
+            const faint=win.dark?"#7aa2f7":"#6b8fd4"
+            const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+            let res=rawHtml
+            for(const item of content.autoLinks){
+                const phrase=String(item?.phrase||"").trim()
+                const target=String(item?.targetTitle||"").trim()
+                if(!phrase||!target)continue
+                const ep=escapeText(phrase)
+                const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
+                const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(ep)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"gi")
+                const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")
+                res=res.split(/(<[^>]+>)/g).map((seg,idx)=>{
+                    if(idx%2===1)return seg
+                    return seg.replace(re,"<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$1</font></a>")
+                }).join("")
+            }
+            return res
+        }
         let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?)/g)
         return tokens.map((t,i)=>{
             if(i%2===0){
@@ -55,7 +78,8 @@ Column {
                 // GFM 表格单元格里的 <br> 换行标记按换行渲染（其余 HTML 标签仍按纯文本转义显示）。
                 v=v.replace(/&lt;br\s*\/?&gt;/gi,"<br/>")
                 if(emphasis&&!/[<>&]/.test(emphasis))v=v.replace(emphasis,"<u>"+emphasis+"</u>")
-                return v.replace(/\*\*(.+?)\*\*|__(.+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
+                v=v.replace(/\*\*(.+?)\*\*|__(.+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
+                return applyAutoLinks(v)
             }
             if(t.startsWith("??")&&t.endsWith("??")&&t.length>4){
                 const bg=win.dark?"#854d0e":"#fef08a",fg=win.dark?"#fef08a":"#1c1917"
@@ -67,7 +91,8 @@ Column {
                 let href="folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")
                 if(/#L\d+$/i.test(key[0])){
                     let inner=renderLineLinkInner(key.slice(1).join("|"))
-                    return "<a href='"+href+"' style='text-decoration:underline;color:"+content.ink+";'><font color='"+content.ink+"'><u>"+inner+"</u></font></a>"
+                    const lineColor=win.dark?"#f5b06e":"#d97724"
+                    return "<a href='"+href+"' style='text-decoration:underline;color:"+lineColor+";'><font color='"+lineColor+"'><u>"+inner+"</u></font></a>"
                 }
                 return "<a href='"+href+"'>"+escapeText(key.pop())+"</a>"
             }
@@ -259,9 +284,27 @@ Column {
                 textFormat: (modelData.type===0&&String(modelData.value||"").includes("??"))?Text.RichText:Text.StyledText
                 wrapMode: Text.Wrap
                 onLinkActivated: link=>{
+                    if(String(link||"").startsWith("autolink:")){
+                        const parts=String(link).slice(9).split("|")
+                        const phrase=decodeURIComponent(parts[0]||"")
+                        const target=decodeURIComponent(parts.slice(1).join("|")||"")
+                        if(phrase&&target)content.acceptAutoLink(phrase,target)
+                        return
+                    }
                     content.linkUnderMouse=true
                     Qt.callLater(content.releaseLink)
                     win.openLink(link)
+                }
+                TapHandler{
+                    acceptedButtons:Qt.RightButton
+                    enabled:paragraph.text.includes("autolink:")
+                    onTapped:ev=>{
+                        const tok=paragraph.linkAt(ev.position.x,ev.position.y)
+                        if(tok&&tok.startsWith("autolink:")){
+                            const phrase=decodeURIComponent(tok.slice(9).split("|")[0]||"")
+                            if(phrase)content.dismissAutoLink(phrase)
+                        }
+                    }
                 }
                 HoverHandler {
                     id:pointer
@@ -270,11 +313,14 @@ Column {
                     onPointChanged:if(hovered){
                         const p=point.position
                         const token=paragraph.linkAt(p.x,p.y)
-                        if(token)win.previewLink(token,paragraph,p)
+                        if(token&&!token.startsWith("autolink:"))win.previewLink(token,paragraph,p)
                         else win.clearPreview(paragraph)
                     }
                 }
-                onLinkHovered: link=>{content.linkUnderMouse=!!link;win.previewLink(link,paragraph,pointer.point.position)}
+                onLinkHovered: link=>{
+                    if(String(link||"").startsWith("autolink:")){content.linkUnderMouse=true;win.clearPreview(paragraph);return}
+                    content.linkUnderMouse=!!link;win.previewLink(link,paragraph,pointer.point.position)
+                }
                 onVisibleChanged:if(!visible&&win.ready)win.clearPreview(paragraph)
                 onTextChanged:if(win.ready)win.clearPreview(paragraph)
             }

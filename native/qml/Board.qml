@@ -141,8 +141,10 @@ Rectangle {
         }
         return {centerId:centerId,distById:distById,angleById:angleById,sids:Object.keys(sidSet)}
     }
+    property bool graphFocusFitPending:false
     function fitGraphFocus(){
         if(!win.graph||!graphFocusState.centerId)return
+        graphBounds()
         const list=tiles()
         let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity,cnt=0
         for(const t of list){
@@ -152,17 +154,19 @@ Rectangle {
             cnt++
         }
         if(!cnt)return
-        const spanX=Math.max(220,maxX-minX+96),spanY=Math.max(160,maxY-minY+96)
+        const spanX=Math.max(220,maxX-minX+110),spanY=Math.max(160,maxY-minY+110)
         const targetZoom=G.clamp(Math.min((width-64)/spanX,(height-124)/spanY),0.35,1.55)
         zoom=targetZoom
-        scroll.contentX=G.clamp((minX+maxX)/2*zoom-width/2,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
-        scroll.contentY=G.clamp((minY+maxY)/2*zoom-height/2,-scroll.topMargin,scroll.contentHeight-scroll.height+scroll.bottomMargin)
+        scroll.contentX=G.clamp((minX+maxX)/2*zoom-width/2,-scroll.leftMargin,Math.max(0,scroll.contentWidth-scroll.width)+scroll.rightMargin)
+        scroll.contentY=G.clamp((minY+maxY)/2*zoom-height/2,-scroll.topMargin,Math.max(0,scroll.contentHeight-scroll.height)+scroll.bottomMargin)
         scroll.returnToBounds()
+        lines.requestPaint()
     }
-    Timer{id:focusFitTimer;interval:240;repeat:false;onTriggered:desk.fitGraphFocus()}
+    Timer{id:focusFitTimer;interval:200;repeat:false;onTriggered:{if(desk.graphFocusFitPending)desk.fitGraphFocus()}}
     function updateGraphFocus(reheat){
         if(!win.graph){
             if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},angleById:{},sids:[]}
+            graphFocusFitPending=false
             return
         }
         const cid=graphSpotlightCenterId
@@ -170,7 +174,10 @@ Rectangle {
         lines.requestPaint()
         if(reheat&&graphSim){
             graphRun(0.6)
-            if(cid)focusFitTimer.restart()
+            if(cid){graphFocusFitPending=true;focusFitTimer.restart()}
+            else graphFocusFitPending=false
+        }else if(cid){
+            graphFocusFitPending=true;focusFitTimer.restart()
         }
     }
     onGraphSpotlightCenterIdChanged:if(win.graph)Qt.callLater(()=>updateGraphFocus(true))
@@ -663,11 +670,17 @@ Rectangle {
         const sim=graphSim;if(!sim)return
         const nodes=sim.nodes,n=nodes.length,alpha=sim.alpha
         if(!n){sim.alpha=0;return}
+        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
+        const focusDist=focusCid?graphFocusState.distById:null
+        const focusAng=focusCid?graphFocusState.angleById:null
         const kRep=5400
-        for(let i=0;i<n;i++){
-            const a=nodes[i]
-            for(let j=i+1;j<n;j++){
-                const b=nodes[j]
+        // 聚焦模式下只对聚焦子集做两两斥力与碰撞计算，外围节点只做 O(n) 向外散开，大幅降低卡顿。
+        const activeNodes=focusCid?nodes.filter(nd=>focusDist[nd.id]!==undefined):nodes
+        const an=activeNodes.length
+        for(let i=0;i<an;i++){
+            const a=activeNodes[i]
+            for(let j=i+1;j<an;j++){
+                const b=activeNodes[j]
                 let dx=a.x-b.x,dy=a.y-b.y
                 let d2=dx*dx+dy*dy
                 if(d2<1){dx=(i-j)*0.5+0.1;dy=(i+j+1)*0.3;d2=dx*dx+dy*dy}
@@ -681,6 +694,7 @@ Rectangle {
         for(const e of sim.edges){
             const a=nodes[e.a],b=nodes[e.b]
             if(!a||!b)continue
+            if(focusCid&&focusDist[a.id]===undefined&&focusDist[b.id]===undefined)continue
             const dx=b.x-a.x,dy=b.y-a.y
             const d=Math.max(1,Math.sqrt(dx*dx+dy*dy))
             const f=(d-graphRest(a,b))*0.032*alpha
@@ -688,9 +702,6 @@ Rectangle {
             if(a.fx===null){a.vx+=fx*0.5;a.vy+=fy*0.5}
             if(b.fx===null){b.vx-=fx*0.5;b.vy-=fy*0.5}
         }
-        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
-        const focusDist=focusCid?graphFocusState.distById:null
-        const focusAng=focusCid?graphFocusState.angleById:null
         const outerR=Math.max(380,145*(Math.max(1,Math.min(5,graphDepth))+1)+120)
         for(const a of nodes){
             if(a.fx!==null)continue
@@ -699,18 +710,18 @@ Rectangle {
                 const dx=a.x-sim.centerX,dy=a.y-sim.centerY
                 const r=Math.max(1,Math.sqrt(dx*dx+dy*dy))
                 if(d===0){
-                    a.vx+=(-dx)*0.075*alpha
-                    a.vy+=(-dy)*0.075*alpha
+                    a.vx+=(-dx)*0.08*alpha
+                    a.vy+=(-dy)*0.08*alpha
                 }else if(d!==undefined){
                     // 放射状圆环定位：围绕中心节点按深度层均匀散开。
                     const ang=focusAng[a.id]||0
                     const targetR=145*d
                     const tx=sim.centerX+Math.cos(ang)*targetR
                     const ty=sim.centerY+Math.sin(ang)*targetR
-                    a.vx+=(tx-a.x)*0.055*alpha
-                    a.vy+=(ty-a.y)*0.055*alpha
+                    a.vx+=(tx-a.x)*0.06*alpha
+                    a.vy+=(ty-a.y)*0.06*alpha
                 }else{
-                    // 无双链或超出深度的节点暂时往外围散开，让中心及深度层更清晰。
+                    // 无双链或超出深度的节点保持惯性平滑往外围散开。
                     const targetR=Math.max(outerR,r)
                     const push=(targetR-r)*0.025*alpha
                     a.vx+=(dx/r)*push
@@ -729,8 +740,8 @@ Rectangle {
             if(sp>32){a.vx=a.vx/sp*32;a.vy=a.vy/sp*32}
             a.x+=a.vx;a.y+=a.vy
         }
-        graphCollidePass(nodes,0.5)
-        graphCollidePass(nodes,0.5)
+        graphCollidePass(activeNodes,0.5)
+        graphCollidePass(activeNodes,0.5)
         sim.alpha*=0.984
         if(sim.alpha<0.0005)sim.alpha=0
     }
@@ -745,7 +756,7 @@ Rectangle {
         if(minY===Infinity)minY=0
         desk.minX=minX;desk.minY=minY;maxX=right;maxY=bottom
     }
-    function graphApply(withBounds){
+    function graphApply(withBounds,paint){
         const sim=graphSim;if(!sim)return
         const list=tiles(),cache=graphCache
         for(const t of list){
@@ -755,7 +766,7 @@ Rectangle {
             if(cache&&cache.pos)cache.pos[nd.id]={x:nd.x,y:nd.y}
         }
         if(withBounds!==false)graphBounds()
-        lines.requestPaint()
+        if(paint!==false)lines.requestPaint()
     }
     function graphRun(alpha){
         const sim=graphSim;if(!sim)return
@@ -765,12 +776,16 @@ Rectangle {
     }
     function graphSettle(){
         const sim=graphSim;if(!sim)return
-        // 静止时只做碰撞弛豫（直到没有重叠），确保标签文字互不重叠。
-        for(let k=0;k<160;k++){if(!graphCollidePass(sim.nodes,1))break}
+        // 聚焦模式下仅弛豫高亮节点，避免百节点全量碰撞卡顿。
+        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
+        const focusDist=focusCid?graphFocusState.distById:null
+        const subset=focusCid?sim.nodes.filter(nd=>focusDist[nd.id]!==undefined):sim.nodes
+        for(let k=0;k<80;k++){if(!graphCollidePass(subset,1))break}
         for(const a of sim.nodes){a.vx=0;a.vy=0}
         sim.alpha=0
-        graphApply(true)
+        graphApply(true,true)
         graphTimer.stop()
+        if(graphFocusFitPending){graphFocusFitPending=false;Qt.callLater(fitGraphFocus)}
     }
     function graphRunning(){return graphTimer.running}
     function graphTick(){
@@ -778,9 +793,9 @@ Rectangle {
         if(!win.graph||!sim||!visible){graphTimer.stop();return}
         sim.frame=(sim.frame||0)+1
         graphIntegrate()
-        graphApply(false)
-        if(sim.frame%10===0)graphBounds()
-        if(sim.alpha<0.012&&!desk.dragging)graphSettle()
+        graphApply(false,sim.frame%2===0)
+        if(sim.frame%12===0)graphBounds()
+        if(sim.alpha<0.015&&!desk.dragging)graphSettle()
     }
     // 两个固定节点重叠时释放较早固定的那个，避免手工拖放导致文字叠在一起。
     function graphReleaseFixedOverlaps(keepId){
@@ -1080,20 +1095,25 @@ Rectangle {
                     c.scale(desk.zoom,desk.zoom);c.translate(-lines.x,-lines.y)
                     let list=desk.tiles()
                     if(desk.graph){
-                        // 关系图：按显式关联 / 正文双链在节点之间画线；选中节点时相关连线高亮。
-                        const sel=desk.selected,dim=desk.light.length>0
+                        // 关系图：聚焦模式下仅渲染选中子集内的连线，避免大量无效绘制卡顿。
+                        const sel=desk.graphSpotlightCenterId||desk.selected
+                        const dim=desk.light.length>0
+                        const focusDist=desk.graphFocusState.centerId?desk.graphFocusState.distById:null
                         for(const e of desk.graphEdges){
                             const ai=e.from!==undefined?e.from:e.a,bi=e.to!==undefined?e.to:e.b
                             const a=list[ai],b=list[bi]
                             if(!a||!b)continue
+                            const aIn=!focusDist||focusDist[a.part.id]!==undefined
+                            const bIn=!focusDist||focusDist[b.part.id]!==undefined
+                            if(focusDist&&!aIn&&!bIn)continue
                             const ax=a.x+13,ay=a.y+a.height/2,bx=b.x+13,by=b.y+b.height/2
-                            const hot=!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel))
+                            const hot=(!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel)))||(focusDist&&aIn&&bIn)
                             const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy)||1
                             const bend=(e.a<e.b?1:-1)*Math.min(20,len*0.09)
                             const cx=(ax+bx)/2-dy/len*bend,cy=(ay+by)/2+dx/len*bend
-                            c.globalAlpha=dim?(hot?1:.13):(e.kind==="wiki"||e.kind==="compare"?.7:.85)
-                            c.strokeStyle=hot?win.accent:(win.dark?"#7b838d":"#aeb4aa")
-                            c.lineWidth=hot?1.9:(e.kind==="wiki"?1.1:1.25)
+                            c.globalAlpha=dim?(hot?.95:.14):(e.kind==="wiki"||e.kind==="compare"?.7:.85)
+                            c.strokeStyle=hot?(focusDist?"#3b82f6":win.accent):(win.dark?"#7b838d":"#aeb4aa")
+                            c.lineWidth=hot?1.8:(e.kind==="wiki"?1.1:1.25)
                             c.beginPath();c.moveTo(ax,ay);c.quadraticCurveTo(cx,cy,bx,by);c.stroke()
                             if(e.kind==="hierarchy"||e.kind==="derive"){
                                 const tx=bx-cx,ty=by-cy,tl=Math.hypot(tx,ty)||1,ux=tx/tl,uy=ty/tl

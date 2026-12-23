@@ -256,6 +256,102 @@ ApplicationWindow {
         property string sheetTemplates:"[]"
         property real doubtOrbX:-1
         property real doubtOrbY:-1
+        property bool autoLinkSuggest:true
+    }
+    // ——— 换行疑似双链检测（可扩展外部 API 钩子） ———
+    property var autoLinkProvider:null
+    function registerAutoLinkProvider(fn){
+        if(fn!==null&&typeof fn!=="function")return false
+        autoLinkProvider=fn
+        return true
+    }
+    function dismissedAutoLinksKey(pid){return "dismissed-autolinks-"+String(pid||"")}
+    function dismissedAutoLinks(pid){
+        if(testing||!pid)return []
+        try{
+            const raw=views.value(dismissedAutoLinksKey(pid),"")
+            const arr=raw?JSON.parse(raw):[]
+            return Array.isArray(arr)?arr:[]
+        }catch(e){return []}
+    }
+    function dismissAutoLink(pid,phrase){
+        if(testing||!pid||!phrase)return
+        const low=String(phrase).trim().toLowerCase()
+        const cur=dismissedAutoLinks(pid)
+        if(!cur.includes(low)){
+            views.setValue(dismissedAutoLinksKey(pid),JSON.stringify(cur.concat([low])))
+        }
+    }
+    function singularPluralVariants(term){
+        const low=String(term||"").trim().toLowerCase()
+        const out=[low]
+        if(/^[a-z][a-z0-9 _-]{1,}$/.test(low)){
+            if(low.endsWith("ies")&&low.length>4)out.push(low.slice(0,-3)+"y")
+            else if(low.endsWith("y")&&low.length>2&&!/[aeiou]y$/.test(low))out.push(low.slice(0,-1)+"ies")
+            if(low.endsWith("es")&&low.length>3)out.push(low.slice(0,-2))
+            if(low.endsWith("s")&&low.length>2&&!low.endsWith("ss"))out.push(low.slice(0,-1))
+            else if(!low.endsWith("s")){
+                out.push(low+"s")
+                if(/(?:s|x|z|ch|sh)$/.test(low))out.push(low+"es")
+            }
+        }
+        return out
+    }
+    function detectSuspectedLinks(lineText,currentPartId){
+        if(testing||!prefs.autoLinkSuggest)return []
+        const raw=String(lineText||"")
+        if(!raw.trim())return []
+        // 屏蔽已有 [[...]]、??...??、$...$、`...` 内容，避免重复标记。
+        const stripped=raw.replace(/\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|\$[^$\n]+\$|`[^`\n]*`/g," ")
+        if(!stripped.trim())return []
+        const dismissed=dismissedAutoLinks(currentPartId)
+        const frags=store.allFragments()||[]
+        const candidates=[]
+        const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+        const found=[],seenPhrase={}
+        const tryMatch=(term,targetTitle,allowPlural)=>{
+            const clean=String(term||"").trim()
+            if(clean.length<2||/[\[\]#|\r\n]/.test(clean))return
+            candidates.push({term:clean,targetTitle:targetTitle})
+            const vars=allowPlural?singularPluralVariants(clean):[clean.toLowerCase()]
+            const isAscii=/^[A-Za-z0-9 _-]+$/.test(clean)
+            for(const v of vars){
+                const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(v)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"i")
+                const m=re.exec(stripped)
+                if(m){
+                    const phrase=m[1]
+                    const key=phrase.toLowerCase()
+                    if(!dismissed.includes(key)&&!seenPhrase[key]){
+                        seenPhrase[key]=true
+                        found.push({phrase:phrase,targetTitle:targetTitle})
+                    }
+                    break
+                }
+            }
+        }
+        for(const f of frags){
+            if(!f||f.id===currentPartId)continue
+            const title=String(f.title||"").replace(/\s*[（(][^()（）\[\]#|\r\n]{1,40}[）)]\s*$/g,"").trim()
+            if(title)tryMatch(title,f.title||title,true)
+            for(const al of (f.aliases||[]))tryMatch(al,f.title||al,false)
+        }
+        if(typeof autoLinkProvider==="function"){
+            try{
+                const extra=autoLinkProvider(raw,candidates,{partId:currentPartId,docId:dataSet.id})
+                if(Array.isArray(extra)){
+                    for(const it of extra){
+                        const ph=String(it?.phrase||"").trim(),tg=String(it?.targetTitle||"").trim()
+                        const k=ph.toLowerCase()
+                        if(ph&&tg&&!dismissed.includes(k)&&!seenPhrase[k]){seenPhrase[k]=true;found.push({phrase:ph,targetTitle:tg})}
+                    }
+                }
+            }catch(e){}
+        }
+        found.sort((a,b)=>b.phrase.length-a.phrase.length)
+        return found
+    }
+    function openConvertDialog(phrase,field){
+        if(editor.pageOpen&&editor.openConvertDialog)editor.openConvertDialog(phrase,field)
     }
     property int doubtRevision:0
     function resolveDoubt(item){
@@ -698,6 +794,11 @@ ApplicationWindow {
                 if(!part)return
                 editor.hoverLine=line>=0?line:-1
                 win.edit(part)
+                if(line>=0){
+                    Qt.callLater(()=>{
+                        if(editor.pageOpen&&editor.pid===pid&&editor.revealSheetLine)editor.revealSheetLine(line)
+                    })
+                }
             }finally{
                 if(fromNav)win.navJumping=false
             }

@@ -40,6 +40,22 @@ ColumnLayout {
         persistState()
         tree.afterSheetChange()
     }
+    function focusSheetForLine(lineIdx){
+        if(!outline||!tree||lineIdx<0)return
+        if(sheets){
+            const sk=tree.sheetForLine(lineIdx)
+            if(sk&&sk!==sheetKey)setSheet(sk)
+        }
+        Qt.callLater(()=>tree.revealRowForLine(lineIdx))
+    }
+    function openConvertDialog(phrase,field){if(outline&&tree)tree.openConvertPopup(phrase,field)}
+    function setSelectionLink(field,start,end,query){
+        if(!assist)return
+        assist.selField=field
+        assist.selStart=start
+        assist.selEnd=end
+        assist.selQuery=String(query||"")
+    }
     function treeFocus(){if(outline&&tree)tree.refocus()}
     // 转换为 Sheet / 一键转为平铺。返回 "on" | "off" | "none"（没有可转的分级条目）。
     function toggleSheets(){

@@ -10,8 +10,12 @@ Paper {
     // 关系图节点模式：圆点 + 纯文本标题（可拖动、选中、聚光），不显示卡片内容与纸面。
     readonly property bool graphMode:!!win.graph
     readonly property bool graphCenter:tile.graphMode&&desk.graphSpotlightCenterId===tile.part.id
-    readonly property real graphDot:(4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3))+(graphCenter?4:0)
+    readonly property int graphFocusDist:(tile.graphMode&&desk.graphFocusState.centerId&&desk.graphFocusState.distById[tile.part.id]!==undefined)?desk.graphFocusState.distById[tile.part.id]:-1
+    readonly property real graphDot:4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3)
     readonly property bool graphHot:chosen||hoveredAny||graphCenter
+    // 聚焦时带柔和鱼眼缩放效果：中心自然放大，外围逐层缩小。
+    scale:(tile.graphMode&&desk.graphFocusState.centerId)?(graphFocusDist===0?1.26:graphFocusDist===1?1.08:graphFocusDist===2?0.95:graphFocusDist>=3?0.86:0.72):1
+    Behavior on scale{enabled:!win.reduced;NumberAnimation{duration:180;easing.type:Easing.OutCubic}}
     property real homeX:0
     property real homeY:0
     property bool chosen:members.some(p=>p.id===desk.selected||desk.multi.includes(p.id)||desk.wire?.hit===p.id)
@@ -25,8 +29,8 @@ Paper {
     property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
     opacity:dimmed&&!grab.containsMouse?.25:1
     Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:135}}
-    width:graphMode?(2+22+6+nodeTitle.width+8):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
-    height:graphMode?(graphCenter?32:26):stack.height+2
+    width:graphMode?(nodeTitle.visible?(2+22+6+nodeTitle.width+8):26):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
+    height:graphMode?26:stack.height+2
     readonly property color hue:(prefs.palette&&win.extensions.themes?.[0]?.colors[part.color])||({mint:"#e5ebdc",sand:"#f3ead3",lavender:"#ece6f2",blue:"#e0ecf1",rose:"#f2e0de",peach:"#f4e6da"})[part.color]||"#e5ebdc"
     color:graphMode?"transparent":(win.advanced&&!win.dark?tile.hue:win.card)
     border.color: accentBorder.a>0 ? accentBorder : (win.dark?"#373737":"#dedfd8")
@@ -236,10 +240,11 @@ Paper {
         Text{
             id:nodeTitle
             objectName:"nodeTitle-"+tile.part.id
+            visible:!tile.graphMode||!tile.dimmed||tile.hoveredAny
             anchors.verticalCenter:parent.verticalCenter
             width:Math.min(240,implicitWidth)
             text:tile.members.length>1?(win.displayTitle(tile.part.placementTitle,tile.part.aliases)+" +"+(tile.members.length-1)):win.displayTitle(tile.part.placementTitle,tile.part.aliases)
-            font.pixelSize:Math.round((tile.graphCenter?15:13)*win.fontScale)
+            font.pixelSize:Math.round(13*win.fontScale)
             font.weight:tile.graphCenter?Font.Bold:(tile.graphHot?Font.DemiBold:Font.Normal)
             color:tile.graphCenter?"#3b82f6":(tile.graphHot?win.accent:win.ink)
             textFormat:Text.PlainText

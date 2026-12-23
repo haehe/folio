@@ -190,6 +190,70 @@ FocusScope {
         }
         focusAt(current)
     }
+    function sheetForLine(lineIdx){
+        let bestRow=-1,bestLine=-1
+        for(let i=0;i<items.length;i++){
+            const sl=rowSourceLine(i)
+            if(sl<=lineIdx&&sl>=bestLine){bestLine=sl;bestRow=i}
+        }
+        if(bestRow<0)return ""
+        const units=sheetUnits
+        for(const u of units){
+            if(bestRow>=u.start&&bestRow<u.end)return u.hasChildren?u.title:"__overview__"
+        }
+        return ""
+    }
+    function revealRowForLine(lineIdx){
+        let bestRow=-1,bestLine=-1
+        for(let i=0;i<items.length;i++){
+            const sl=rowSourceLine(i)
+            if(sl<=lineIdx&&sl>=bestLine){bestLine=sl;bestRow=i}
+        }
+        if(bestRow>=0){current=bestRow;Qt.callLater(reveal)}
+    }
+    property var rowAutoLinks:({})
+    property bool ctrlHeld:false
+    property var selLinkTarget:null
+    Timer{
+        id:selLinkTimer;interval:140;repeat:false
+        onTriggered:{
+            const t=treeRoot.selLinkTarget
+            if(!t||!t.field||!t.field.activeFocus)return
+            if(typeof writer!=="undefined"&&writer&&writer.setSelectionLink)
+                writer.setSelectionLink(t.field,t.start,t.end,t.query)
+        }
+    }
+    function applyAutoLink(idx,phrase,targetTitle){
+        if(idx<0||idx>=items.length)return
+        const row=items[idx],text=String(row.text||"")
+        const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+        const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
+        const re=new RegExp((isAscii?"(?<![A-Za-z0-9_])":"")+"("+escRe(phrase)+")"+(isAscii?"(?![A-Za-z0-9_])":""),"i")
+        let replaced=false
+        const nextText=text.split(/(\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|`[^`\n]*`|\$[^$\n]+\$)/g).map((seg,k)=>{
+            if(k%2===1||replaced)return seg
+            return seg.replace(re,m=>{
+                replaced=true
+                return m.toLowerCase()===targetTitle.toLowerCase()?("[["+targetTitle+"]]"):("[["+targetTitle+"|"+m+"]]")
+            })
+        }).join("")
+        if(replaced){
+            const list=items.slice()
+            list[idx]=Object.assign({},row,{text:nextText})
+            change(list,idx,0)
+        }
+        const copy=Object.assign({},rowAutoLinks)
+        copy[row.id]=(copy[row.id]||[]).filter(x=>x.phrase.toLowerCase()!==phrase.toLowerCase())
+        rowAutoLinks=copy
+    }
+    function dismissRowAutoLink(idx,phrase){
+        if(idx<0||idx>=items.length)return
+        const row=items[idx]
+        if(hasEditor&&editPopup.pid)win.dismissAutoLink(editPopup.pid,phrase)
+        const copy=Object.assign({},rowAutoLinks)
+        copy[row.id]=(copy[row.id]||[]).filter(x=>x.phrase.toLowerCase()!==phrase.toLowerCase())
+        rowAutoLinks=copy
+    }
     // 切换 sheet 标签后不自动进入第一行编辑，保持阅读/浏览态。
     function afterSheetChange(){
         const first=firstVisible()
@@ -921,6 +985,12 @@ FocusScope {
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(shift&&field)return false
+            if(!testing&&prefs.autoLinkSuggest&&field&&!isBlockText(items[i]?.text||"")&&!isTableBlock(items[i]?.text||"")){
+                const hits=win.detectSuspectedLinks(items[i].text,hasEditor?editPopup.pid:"")
+                const copy=Object.assign({},rowAutoLinks)
+                copy[items[i].id]=hits
+                rowAutoLinks=copy
+            }
             if(proposal>=0||items[i].mode)derive(proposal>=0?proposal:i)
             else split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
             return true
@@ -1233,6 +1303,9 @@ FocusScope {
                         hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
                         lineNumber:row.sourceLine
                         body:row.preview?area.text:"";ink:win.writerInk;px:15
+                        autoLinks:treeRoot.rowAutoLinks[modelData.id]||[]
+                        onAcceptAutoLink:(ph,tg)=>treeRoot.applyAutoLink(index,ph,tg)
+                        onDismissAutoLink:ph=>treeRoot.dismissRowAutoLink(index,ph)
                     }
                     // 书写页可交互表格：逐一编辑单元格内容 + 拖动列边界调整列宽（Word 式）。
                     TableBlock{
@@ -1316,7 +1389,22 @@ FocusScope {
                         }
                         onCursorRectangleChanged:if(activeFocus)Qt.callLater(treeRoot.reveal)
                         onTextChanged:if(activeFocus)treeRoot.typing(index,text)
-                        Keys.onPressed:e=>e.accepted=treeRoot.route(e,index,area)
+                        onSelectedTextChanged:{
+                            if(!testing&&activeFocus&&treeRoot.ctrlHeld&&!row.blockRow&&!row.tableRow){
+                                const sel=String(selectedText||"").trim()
+                                if(sel&&!sel.includes("\n")&&!/[\[\]]/.test(sel)){
+                                    treeRoot.selLinkTarget={field:area,start:selectionStart,end:selectionEnd,query:sel}
+                                    selLinkTimer.restart()
+                                }
+                            }
+                        }
+                        Keys.onPressed:e=>{
+                            if(e.key===Qt.Key_Control)treeRoot.ctrlHeld=true
+                            e.accepted=treeRoot.route(e,index,area)
+                        }
+                        Keys.onReleased:e=>{
+                            if(e.key===Qt.Key_Control)treeRoot.ctrlHeld=false
+                        }
                         TapHandler{acceptedButtons:Qt.LeftButton
                             onSingleTapped:e=>{if(treeRoot.areaTapped(index,e.scenePosition.x,e.scenePosition.y))e.accepted=true}
                             // 代码块 / 推导块源码行双击进入源码态；普通文本行不受影响。

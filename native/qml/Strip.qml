@@ -769,24 +769,34 @@ Rectangle {
     }
     function previewTextOf(part){
         if(!part)return ""
-        const rawLines=String(part.body||"").split("\n").filter(s=>s.trim())
-        if(!rawLines.length)return ""
-        const entries=rawLines.map(r=>{
+        const rawLines=String(part.body||"").split("\n")
+        const nonEmpty=[]
+        for(let i=0;i<rawLines.length;i++){
+            const r=rawLines[i]
+            if(!r.trim())continue
             const indent=(r.match(/^[ \t]*/)||[""])[0].replace(/\t/g,"  ").length
             const trimmed=r.trim()
             const bare=trimmed.replace(/^(?:[-*+]|\d+\.)\s+/,"").trim()
-            return {indent:indent,trimmed:trimmed,bare:bare}
-        })
+            nonEmpty.push({indent:indent,trimmed:trimmed,bare:bare})
+        }
+        if(!nonEmpty.length)return ""
         const isNoise=e=>!e.bare||/^!\[/.test(e.trimmed)||/^(?:_{3,}|"""+|:::+|：：：+)$/.test(e.bare)||/^\|[\s:-]+\|$/.test(e.bare)
+        // 跳过所有顶层 Sheet 头（有子项的 0 缩进行），寻找全文中第一个真正的非 Sheet 正文内容。
+        const sheetHeaders={}
+        for(let i=0;i<nonEmpty.length;i++){
+            const cur=nonEmpty[i]
+            if(cur.indent===0&&i+1<nonEmpty.length&&nonEmpty[i+1].indent>0)sheetHeaders[i]=true
+        }
         const picked=[],fallback=[]
-        for(let i=0;i<entries.length;i++){
-            const cur=entries[i]
+        for(let i=0;i<nonEmpty.length;i++){
+            const cur=nonEmpty[i]
             if(isNoise(cur))continue
             if(fallback.length<2)fallback.push(cur.bare)
-            // 跳过无意义的父级结构/Sheet 标题（如 - define / - feature / - 定义 / - 特征），直接展示其下内容。
-            const next=i+1<entries.length?entries[i+1]:null
+            if(sheetHeaders[i])continue
+            // 跳过空壳短父级标签（如 - define / - feature / - 定义），展示其子内容。
+            const next=i+1<nonEmpty.length?nonEmpty[i+1]:null
             if(next&&next.indent>cur.indent&&cur.bare.length<=24)continue
-            if(picked.length<2)picked.push(cur.bare)
+            picked.push(cur.bare)
             if(picked.length>=2)break
         }
         const chosen=picked.length?picked:fallback
@@ -1073,19 +1083,24 @@ Rectangle {
                             // 标题占满剩余宽度，右侧固定留给「＋ 新建卡片」和「垃圾桶 删除分段」两个按钮（避免被挤出裁剪区）。
                             Item{
                                 width:Math.max(60,segRow.width-24*3-segRow.spacing*3);height:26
-                                Text{
+                                Row{
                                     visible:strip.editingSeg!==rowItem.m.id
                                     anchors.verticalCenter:parent.verticalCenter
-                                    width:parent.width-70;elide:Text.ElideRight;textFormat:Text.PlainText
-                                    text:rowItem.seg?(rowItem.m.title||""):"";font.pixelSize:13;font.bold:true;color:win.link
+                                    width:parent.width;spacing:8
+                                    Text{
+                                        id:segTitleText
+                                        width:Math.min(implicitWidth,Math.max(24,parent.width-segCountText.implicitWidth-10))
+                                        elide:Text.ElideRight;textFormat:Text.PlainText
+                                        text:rowItem.seg?(rowItem.m.title||""):"";font.pixelSize:13;font.bold:true;color:win.link
+                                        anchors.verticalCenter:parent.verticalCenter
+                                    }
+                                    Text{
+                                        id:segCountText
+                                        text:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?"松开加入分段":((rowItem.m.count||0)+" 张")
+                                        font.pixelSize:11;color:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?win.accent:win.muted;textFormat:Text.PlainText
+                                        anchors.verticalCenter:parent.verticalCenter
+                                    }
                                 }
-                                Text{
-                                    visible:strip.editingSeg!==rowItem.m.id
-                                    x:Math.min(parent.width-80,titleSeg.implicitWidth+8);anchors.verticalCenter:parent.verticalCenter
-                                    text:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?"松开加入分段":((rowItem.m.count||0)+" 张")
-                                    font.pixelSize:11;color:(strip.dropOnSegId&&strip.dropOnSegId===rowItem.m.id)?win.accent:win.muted;textFormat:Text.PlainText
-                                }
-                                TextMetrics{id:titleSeg;font.pixelSize:13;font.bold:true;text:rowItem.seg?(rowItem.m.title||""):""}
                                 InkField{
                                     id:segField;visible:strip.editingSeg===rowItem.m.id
                                     width:parent.width-4;height:26;padding:3;leftPadding:7;rightPadding:7;font.pixelSize:13
