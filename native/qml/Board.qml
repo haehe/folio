@@ -149,20 +149,24 @@ Rectangle {
         let minX=Infinity,minY=Infinity,maxX=-Infinity,maxY=-Infinity,cnt=0
         for(const t of list){
             if(graphFocusState.distById[t.part.id]===undefined)continue
+            const tw=Math.max(t.width,120)
             minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
-            maxX=Math.max(maxX,t.x+t.width);maxY=Math.max(maxY,t.y+t.height)
+            maxX=Math.max(maxX,t.x+tw);maxY=Math.max(maxY,t.y+t.height)
             cnt++
         }
         if(!cnt)return
-        const spanX=Math.max(220,maxX-minX+110),spanY=Math.max(160,maxY-minY+110)
-        const targetZoom=G.clamp(Math.min((width-64)/spanX,(height-124)/spanY),0.35,1.55)
+        const vw=Math.max(200,scroll.width),vh=Math.max(180,scroll.height)
+        const padX=72,padY=120
+        const spanX=Math.max(160,maxX-minX+40),spanY=Math.max(120,maxY-minY+40)
+        const targetZoom=G.clamp(Math.min((vw-padX)/spanX,(vh-padY)/spanY),0.25,1.15)
         zoom=targetZoom
-        scroll.contentX=G.clamp((minX+maxX)/2*zoom-width/2,-scroll.leftMargin,Math.max(0,scroll.contentWidth-scroll.width)+scroll.rightMargin)
-        scroll.contentY=G.clamp((minY+maxY)/2*zoom-height/2,-scroll.topMargin,Math.max(0,scroll.contentHeight-scroll.height)+scroll.bottomMargin)
+        const cx=(minX+maxX)/2,cy=(minY+maxY)/2
+        scroll.contentX=G.clamp(cx*zoom+page.x-vw/2,-scroll.leftMargin,Math.max(0,scroll.contentWidth-scroll.width)+scroll.rightMargin)
+        scroll.contentY=G.clamp(cy*zoom-vh/2,-scroll.topMargin,Math.max(0,scroll.contentHeight-scroll.height)+scroll.bottomMargin)
         scroll.returnToBounds()
         lines.requestPaint()
     }
-    Timer{id:focusFitTimer;interval:200;repeat:false;onTriggered:{if(desk.graphFocusFitPending)desk.fitGraphFocus()}}
+    Timer{id:focusFitTimer;interval:120;repeat:false;onTriggered:{if(desk.graphFocusFitPending)desk.fitGraphFocus()}}
     function updateGraphFocus(reheat){
         if(!win.graph){
             if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},angleById:{},sids:[]}
@@ -173,9 +177,21 @@ Rectangle {
         graphFocusState=cid?graphDistancesFrom(cid):{centerId:"",distById:{},angleById:{},sids:[]}
         lines.requestPaint()
         if(reheat&&graphSim){
-            graphRun(0.6)
-            if(cid){graphFocusFitPending=true;focusFitTimer.restart()}
-            else graphFocusFitPending=false
+            if(cid){
+                const focusDist=graphFocusState.distById
+                const activeNodes=graphSim.nodes.filter(nd=>focusDist[nd.id]!==undefined)
+                graphSim.alpha=Math.max(graphSim.alpha,0.7)
+                for(let k=0;k<35&&graphSim.alpha>0.01;k++)graphIntegrate()
+                graphCollidePass(activeNodes,0.8)
+                graphApply(true,true)
+                Qt.callLater(fitGraphFocus)
+                graphSim.alpha=win.reduced?0:0.18
+                if(win.reduced)graphSettle();else graphRun()
+                graphFocusFitPending=true;focusFitTimer.restart()
+            }else{
+                graphRun(0.6)
+                graphFocusFitPending=false
+            }
         }else if(cid){
             graphFocusFitPending=true;focusFitTimer.restart()
         }
@@ -694,7 +710,7 @@ Rectangle {
         for(const e of sim.edges){
             const a=nodes[e.a],b=nodes[e.b]
             if(!a||!b)continue
-            if(focusCid&&focusDist[a.id]===undefined&&focusDist[b.id]===undefined)continue
+            if(focusCid&&(focusDist[a.id]===undefined||focusDist[b.id]===undefined))continue
             const dx=b.x-a.x,dy=b.y-a.y
             const d=Math.max(1,Math.sqrt(dx*dx+dy*dy))
             const f=(d-graphRest(a,b))*0.032*alpha
@@ -702,30 +718,23 @@ Rectangle {
             if(a.fx===null){a.vx+=fx*0.5;a.vy+=fy*0.5}
             if(b.fx===null){b.vx-=fx*0.5;b.vy-=fy*0.5}
         }
-        const outerR=Math.max(380,145*(Math.max(1,Math.min(5,graphDepth))+1)+120)
-        for(const a of nodes){
+        const moveNodes=focusCid?activeNodes:nodes
+        for(const a of moveNodes){
             if(a.fx!==null)continue
             if(focusCid){
                 const d=focusDist[a.id]
                 const dx=a.x-sim.centerX,dy=a.y-sim.centerY
-                const r=Math.max(1,Math.sqrt(dx*dx+dy*dy))
                 if(d===0){
                     a.vx+=(-dx)*0.08*alpha
                     a.vy+=(-dy)*0.08*alpha
-                }else if(d!==undefined){
+                }else{
                     // 放射状圆环定位：围绕中心节点按深度层均匀散开。
                     const ang=focusAng[a.id]||0
-                    const targetR=145*d
+                    const targetR=130*d
                     const tx=sim.centerX+Math.cos(ang)*targetR
                     const ty=sim.centerY+Math.sin(ang)*targetR
                     a.vx+=(tx-a.x)*0.06*alpha
                     a.vy+=(ty-a.y)*0.06*alpha
-                }else{
-                    // 无双链或超出深度的节点保持惯性平滑往外围散开。
-                    const targetR=Math.max(outerR,r)
-                    const push=(targetR-r)*0.025*alpha
-                    a.vx+=(dx/r)*push
-                    a.vy+=(dy/r)*push
                 }
             }else{
                 a.vx+=(sim.centerX-a.x)*0.0045*alpha
@@ -733,7 +742,7 @@ Rectangle {
             }
         }
         const damping=0.88
-        for(const a of nodes){
+        for(const a of moveNodes){
             if(a.fx!==null){a.x=a.fx;a.y=a.fy;a.vx=0;a.vy=0;continue}
             a.vx*=damping;a.vy*=damping
             const sp=Math.sqrt(a.vx*a.vx+a.vy*a.vy)
@@ -747,8 +756,11 @@ Rectangle {
     }
     function graphBounds(){
         const list=tiles()
+        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
+        const focusDist=focusCid?graphFocusState.distById:null
         let right=4,bottom=4,minX=Infinity,minY=Infinity
         for(const t of list){
+            if(focusDist&&focusDist[t.part.id]===undefined)continue
             right=Math.max(right,t.x+t.width);bottom=Math.max(bottom,t.y+t.height)
             minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
         }
@@ -759,7 +771,10 @@ Rectangle {
     function graphApply(withBounds,paint){
         const sim=graphSim;if(!sim)return
         const list=tiles(),cache=graphCache
+        const focusCid=win.graph&&graphFocusState.centerId?graphFocusState.centerId:""
+        const focusDist=focusCid?graphFocusState.distById:null
         for(const t of list){
+            if(focusDist&&focusDist[t.part.id]===undefined)continue
             const nd=sim.byId[t.part.id]
             if(!nd)continue
             t.homeX=nd.x;t.homeY=nd.y;t.x=nd.x;t.y=nd.y
@@ -820,14 +835,18 @@ Rectangle {
         if(dragging || frameDrag || page.width<100)return
         let list=tiles(),bounds
         if(win.graph){
-            G.place(list,page.width,true,false)
+            const existing=!!graphSim
+            if(!existing)G.place(list,page.width,true,false)
             const fs=graphSetup(list)
+            const focusCid=graphFocusState.centerId
+            const focusDist=focusCid?graphFocusState.distById:null
             if(fs.fresh){
                 // 同步预热到稳定结构（打开即有完整布局，fit 才准确），再以很小的 alpha 让节点带惯性轻微收敛
-                const warm=Math.min(340,210+5*list.length)
+                const collideSet=focusCid?graphSim.nodes.filter(nd=>focusDist[nd.id]!==undefined):graphSim.nodes
+                const warm=focusCid?35:Math.min(340,210+5*list.length)
                 for(let k=0;k<warm&&graphSim.alpha>0.01;k++)graphIntegrate()
-                for(const nd of graphSim.nodes){nd.vx*=0.15;nd.vy*=0.15}
-                graphCollidePass(graphSim.nodes,0.8);graphCollidePass(graphSim.nodes,0.8)
+                for(const nd of collideSet){nd.vx*=0.15;nd.vy*=0.15}
+                graphCollidePass(collideSet,0.8);graphCollidePass(collideSet,0.8)
                 graphSim.alpha=win.reduced?0:0.07
                 graphApply(false)
                 if(win.reduced)graphSettle();else graphRun()
@@ -837,7 +856,10 @@ Rectangle {
                 if(graphSim.alpha>0&&!win.reduced)graphRun()
             }
             let right=4,bottom=4
-            for(const t of list){right=Math.max(right,t.x+t.width);bottom=Math.max(bottom,t.y+t.height)}
+            for(const t of list){
+                if(focusDist&&focusDist[t.part.id]===undefined)continue
+                right=Math.max(right,t.x+t.width);bottom=Math.max(bottom,t.y+t.height)
+            }
             bounds={right:right,bottom:bottom}
         }else{
         bounds=G.place(list,page.width,win.advanced,win.advanced&&win.scatter)
@@ -877,7 +899,11 @@ Rectangle {
             if(f){bounds.bottom=Math.max(bounds.bottom,f.y+f.height);bounds.right=Math.max(bounds.right,f.x+f.width)}
         }
         let minX=Infinity,minY=Infinity
-        for(let t of list){minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)}
+        const focusDistBounds=(win.graph&&graphFocusState.centerId)?graphFocusState.distById:null
+        for(let t of list){
+            if(focusDistBounds&&focusDistBounds[t.part.id]===undefined)continue
+            minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
+        }
         for(let i=0;i<areas.count;i++){
             let f=areas.itemAt(i)
             if(f){minX=Math.min(minX,f.x);minY=Math.min(minY,f.y)}
@@ -987,7 +1013,10 @@ Rectangle {
     Timer{id:fxPaintTimer;interval:16;onTriggered:mergeFxCanvas.requestPaint()}
     function requestLinesPaint(){if(!linesPaintTimer.running)linesPaintTimer.start()}
     function requestFxPaint(){if(!fxPaintTimer.running)fxPaintTimer.start()}
-    onWidthChanged:Qt.callLater(layout)
+    onWidthChanged:{
+        if(win.graph&&graphSim&&graphFocusState.centerId){graphFocusFitPending=true;focusFitTimer.restart()}
+        else Qt.callLater(layout)
+    }
     onKnowledgeChanged:Qt.callLater(layout)
     onVisibleChanged:Qt.callLater(layout)
     Connections {
@@ -1016,6 +1045,8 @@ Rectangle {
     }
     Flickable {
         id:scroll;anchors.fill:parent;clip:true;boundsBehavior:Flickable.StopAtBounds
+        onWidthChanged:if(win.graph&&desk.graphFocusState.centerId){desk.graphFocusFitPending=true;focusFitTimer.restart()}
+        onHeightChanged:if(win.graph&&desk.graphFocusState.centerId){desk.graphFocusFitPending=true;focusFitTimer.restart()}
         leftMargin:win.advanced?Math.max(width,Math.max(0,-desk.minX)*desk.zoom+width*.5):0
         topMargin:win.advanced?Math.max(height,Math.max(0,-desk.minY)*desk.zoom+height*.5):0
         rightMargin:win.advanced?width:0
@@ -1105,7 +1136,7 @@ Rectangle {
                             if(!a||!b)continue
                             const aIn=!focusDist||focusDist[a.part.id]!==undefined
                             const bIn=!focusDist||focusDist[b.part.id]!==undefined
-                            if(focusDist&&!aIn&&!bIn)continue
+                            if(focusDist&&(!aIn||!bIn))continue
                             const ax=a.x+13,ay=a.y+a.height/2,bx=b.x+13,by=b.y+b.height/2
                             const hot=(!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel)))||(focusDist&&aIn&&bIn)
                             const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy)||1

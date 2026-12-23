@@ -11,10 +11,11 @@ Paper {
     readonly property bool graphMode:!!win.graph
     readonly property bool graphCenter:tile.graphMode&&desk.graphSpotlightCenterId===tile.part.id
     readonly property int graphFocusDist:(tile.graphMode&&desk.graphFocusState.centerId&&desk.graphFocusState.distById[tile.part.id]!==undefined)?desk.graphFocusState.distById[tile.part.id]:-1
+    readonly property bool graphOutOfDepth:tile.graphMode&&!!desk.graphFocusState.centerId&&tile.graphFocusDist<0
     readonly property real graphDot:4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3)
     readonly property bool graphHot:chosen||hoveredAny||graphCenter
-    // 聚焦时带柔和鱼眼缩放效果：中心自然放大，外围逐层缩小。
-    scale:(tile.graphMode&&desk.graphFocusState.centerId)?(graphFocusDist===0?1.26:graphFocusDist===1?1.08:graphFocusDist===2?0.95:graphFocusDist>=3?0.86:0.72):1
+    // 聚焦时中心节点不放大（仅蓝色高亮），外围按深度轻收。
+    scale:(tile.graphMode&&desk.graphFocusState.centerId)?(graphFocusDist<=0?1.0:graphFocusDist===1?0.96:graphFocusDist===2?0.92:0.88):1.0
     Behavior on scale{enabled:!win.reduced;NumberAnimation{duration:180;easing.type:Easing.OutCubic}}
     property real homeX:0
     property real homeY:0
@@ -26,7 +27,8 @@ Paper {
     chamfer: !graphMode && isCoreNode
     chamferSize: isCoreNode ? 22 : 0
     objectName:part.id
-    property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
+    visible:!graphOutOfDepth
+    property bool dimmed:(tile.graphMode&&!!desk.graphFocusState.centerId)?false:(desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid)))
     opacity:dimmed&&!grab.containsMouse?.25:1
     Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:135}}
     width:graphMode?(nodeTitle.visible?(2+22+6+nodeTitle.width+8):26):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
@@ -214,7 +216,7 @@ Paper {
         }
         onDoubleClicked:m=>{plain=false;inspector.close();win.edit(tile.targetAt(m.y))}
     }
-    // 关系图节点外观：中心选中节点放大并高亮蓝色光环，其余按度数缩放。
+    // 关系图节点外观：中心选中节点蓝色高亮（不放大），其余按度数缩放。
     Row{
         id:graphRow
         visible:tile.graphMode
@@ -225,7 +227,7 @@ Paper {
             Rectangle{
                 visible:tile.graphHot
                 anchors.centerIn:parent
-                width:tile.graphDot+(tile.graphCenter?12:8);height:width;radius:width/2
+                width:tile.graphDot+8;height:width;radius:width/2
                 color:tile.graphCenter?Qt.alpha("#3b82f6",0.20):"transparent"
                 border.width:tile.graphCenter?1.8:1.3
                 border.color:tile.graphCenter?"#3b82f6":win.accent
@@ -240,7 +242,7 @@ Paper {
         Text{
             id:nodeTitle
             objectName:"nodeTitle-"+tile.part.id
-            visible:!tile.graphMode||!tile.dimmed||tile.hoveredAny
+            visible:true
             anchors.verticalCenter:parent.verticalCenter
             width:Math.min(240,implicitWidth)
             text:tile.members.length>1?(win.displayTitle(tile.part.placementTitle,tile.part.aliases)+" +"+(tile.members.length-1)):win.displayTitle(tile.part.placementTitle,tile.part.aliases)
