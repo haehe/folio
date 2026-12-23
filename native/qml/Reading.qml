@@ -64,7 +64,7 @@ Rectangle {
                             width:parent.width;spacing:5
                             Tool{visible:!!section.part.reference;objectName:"expand-"+section.part.id;symbol:section.folded?"right":"down";hint:section.folded?"展开引用":"折叠引用"
                                 onClicked:leaf.expanded=section.folded?leaf.expanded.concat([section.part.id]):leaf.expanded.filter(id=>id!==section.part.id)}
-                            Content{objectName:"heading-"+section.part.id;width:parent.width-(section.part.reference?74:37)-(originPage.visible?37:0);body:section.part.placementTitle;strong:true;px:leaf.width<=550?18:21}
+                            Content{objectName:"heading-"+section.part.id;width:parent.width-(section.part.reference?74:37)-(originPage.visible?37:0);body:section.part.placementTitle;strong:true;plain:true;px:leaf.width<=550?18:21}
                             Tool{id:originPage;objectName:"noteSource-"+section.part.id;visible:leaf.wide&&!!section.part.source?.page&&section.part.source?.path===win.dataSet.pdf?.path
                                 opacity:overSection.hovered||visualFocus?1:0;symbol:"pdf";tint:win.link
                                 hint:"回到第 "+(section.part.source?.page||"")+" 页"

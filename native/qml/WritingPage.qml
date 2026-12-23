@@ -4,11 +4,38 @@ import QtQuick.Layouts
 
 Item {
     id:pageRoot
+    objectName:"writingPage"
     property alias titleInput:title
     property alias bodySlot:slot
     readonly property bool tagComposing:addTag.inputMethodComposing
+    readonly property bool aliasComposing:addAlias.inputMethodComposing
+    readonly property bool compareMode:editPopup.compareMode
     readonly property bool tagActive:addTag.activeFocus
-    readonly property bool popupOpen:colors.visible||types.visible||extras.visible||snippets.visible
+    readonly property bool popupOpen:colors.visible||types.visible||extras.visible||snippets.visible||renameSheetPopup.visible
+    readonly property var hostWindow: editPopup.hostWindow
+    readonly property var templates: (editPopup.pageOpen && !testing) ? (prefs.sheetTemplates, win.readSheetTemplates()) : []
+    // 碎片下方「被引用的位置」；compare（对比总结）单独分一栏。
+    readonly property var backlinks:{
+        const rev=win.dataSet
+        if(!editPopup.pid||!editPopup.pageOpen)return []
+        return store.backlinks(editPopup.pid)||[]
+    }
+    readonly property var plainRefs:backlinks.filter(b=>!b.compare)
+    readonly property var compareRefs:backlinks.filter(b=>b.compare)
+    readonly property var sheetTabs:{
+        const list=writing.sheetList||[],out=[]
+        if(writing.sheetOverview)out.push({key:"__overview__",title:"概览"})
+        for(const u of list)out.push({key:u.title,title:u.title})
+        return out
+    }
+    function toggleSheets(){
+        const r=writing.toggleSheets()
+        if(r==="none")win.notify("当前碎片没有可转为 Sheet 的分级条目（需要带子项的顶层行）")
+    }
+    function beginRenameSheet(key){
+        if(!key||key==="__overview__")return
+        renameSheetPopup.begin(key)
+    }
     readonly property var tones:[["mint","竹青","#c7d3b8"],["sand","古宣","#e5d9b8"],["lavender","烟紫","#d3c9dd"],["blue","花青","#bfd3dc"],["rose","淡朱磦","#e3c4b8"],["peach","淡赭","#e0cab0"]]
     readonly property var kinds:testing?
         [["text","思考笔记","align"],["formula","公式推导","sigma"],["excerpt","阅读摘录","quote"],["image","图像资料","addImage"]]
@@ -20,16 +47,26 @@ Item {
         const frags=store.allFragments()||[]
         return (editPopup.compareTargets||[]).map(sid=>{
             const f=frags.find(x=>x.sid===sid)
-            return {sid:sid,title:f?.title||sid,docTitle:f?.docTitle||""}
+            return {sid:sid,title:f?.title||sid,docTitle:f?.docTitle||"",found:!!f}
         })
     }
+    function plainName(value){
+        return String(value||"").replace(/\[\[([^\]|#\n]+)(?:[|#]([^\]\n]*))?\]\]/g,(m,a,b)=>(b||a).trim()).trim()
+    }
+    readonly property var compareNames:compareConcepts.filter(c=>c.found).map(c=>plainName(c.title)).filter(Boolean)
+    readonly property bool compareReady:compareConcepts.filter(c=>c.found).length>=2
+    // 对比总结不填标题：自动取所选概念名「概念A vs 概念B」。
+    readonly property string compareTitle:compareReady?compareNames.join(" vs "):""
     readonly property var tags:tagField.text.split(/[,，、]/).map(t=>t.trim()).filter(Boolean)
     readonly property var pendingAlias:{
         const m=title.text.match(/\*\*([^\s*\[\]#|]+)(?:\*\*)?\s*$/)
         return m?(m[1]||"").trim():null
     }
     function commitAlias(){
-        if(!addAlias.text||addAlias.inputMethodComposing)return
+        // 输入法组字中按下回车时先记下意图，组字结束后立刻提交，避免缩略被吞掉。
+        if(addAlias.inputMethodComposing){addAlias.commitWhenComposed=true;return}
+        addAlias.commitWhenComposed=false
+        if(!addAlias.text)return
         let next=editPopup.aliases.slice()
         for(let v of addAlias.text.split(/[,，、]/)){
             let name=v.trim().replace(/^#/,"")
@@ -41,6 +78,7 @@ Item {
     }
     function reset(){addTag.clear();resetScroll()}
     function openComparePicker(){comparePicker.query="";comparePicker.open()}
+    function insertTable(rows,cols){tablePicker.close();writing.insertTable(rows,cols)}
     function resetScroll(){scroll.contentY=0}
     function rest(){restFocus.forceActiveFocus()}
     function reveal(item,y,h){
@@ -51,7 +89,9 @@ Item {
         else if(at+h>top+scroll.height)scroll.contentY=Math.min(Math.max(0,scroll.contentHeight-scroll.height),at+h-scroll.height+18)
     }
     function commitTag(){
-        if(tagComposing||!addTag.text)return
+        if(addTag.inputMethodComposing){addTag.commitWhenComposed=true;return}
+        addTag.commitWhenComposed=false
+        if(!addTag.text)return
         let values=tags.slice()
         for(let v of addTag.text.split(/[,，、]/)){
             let name=v.trim().replace(/^#/,"")
@@ -125,6 +165,7 @@ Item {
                 MenuRule{}
                 FolioOption{objectName:"insertCodeBlock";text:"插入代码块 (\"\"\")";symbol:"align";onTriggered:writing.insertCodeBlock()}
                 FolioOption{objectName:"insertDerivationBlock";text:"插入推导块 (:::)";symbol:"sigma";onTriggered:writing.insertDerivationBlock()}
+                FolioOption{objectName:"insertTable";text:"插入表格…";symbol:"table";onTriggered:tablePicker.open()}
                 FolioOption{objectName:"derive";text:"开启公式推导";symbol:"sigma";onTriggered:writing.openDerivation()}
                 FolioOption{visible:writing.marked;height:visible?implicitHeight:0;text:"转普通块";symbol:"align";onTriggered:writing.unmark()}
             }
@@ -135,7 +176,9 @@ Item {
             FolioMenu{
                 id:extras;objectName:"writerOptions";width:205;x:parent.width-width;y:34
                 FolioOption{objectName:"outline";symbol:"align";text:writing.outline?"编辑 Markdown 源码":"返回大纲";onTriggered:writing.switchView()}
-                FolioOption{objectName:"save";symbol:"check";enabled:!editPopup.saving&&!editPopup.leaving&&!editPopup.composing&&!editPopup.deriving&&!!title.text.trim()
+                FolioOption{objectName:"toggleSheets";symbol:"sheets";text:writing.sheets?"转为平铺（取消 Sheet）":"转换为 Sheet 制度"
+                    enabled:writing.outline&&(writing.sheets||(writing.sheetList&&writing.sheetList.length>0));onTriggered:pageRoot.toggleSheets()}
+                FolioOption{objectName:"save";symbol:"check";enabled:!editPopup.saving&&!editPopup.leaving&&!editPopup.composing&&!editPopup.deriving&&(editPopup.compareMode?pageRoot.compareReady:!!title.text.trim())
                     text:"保存并关闭";shortcutLabel:"Ctrl+S";onTriggered:editPopup.save()}
                 MenuRule{}
                 FolioOption{objectName:"cancelEdit";symbol:"undo";text:editPopup.liveSaved?"撤销本轮编辑…":"放弃未保存修改";onTriggered:{editPopup.confirmDelete=false;editPopup.cancel()}}
@@ -150,6 +193,15 @@ Item {
             tint:editPopup.pickingLines?win.accent:win.writerMuted
             fill:editPopup.pickingLines?Qt.alpha(win.accent,0.14):"transparent"
             onClicked:editPopup.pickingLines=!editPopup.pickingLines
+        }
+        Action{
+            objectName:"pinWindow"
+            visible:editPopup.pageOpen&&!testing
+            symbol:"pin"
+            hint:editPopup.pinned?"已钉住：之后打开的碎片会在本窗口左侧打开（点击取消）":"钉住：之后打开的碎片会在本窗口左侧打开"
+            tint:editPopup.pinned?win.accent:win.writerMuted
+            fill:editPopup.pinned?Qt.alpha(win.accent,.14):"transparent"
+            onClicked:win.togglePinned(editPopup)
         }
         Action{objectName:"closeWriter";hint:"关闭书写页";symbol:"close";onClicked:editPopup.finish()}
     }
@@ -187,7 +239,8 @@ Item {
                 width:parent.width;wrapMode:Text.Wrap;font.pixelSize:12;color:win.accent;bottomPadding:12
             }
             TextField{
-                id:title;height:opacity===0?0:implicitHeight;objectName:"titleField";Accessible.name:"碎片标题"
+                id:title;height:(opacity===0||pageRoot.compareMode)?0:implicitHeight;objectName:"titleField";Accessible.name:"碎片标题"
+                visible:!pageRoot.compareMode
                 width:parent.width;padding:0;topPadding:2;bottomPadding:8
                 font.family:"Cambria";font.weight:Font.Bold;font.pixelSize:Math.max(22,Math.min(31,width*.056));font.letterSpacing:-.45
                 placeholderText:editPopup.pid?"无标题碎片":"输入标题即自动创建，回车开始书写…"
@@ -201,13 +254,13 @@ Item {
                 onActiveFocusChanged:if(!activeFocus&&editPopup.pageOpen&&!editPopup.restoring){cursorPosition=0;editPopup.extractTitleAliases();editPopup.flushPage()}
             }
             Text{
-                visible:title.opacity===0&&!pageRoot.titleLinked;text:title.text;textFormat:Text.PlainText;color:win.writerInk
+                visible:title.opacity===0&&!pageRoot.titleLinked&&!pageRoot.compareMode;text:title.text;textFormat:Text.PlainText;color:win.writerInk
                 width:title.width;font:title.font;elide:Text.ElideRight;topPadding:2;bottomPadding:8
                 TapHandler{onTapped:ev=>{title.forceActiveFocus();title.cursorPosition=title.positionAt(ev.position.x)}}
             }
             Item{
                 id:titlePreviewWrap
-                visible:pageRoot.titleLinked&&!title.activeFocus
+                visible:pageRoot.titleLinked&&!title.activeFocus&&!pageRoot.compareMode
                 width:title.width;height:titlePreviewContent.height
                 MouseArea{anchors.fill:parent;onClicked:title.forceActiveFocus()}
                 Content{
@@ -215,17 +268,37 @@ Item {
                     width:parent.width
                     body:title.text
                     strong:true
+                    plain:true
                     px:Math.max(22,Math.min(31,title.width*.056))/Math.max(1,win.fontScale)
                     allowPeek:true
                 }
             }
+            // 对比总结不需要手动填写标题：标题随所选概念自动生成「概念A vs 概念B」。
+            Text{
+                visible:pageRoot.compareMode;objectName:"compareTitle"
+                width:parent.width;topPadding:2;bottomPadding:8;wrapMode:Text.Wrap;textFormat:Text.PlainText
+                font:title.font;color:pageRoot.compareTitle?win.writerInk:win.writerMuted
+                text:pageRoot.compareTitle||"选择至少 2 个概念，自动生成「概念A vs 概念B」标题"
+            }
             Tool{
-                visible:!!pageRoot.pendingAlias&&!editPopup.pickingLines
+                visible:!!pageRoot.pendingAlias&&!editPopup.pickingLines&&!pageRoot.compareMode
                 objectName:"pendingAlias"
                 size:11;height:22;aligned:true;inset:8;width:parent.width
                 text:"按 Enter 确认引用缩略："+pageRoot.pendingAlias+"（其他碎片可用 [["+pageRoot.pendingAlias+"]] 关联）"
                 tint:win.accent;fill:Qt.alpha(win.accent,.12)
                 onClicked:editPopup.extractTitleAliases()
+            }
+            // 新建碎片初始化：可选择是否套用偏好设置里的 Sheet 模板。
+            Flow{
+                visible: editPopup.pageOpen && !testing && !pageRoot.compareMode && !writing.sheets && (!editPopup.pid || !writing.field.text.trim())
+                width:parent.width;spacing:6;topPadding:4;bottomPadding:4
+                Text{text:pageRoot.templates.length?"Sheet 模板":"提示";font.pixelSize:11;color:win.writerMuted;height:23;verticalAlignment:Text.AlignVCenter}
+                Repeater{model:pageRoot.templates
+                    Tool{objectName:"sheetTemplate"+index;size:11;height:23;text:modelData.name;tint:win.accent;fill:Qt.alpha(win.accent,.1)
+                        hint:(modelData.sheets||[]).join(" · ")
+                        onClicked:writing.applyTemplate(modelData.sheets)}
+                }
+                Text{visible:!pageRoot.templates.length;text:"可在 偏好设置 → Sheet 模板 建立模板，新建碎片时套用";font.pixelSize:11;color:win.writerMuted;height:23;verticalAlignment:Text.AlignVCenter}
             }
             Column{
                 visible:!testing&&editPopup.kind==="compare"
@@ -244,7 +317,7 @@ Item {
                             Tool{id:compareTagLabel;size:11;height:23;width:parent.width-22;text:modelData.title;tint:win.accent;aligned:true
                                 onClicked:win.openLink("folio:"+encodeURIComponent(modelData.title))}
                             Tool{objectName:"removeCompare"+index;hint:"移除对比对象 "+modelData.title;x:compareTagLabel.width;width:22;height:23;text:"×";tint:win.writerMuted
-                                onClicked:editPopup.compareTargets=editPopup.compareTargets.filter(s=>s!==modelData.sid)}
+                                onClicked:{editPopup.compareTargets=editPopup.compareTargets.filter(s=>s!==modelData.sid);editPopup.changed()}}
                         }
                     }
                     Tool{
@@ -279,20 +352,47 @@ Item {
                 }
                 TextField{
                     id:addAlias;objectName:"addAlias";height:23;width:Math.min(paper.width,Math.max(96,implicitWidth,contentWidth+20))
+                    property bool commitWhenComposed:false
                     placeholderText:"+ 添加缩略";color:win.writerInk;placeholderTextColor:win.writerMuted;padding:4;font.pixelSize:11
                     background:Rectangle{radius:6;color:addAlias.activeFocus?win.soft:"transparent";border.width:1;border.color:addAlias.activeFocus?Qt.alpha(win.accent,.5):"transparent"}
                     onAccepted:pageRoot.commitAlias()
+                    onInputMethodComposingChanged:if(!inputMethodComposing&&commitWhenComposed)pageRoot.commitAlias()
                     onActiveFocusChanged:if(!activeFocus)pageRoot.commitAlias()
                 }
                 TextField{
                     id:addTag;objectName:"addTag";height:23;width:Math.min(paper.width,Math.max(86,implicitWidth,contentWidth+20))
+                    property bool commitWhenComposed:false
                     placeholderText:"+ 添加标签";color:win.writerInk;placeholderTextColor:win.writerMuted;padding:4;font.pixelSize:11
                     background:Rectangle{radius:6;color:addTag.activeFocus?win.soft:"transparent"}
                     onAccepted:pageRoot.commitTag()
+                    onInputMethodComposingChanged:if(!inputMethodComposing&&commitWhenComposed)pageRoot.commitTag()
                     onTextEdited:if(!inputMethodComposing&&/[,，、]$/.test(text))pageRoot.commitTag()
                     onActiveFocusChanged:if(!activeFocus)pageRoot.commitTag()
                     Keys.onPressed:e=>{if(!inputMethodComposing&&e.key===Qt.Key_Backspace&&!text&&pageRoot.tags.length){tagField.text=pageRoot.tags.slice(0,-1).join("，");e.accepted=true}}
                 }
+            }
+            // Sheet 制度：在碎片上方切换不同的 sheet（顶层带子项的行变成标签）。
+            Flow{
+                visible:editPopup.pageOpen&&writing.outline&&writing.sheets&&!pageRoot.compareMode
+                width:parent.width;spacing:6;topPadding:4;bottomPadding:10
+                Repeater{model:pageRoot.sheetTabs
+                    Rectangle{
+                        id:sheetTab;objectName:"sheetTab"+index
+                        readonly property bool current:writing.activeSheet.toLowerCase()===String(modelData.key).toLowerCase()
+                        width:Math.min(200,Math.max(56,sheetTabLabel.implicitWidth+24));height:28;radius:7
+                        color:current?(win.dark?"#2c4a78":"#e4eeea"):win.soft
+                        border.width:1;border.color:current?win.accent:win.line
+                        Accessible.role:Accessible.PageTab;Accessible.name:modelData.title;Accessible.checked:current
+                        Text{id:sheetTabLabel;anchors.centerIn:parent;width:Math.min(180,implicitWidth);elide:Text.ElideRight;textFormat:Text.PlainText
+                            text:modelData.title;font.pixelSize:12;font.bold:sheetTab.current
+                            color:sheetTab.current?win.accent:win.ink}
+                        MouseArea{anchors.fill:parent;cursorShape:Qt.PointingHandCursor;preventStealing:true
+                            onClicked:writing.setSheet(modelData.key)
+                            onDoubleClicked:pageRoot.beginRenameSheet(modelData.key)}
+                    }
+                }
+                Tool{objectName:"addSheet";symbol:"plus";text:"Sheet";size:11;height:28;inset:8;tint:win.accent;hint:"新建一个 Sheet";onClicked:writing.addSheet()}
+                Tool{objectName:"flattenSheets";symbol:"align";text:"转为平铺";size:11;height:28;inset:8;tint:win.writerMuted;hint:"一键取消 Sheet 制度：父级行与子项恢复平铺";onClicked:pageRoot.toggleSheets()}
             }
             Rectangle{height:1;width:parent.width;color:win.writerLine}
             Item{height:18;width:1}
@@ -301,6 +401,49 @@ Item {
             Rectangle{height:1;width:parent.width;color:win.writerLine}
             Text{width:parent.width;topPadding:12;font.pixelSize:11;color:win.writerMuted;wrapMode:Text.Wrap;lineHeight:1.6
                 text:writing.outline?"Enter 新块     Shift+Enter 块内换行     Tab / Shift+Tab 层级     $ 公式 + Tab 补全     [[ 双链":"Markdown 源码     Ctrl+S 保存并关闭"}
+            // 被引用的位置：列出全库指向本碎片的位置；对比总结（compare）单独分一栏。
+            Rectangle{visible:!!editPopup.pid&&!pageRoot.compareMode&&editPopup.pageOpen;height:1;width:parent.width;color:win.writerLine}
+            Column{
+                visible:!!editPopup.pid&&!pageRoot.compareMode&&editPopup.pageOpen
+                width:parent.width;spacing:8;topPadding:14;bottomPadding:40
+                Row{
+                    width:parent.width;spacing:8
+                    Text{text:"被引用的位置";font.pixelSize:13;font.bold:true;color:win.writerInk;textFormat:Text.PlainText;anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:String(pageRoot.plainRefs.length);font.pixelSize:12;color:win.writerMuted;anchors.verticalCenter:parent.verticalCenter}
+                    Text{visible:!pageRoot.backlinks.length;text:"暂无引用";font.pixelSize:12;color:win.writerMuted;anchors.verticalCenter:parent.verticalCenter}
+                }
+                Row{
+                    width:parent.width;spacing:20
+                    Column{
+                        width:pageRoot.compareRefs.length?Math.min(330,parent.width*.44):parent.width
+                        spacing:5
+                        Repeater{model:pageRoot.plainRefs
+                            Column{width:parent.width;spacing:1
+                                Tool{objectName:"backlink"+index;width:parent.width;aligned:true;size:12;height:28;inset:9
+                                    text:(modelData.docTitle?modelData.docTitle+" · ":"")+modelData.title+(modelData.line>=0?"   L"+(modelData.line+1):(modelData.where==="标题"?"   标题":(modelData.where==="引用"?"   引用":"")))
+                                    hint:(modelData.snippet||modelData.title)+"\n点击打开"
+                                    onClicked:win.openBacklink(modelData)}
+                                Text{visible:!!modelData.snippet;width:parent.width-24;x:12;text:modelData.snippet||"";font.pixelSize:11;color:win.writerMuted;elide:Text.ElideRight;textFormat:Text.PlainText}
+                            }
+                        }
+                    }
+                    Column{
+                        visible:pageRoot.compareRefs.length>0
+                        width:pageRoot.plainRefs.length?Math.min(280,parent.width*.4):parent.width
+                        spacing:5
+                        Text{text:"对比总结   "+pageRoot.compareRefs.length;font.pixelSize:12;font.bold:true;color:win.accent;textFormat:Text.PlainText}
+                        Repeater{model:pageRoot.compareRefs
+                            Column{width:parent.width;spacing:1
+                                Tool{objectName:"compareBacklink"+index;width:parent.width;aligned:true;size:12;height:28;inset:9;tint:win.accent
+                                    text:(modelData.docTitle?modelData.docTitle+" · ":"")+modelData.title
+                                    hint:(modelData.snippet||modelData.title)+"\n点击打开对比总结"
+                                    onClicked:win.openBacklink(modelData)}
+                                Text{visible:!!modelData.snippet;width:parent.width-24;x:12;text:modelData.snippet||"";font.pixelSize:11;color:win.writerMuted;elide:Text.ElideRight;textFormat:Text.PlainText}
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     MouseArea{
@@ -318,11 +461,39 @@ Item {
         Rectangle{width:3;height:parent.height;x:2;color:win.accent;opacity:parent.containsMouse||parent.pressed?.45:0}
     }
     Popup{
+        id:renameSheetPopup
+        objectName:"renameSheetPopup"
+        parent:pageRoot.hostWindow.contentItem
+        x:Math.round((pageRoot.hostWindow.width-width)/2);y:Math.round((pageRoot.hostWindow.height-height)/2)
+        width:Math.min(360,pageRoot.hostWindow.width-24)
+        padding:18;focus:true;modal:true;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        background:Paper{lift:true}
+        property string original:""
+        onClosed:if(writing.outline)writing.treeFocus()
+        function begin(key){
+            original=key;renameSheetField.text=key;open()
+            Qt.callLater(()=>{renameSheetField.forceActiveFocus();renameSheetField.selectAll()})
+        }
+        function commit(){
+            if(!renameSheetField.text.trim())return
+            if(writing.renameSheet(original,renameSheetField.text))close()
+        }
+        contentItem:Column{spacing:10
+            Text{color:win.ink;font.bold:true;font.pixelSize:15;text:"重命名 Sheet";textFormat:Text.PlainText}
+            InkField{id:renameSheetField;objectName:"renameSheetField";width:parent.width;placeholderText:"Sheet 名称";onAccepted:renameSheetPopup.commit()}
+            Row{spacing:8
+                Item{Layout.fillWidth:true;width:1}
+                Tool{text:"取消";onClicked:renameSheetPopup.close()}
+                Tool{objectName:"saveSheetName";text:"确定";fill:win.hover;tint:win.accent;onClicked:renameSheetPopup.commit()}
+            }
+        }
+    }
+    Popup{
         id:comparePicker
         objectName:"comparePicker"
-        parent:win.contentItem
-        x:Math.round((win.width-width)/2);y:Math.round((win.height-height)/2)
-        width:Math.min(430,win.width-24);height:Math.min(420,win.height-24)
+        parent:pageRoot.hostWindow.contentItem
+        x:Math.round((pageRoot.hostWindow.width-width)/2);y:Math.round((pageRoot.hostWindow.height-height)/2)
+        width:Math.min(430,pageRoot.hostWindow.width-24);height:Math.min(420,pageRoot.hostWindow.height-24)
         padding:14;focus:true;modal:true
         background:Paper{lift:true}
         property string query:""
@@ -339,14 +510,18 @@ Item {
                     width:parent.width
                     spacing:2
                     readonly property var list:{
+                        // 读取 store.view 让列表随库变化刷新；按 sid 去重（引用放置与本体是同一概念）。
+                        const revision=store.view
                         const q=comparePicker.query.trim().toLowerCase()
-                        const frags=(store.allFragments()||[]).filter(f=>f.kind==="concept")
+                        const seen={}
+                        const frags=(store.allFragments()||[]).filter(f=>f.kind==="concept"&&!seen[f.sid]&&(seen[f.sid]=true))
                         if(!q)return frags
-                        return frags.filter(f=>(f.title||"").toLowerCase().includes(q)||(f.docTitle||"").toLowerCase().includes(q)||(f.aliases||[]).some(a=>a.toLowerCase().includes(q)))
+                        return frags.filter(f=>(f.title||"").toLowerCase().includes(q)||(f.docTitle||"").toLowerCase().includes(q)||editPopup.toList(f.aliases).some(a=>String(a).toLowerCase().includes(q)))
                     }
                     Repeater{
                         model:compareList.list
                         Tool{
+                            objectName:"compareOption-"+index
                             readonly property bool chosen:(editPopup.compareTargets||[]).includes(modelData.sid)
                             width:compareList.width;height:32;aligned:true;symbol:chosen?"check":"concept";text:modelData.title
                             tint:chosen?win.accent:win.ink
@@ -359,6 +534,7 @@ Item {
                                 if(idx>=0)cur.splice(idx,1)
                                 else cur.push(modelData.sid)
                                 editPopup.compareTargets=cur
+                                editPopup.changed()
                             }
                         }
                     }
@@ -371,11 +547,47 @@ Item {
         }
     }
     Popup{
+        id:tablePicker
+        objectName:"tablePicker"
+        parent:pageRoot.hostWindow.contentItem
+        x:Math.round((pageRoot.hostWindow.width-width)/2);y:Math.round((pageRoot.hostWindow.height-height)/2)
+        width:Math.min(300,pageRoot.hostWindow.width-24)
+        padding:16;focus:true;modal:true;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        background:Paper{lift:true}
+        property int rows:2
+        property int cols:3
+        readonly property int limit:8
+        onOpened:{rows=2;cols=3}
+        contentItem:Column{spacing:10
+            Text{color:win.ink;font.bold:true;font.pixelSize:15;text:"插入表格";textFormat:Text.PlainText}
+            Text{objectName:"tablePickerSize";color:win.writerMuted;font.pixelSize:12;textFormat:Text.PlainText
+                text:tablePicker.rows+" 行 × "+tablePicker.cols+" 列（首行为表头）"}
+            Grid{
+                columns:tablePicker.limit;spacing:4
+                Repeater{model:tablePicker.limit*tablePicker.limit
+                    Rectangle{
+                        width:26;height:26;radius:4
+                        readonly property int row:Math.floor(index/tablePicker.limit)+1
+                        readonly property int col:index%tablePicker.limit+1
+                        readonly property bool hot:row<=tablePicker.rows&&col<=tablePicker.cols
+                        objectName:"tableCell-"+row+"-"+col
+                        color:hot?Qt.alpha(win.accent,row===1?.5:.26):"transparent"
+                        border.width:1;border.color:hot?win.accent:win.line
+                        MouseArea{anchors.fill:parent;hoverEnabled:true
+                            onEntered:{tablePicker.rows=row;tablePicker.cols=col}
+                            onClicked:pageRoot.insertTable(row,col)}
+                    }
+                }
+            }
+            Tool{objectName:"tablePickerCancel";text:"取消";fill:win.hover;tint:win.ink;onClicked:tablePicker.close()}
+        }
+    }
+    Popup{
         id:confirmDemotePopup
         objectName:"confirmDemotePopup"
-        parent:win.contentItem
-        x:Math.round((win.width-width)/2);y:Math.round((win.height-height)/2)
-        width:Math.min(430,win.width-24)
+        parent:pageRoot.hostWindow.contentItem
+        x:Math.round((pageRoot.hostWindow.width-width)/2);y:Math.round((pageRoot.hostWindow.height-height)/2)
+        width:Math.min(430,pageRoot.hostWindow.width-24)
         padding:18;modal:true;focus:true;closePolicy:Popup.CloseOnEscape
         background:Paper{lift:true}
         contentItem:Column{spacing:12

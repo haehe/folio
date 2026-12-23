@@ -50,16 +50,52 @@ function related(list:any[],title:string,sheet:string){
 // block parser consumes annotated display equations as multiline runs; isolate them.
 function parseBody(body:string,marks:any[]){
   const source=body.split('\n'),result:any[]=[]
+  const listFence=(s:string)=>s.trim().replace(/^([-*+]|\d+\.)[ \t]+/,"")
+  const tableRow=/^\s*\|.*\|\s*$/
+  const tableSep=/^\s*\|\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|\s*$/
   for(let line=0;line<source.length;){
     const start=line, raw=source[line++]
     const m=raw.match(/^(\s*)([-*+]\s+|\d+\.\s+)?(.*)$/)!
     let text=m[3]
+    let marker=m[2]||''
     if(/^\s*(∎\s*)?\$\$/.test(text)&&!terms.isWholeLineFormula(text)){
       const end=source.findIndex((s,i)=>i>=line&&s.includes('$$'))
       if(end>=line){text+='\n'+source.slice(line,end+1).join('\n');line=end+1}
     }
+    // GFM 表格（首行表头 + 分隔行 | --- | 及其后数据行）合并为一个多行大纲块，
+    // 与推导/代码围栏一样保持整表完整；保留大纲缩进，列表标记不进入表格正文。
+    if(tableRow.test(text)&&line<source.length&&tableSep.test(source[line])){
+      const parts=[text.trim()]
+      while(line<source.length&&tableRow.test(source[line]))parts.push(source[line++].trim())
+      text=parts.join('\n')
+      marker=''
+    }
+    // 代码围栏（""" … """）同样合并为一个多行大纲块，重开后保持为完整的代码块；
+    // 未闭合的围栏保留原样逐行处理，不吞掉后续内容。
+    // 旧版本写入的围栏可能带列表标记（"- \"\"\""、"- :::"）或缩进，首尾围栏行规整为无标记无缩进围栏。
+    if(/^\s*"""[ \t]*$/.test(text)){
+      const fence=text.trim(),parts=[fence]
+      let end=line,closed=false
+      while(end<source.length){
+        const next=source[end++],bare=listFence(next)
+        parts.push(bare===fence?fence:next)
+        if(bare===fence){closed=true;break}
+      }
+      if(closed){text=parts.join('\n');line=end;marker=''}
+    }
+    // 推导围栏（::: … :::）与代码围栏一致，合并为一个多行大纲块；旧版带列表标记（"- :::"）或缩进的读取时规整。
+    if(/^\s*(?::::+|：：：+)[ \t]*$/.test(text)){
+      const fence=text.trim(),parts=[fence]
+      let end=line,closed=false
+      while(end<source.length){
+        const next=source[end++],bare=listFence(next)
+        parts.push(bare===fence?fence:next)
+        if(bare===fence){closed=true;break}
+      }
+      if(closed){text=parts.join('\n');line=end;marker=''}
+    }
     const depth=Math.ceil(m[1].replace(/\t/g,'  ').length/2)
-    result.push({...rows.newRow(text,depth,m[2]||'',start),indent:m[1],originalDepth:depth,
+    result.push({...rows.newRow(text,depth,marker,start),indent:m[1],originalDepth:depth,
       mode:marks.find(b=>b.line===start)?.mode})
   }
   return result
@@ -67,7 +103,11 @@ function parseBody(body:string,marks:any[]){
 function serialize(input:any[]){
   const lines=rows.assignBodyLines(input)
   const marks=input.filter(r=>r.mode).map(r=>({mode:r.mode,line:lines.get(r.id)!.start}))
-  const body=input.map(r=>(r.originalDepth===r.depth?r.indent:'  '.repeat(r.depth))+r.marker+r.text).join('\n')
+  const body=input.map(r=>{
+    const prefix=r.originalDepth===r.depth&&typeof r.indent==='string'&&
+      Math.ceil(r.indent.replace(/\t/g,'  ').length/2)===r.depth?r.indent:'  '.repeat(Math.max(0,r.depth||0))
+    return prefix+(r.marker||'')+r.text
+  }).join('\n')
   return {marks,body}
 }
 // An inline formula may start a derivation. Preserve surrounding prose verbatim.

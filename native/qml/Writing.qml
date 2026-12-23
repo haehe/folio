@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 ColumnLayout {
     id:writer
+    objectName:"writingRoot"
     spacing:6
     property alias field:raw
     property bool pageMode:false
@@ -10,11 +11,103 @@ ColumnLayout {
     readonly property bool editing:raw.activeFocus||tree.activeFocus
     readonly property bool configuring:derivation.configuring
     readonly property real blockHeight:tree.naturalHeight+(assist.visible&&!assist.floating?assist.height+6:0)+(tree.proposal>=0?38:0)
+    // Sheet 制度：开启后顶层带子项的行变成标签；sheetKey 记录当前标签（"__overview__" 表示顶层叶子行）。
+    property bool sheets:false
+    property string sheetKey:""
+    readonly property var sheetList: outline&&tree?tree.sheetList:[]
+    readonly property bool sheetOverview: outline&&tree?tree.hasOverview:false
+    readonly property string activeSheet: outline&&tree?(tree.sheetView.active?tree.sheetView.title:""):""
     function startPage(focus){
         outline=true
+        if(!testing&&typeof editPopup!=="undefined"&&editPopup&&editPopup.pid){
+            const raw=views.value("sheets-"+editPopup.pid,"")
+            let state=null
+            try{state=raw?JSON.parse(raw):null}catch(e){state=null}
+            sheets=!!(state&&state.on)
+            sheetKey=state&&state.tab?String(state.tab):""
+        }else{sheets=false;sheetKey=""}
         tree.start(author.run("parseBody",[raw.text,marks]),0,!focus)
     }
-    function focusBody(){if(outline)tree.focusAt(0,0);else raw.forceActiveFocus()}
+    function persistState(){
+        if(testing||!pageMode||!outline)return
+        if(tree&&tree.persistFolds)tree.persistFolds()
+        if(typeof editPopup!=="undefined"&&editPopup&&editPopup.pid)
+            views.setValue("sheets-"+editPopup.pid,JSON.stringify({on:sheets,tab:sheetKey}))
+    }
+    function setSheet(key){
+        if(!outline)return
+        sheetKey=key||""
+        persistState()
+        tree.afterSheetChange()
+    }
+    function treeFocus(){if(outline&&tree)tree.refocus()}
+    // 转换为 Sheet / 一键转为平铺。返回 "on" | "off" | "none"（没有可转的分级条目）。
+    function toggleSheets(){
+        if(!outline)return "none"
+        if(!sheets){
+            const list=tree.sheetList
+            if(!list.length)return "none"
+            sheets=true
+            sheetKey=tree.hasOverview&&!list.length?"__overview__":list[0].title
+            persistState()
+            tree.afterSheetChange()
+            return "on"
+        }
+        const prev=tree.sheetView.active&&!tree.sheetView.overview?tree.sheetView.title:""
+        sheets=false
+        sheetKey=""
+        persistState()
+        tree.unfoldAllAndFocus(prev)
+        return "off"
+    }
+    function addSheet(){
+        if(!outline)return
+        const title="未命名 Sheet"
+        const parent=author.run("newRow",[title,0,"- "])
+        const child=author.run("newRow",["",1,"- "])
+        const list=tree.items.slice()
+        list.push(parent);list.push(child)
+        sheets=true;sheetKey=title
+        persistState()
+        tree.change(list,list.length-1,0)
+        persistState()
+    }
+    function renameSheet(oldTitle,title){
+        if(!outline)return false
+        const t=tree.renameSheet(title)
+        if(!t)return false
+        if(oldTitle&&sheetKey===oldTitle)sheetKey=t
+        persistState()
+        return true
+    }
+    // 新建碎片时套用 Sheet 模板：每个模板 sheet 生成一个顶层父行与一条空子行，并直接进入 Sheet 制度。
+    function applyTemplate(names){
+        const list=(names||[]).map(n=>String(n||"").trim()).filter(Boolean)
+        if(!list.length)return false
+        outline=true
+        assist.reset()
+        const rows=[]
+        for(const n of list){
+            rows.push(author.run("newRow",[n,0,"- "]))
+            rows.push(author.run("newRow",["",1,"- "]))
+        }
+        sheets=true;sheetKey=list[0]
+        persistState()
+        tree.replaceAll(rows,1)
+        persistState()
+        return true
+    }
+    function focusBody(){
+        if(outline){
+            const first=tree.firstVisible()
+            tree.focusAt(first>=0?first:0,0)
+        }else raw.forceActiveFocus()
+    }
+    // 代码块 / 推导块处于「源码」态时，Esc 先退出源码而不是离开整个书写页。
+    readonly property bool sourceMode:outline&&!!tree.sourceId
+    function exitSource(){return tree.exitSource()}
+    // Ctrl+Enter：焦点在代码块 / 推导块内时退出块并在其后新建一行（否则沿用保存并回到首行）。
+    function exitBlock(){return outline&&tree.exitBlockFromFocus()}
     function selectFormula(){if(tree.input)tree.input.select(2,Math.max(2,tree.input.length-2))}
     function hitLine(item,x,y){return tree.lineAt(item,x,y)}
     function insertSnippet(key){if(!assist.field)focusBody();assist.insert(key)}
@@ -24,16 +117,50 @@ ColumnLayout {
             assist.insert((assist.field.cursorPosition?"\n":"")+fence+"\n\n"+fence+"\n",true)
             return
         }
-        const entry=author.run("newRow",[fence+"\n\n"+fence,0,"- "])
+        // 围栏块不带列表标记，使 """ / ::: 序列化后位于行首。
+        let baseDepth = tree.items[tree.current]?.depth || 0
+        if (tree.sheetMode && tree.sheetView.active && !tree.sheetView.overview)
+            baseDepth = Math.max(1, baseDepth)
+        const entry=author.run("newRow",[fence+"\n\n"+fence,baseDepth,""])
         const list=tree.items.slice()
         const at=Math.max(0,Math.min(tree.current+1,list.length))
         list.splice(at,0,entry)
-        tree.change(list,at,fence.length+1)
+        tree.change(list,at,0)
     }
     function insertCodeBlock(){insertBlock("\"\"\"")}
     function insertDerivationBlock(){
         if(outline){tree.insertDerivBlock();return}
         insertBlock(":::")
+    }
+    // Markdown 表格：首行为表头，第二行为分隔行，其余为数据行。
+    function tableText(rows,cols){
+        const line=cells=>"| "+cells.join(" | ")+" |"
+        const blank=Array.from({length:cols},()=>"")
+        const lines=[line(blank),line(blank.map(()=>"---"))]
+        for(let r=1;r<rows;++r)lines.push(line(blank))
+        return lines.join("\n")
+    }
+    function insertTable(rows,cols){
+        rows=Math.max(1,Math.min(20,Math.round(rows)));cols=Math.max(1,Math.min(12,Math.round(cols)))
+        const text=tableText(rows,cols)
+        if(!outline){
+            if(!assist.field)focusBody()
+            const field=assist.field
+            const at=field.selectionStart,end=field.selectionEnd
+            const before=field.text.slice(0,at)
+            const prefix=before&&!/\n[ \t]*$/.test(before)?"\n":""
+            assist.replaceAt(at,end,prefix+text+"\n",[])
+            field.cursorPosition=Math.min(field.length,at+prefix.length+2)
+            return
+        }
+        let baseDepth = tree.items[tree.current]?.depth || 0
+        if (tree.sheetMode && tree.sheetView.active && !tree.sheetView.overview)
+            baseDepth = Math.max(1, baseDepth)
+        const entry=author.run("newRow",[text,baseDepth,""])
+        const list=tree.items.slice()
+        const pos=Math.max(0,Math.min(tree.current+1,list.length))
+        list.splice(pos,0,entry)
+        tree.change(list,pos,2)
     }
     function unmark(){tree.unmark()}
     readonly property bool marked:!!tree.items[tree.current]?.mode
@@ -140,7 +267,8 @@ ColumnLayout {
         }
     }
     Outline{
-        id:tree;visible:writer.outline
+        id:tree;objectName:"outlineTree";visible:writer.outline
+        sheetMode:writer.sheets;sheetKey:writer.sheetKey
         Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:54
     }
     Tool{

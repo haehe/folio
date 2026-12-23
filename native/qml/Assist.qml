@@ -6,19 +6,20 @@ RowLayout {
     property bool floating:false
     parent:floating?panel.contentItem:(host||null)
     property Item host
+    readonly property var hostWin:(typeof editPopup!=="undefined"&&editPopup&&editPopup.hostWindow)?editPopup.hostWindow:win
     Popup {
-        id:panel;parent:win.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
+        id:panel;parent:assist.hostWin.contentItem;focus:false;modal:false;closePolicy:Popup.NoAutoClose
         readonly property bool latexMode:!testing&&!assist.linking
         readonly property rect caretRect:{
             if(!latexMode||!assist.field)return Qt.rect(0,0,0,0)
             const r=assist.field.cursorRectangle
-            const tl=assist.field.mapToItem(win.contentItem,r.x,r.y)
+            const tl=assist.field.mapToItem(assist.hostWin.contentItem,r.x,r.y)
             return Qt.rect(tl.x,tl.y,r.width,r.height)
         }
-        x:latexMode?Math.max(8,Math.min(caretRect.x,win.width-width-8)):(!testing&&assist.linking)?14:16
-        y:latexMode?(caretRect.y+caretRect.height+6+height>win.height-8?Math.max(8,caretRect.y-height-6):caretRect.y+caretRect.height+6):(!testing&&assist.linking)?win.bar+10:Math.min(76,Math.max(8,win.height-height-24))
-        width:latexMode?340:(!testing&&assist.linking)?Math.min(620,Math.max(420,win.width*.44)):Math.min(390,win.width*.36)
-        height:latexMode?Math.min(340,assist.choices.length*42+16):(!testing&&assist.linking)?Math.max(320,win.height-y-20):Math.min(win.height-24,Math.max(126,assist.choices.length*32+28))
+        x:latexMode?Math.max(8,Math.min(caretRect.x,assist.hostWin.width-width-8)):(!testing&&assist.linking)?14:16
+        y:latexMode?(caretRect.y+caretRect.height+6+height>assist.hostWin.height-8?Math.max(8,caretRect.y-height-6):caretRect.y+caretRect.height+6):(!testing&&assist.linking)?win.bar+10:Math.min(76,Math.max(8,assist.hostWin.height-height-24))
+        width:latexMode?340:(!testing&&assist.linking)?Math.min(620,Math.max(420,assist.hostWin.width*.44)):Math.min(390,assist.hostWin.width*.36)
+        height:latexMode?Math.min(340,assist.choices.length*42+16):(!testing&&assist.linking)?Math.max(320,assist.hostWin.height-y-20):Math.min(assist.hostWin.height-24,Math.max(126,assist.choices.length*32+28))
         visible:assist.floating&&assist.choices.length>0&&!!assist.host?.visible
         background:Paper{
             lift:true

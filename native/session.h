@@ -112,6 +112,7 @@ public:
     Q_INVOKABLE bool manage(QString action,QUrl source,QUrl destination,QString name,QString expected={});
     Q_INVOKABLE QString exportNote(QUrl parent,QVariantList chapters={});
     Q_INVOKABLE QVariantMap inspect(QString pid) const;
+    Q_INVOKABLE QVariantList backlinks(QString pid) const;
     Q_INVOKABLE QString pasteImage();
     Q_INVOKABLE QVariantList search(QString query) const;
     Q_INVOKABLE QVariantList sources() const;

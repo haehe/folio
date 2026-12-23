@@ -32,6 +32,17 @@ ApplicationWindow {
         if(formulaReview.dirty){e.accepted=false;formulaReview.discard=true;return}
         if(inspector.dirty){e.accepted=false;win.notify("请先保存或放弃引用修改");return}
         if(conceptPage.editing||editor.deriving){e.accepted=false;win.notify("请先保存或取消当前编辑");return}
+        for(const fw of fragmentWindows){
+            const ed=fw.ed
+            if(!ed||!ed.visible)continue
+            if(ed.composing){e.accepted=false;win.notify("请先完成当前输入");return}
+            if(ed.deriving){e.accepted=false;win.notify("请先保存或取消当前编辑");return}
+        }
+        for(const fw of fragmentWindows){
+            const ed=fw.ed
+            if(!ed||!ed.visible)continue
+            if(ed.discard||(ed.snapshot()!==ed.initial&&!ed.flushPage())){e.accepted=false;win.notify("其他碎片窗口有未保存的修改，请先保存或关闭");return}
+        }
         if(editor.visible&&editor.snapshot()!==editor.initial&&!editor.flushPage()){
             e.accepted=false
             editor.discard=true
@@ -39,6 +50,10 @@ ApplicationWindow {
         }else if(store.queued>0&&!allowQueuedExit){
             e.accepted=false
             if(!exitQueue.visible)exitQueue.open()
+        }
+        if(e.accepted!==false)for(const fw of fragmentWindows.slice()){
+            if(fw.ed&&fw.ed.visible)fw.ed.closeExternal()
+            if(fw.w)fw.w.close()
         }
     }
     Popup{
@@ -62,6 +77,8 @@ ApplicationWindow {
     property bool dark: !testing && prefs.dark
     property bool reduced: reduceMotion||(!testing&&prefs.reduced)
     property bool titlesOnly:false
+    property bool stripView:false
+    property int stripRevision:0
     property string cardDisplayMode:"full"
     onTitlesOnlyChanged:{
         if(titlesOnly)cardDisplayMode="titles"
@@ -77,6 +94,22 @@ ApplicationWindow {
         return dataSet.items.filter(p=>(!filters.kind||p.kind===filters.kind)&&
             (!filters.tag||p.concepts.some(n=>n===filters.tag||n.startsWith(filters.tag+"/")))&&
             (!zone||zone.memberIds.includes(p.id)))
+    }
+    function stripState(){
+        if(testing||!dataSet)return null
+        try{
+            const raw=views.value("strip-"+dataSet.id,"")
+            const s=raw?JSON.parse(raw):null
+            return s&&Array.isArray(s.order)?s:null
+        }catch(e){return null}
+    }
+    function stripRank(){
+        const s=stripState(),map={}
+        if(!s)return map
+        let n=0
+        for(const e of s.order)if(e&&e.t==="card"&&e.id)map[e.id]=n++
+        for(const id of (Array.isArray(s.hold)?s.hold:[]))if(id&&map[id]===undefined)map[id]=n++
+        return map
     }
     function plan(items){
         const positions=dataSet.items.map(p=>({id:p.id,sid:p.sid,x:p.x,y:p.y,groupId:p.groupId}))
@@ -102,6 +135,7 @@ ApplicationWindow {
     }
     property bool advanced: false
     property bool scatter: false
+    property bool graph: false
     property int mode: 0
     property bool manuscript: false
     property bool folded: false
@@ -142,7 +176,10 @@ ApplicationWindow {
         if(catalog)catalog=false
         if(manuscript&&next!==1){
             manuscript=false;advanced=true
-            if(!testing&&views.value("canvas-"+dataSet.id,"")==="scatter")scatter=true
+            if(!testing){
+                const st=views.value("canvas-"+dataSet.id,"")
+                if(st==="scatter"||st==="graph"){graph=true;scatter=false}
+            }
             board.reset()
         }
         mode=next
@@ -154,7 +191,7 @@ ApplicationWindow {
     readonly property bool overlaySide: width<(manuscript?651:1100)
     property bool detached:false
     readonly property bool solo: reading.quiet||detached||advanced||manuscript||!dataSet.pdf?.path
-    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&pet.online)sendFocus.restart();restoreStudyMode()}
+    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&dataSet.id!==fragmentDocId){fragmentDocId=dataSet.id;closeAllFragmentWindows(true)}if(ready&&pet.online)sendFocus.restart();restoreStudyMode()}
     Window{
         id:pdfWindow;title:"原文   "+(win.dataSet.pdf?.label||"")
         palette:win.palette
@@ -203,6 +240,7 @@ ApplicationWindow {
         property bool defaultFold:false
         property bool continuous:false
         property bool knowledgeTray:true
+        property bool stripCompact:true
         property bool autoFormula:false
         property string backend:"auto"
         property bool avoidEdges:true
@@ -212,7 +250,15 @@ ApplicationWindow {
         property bool preRelease:true
         property string mirror:""
         property bool hfMirror:false
+        property string sheetTemplates:"[]"
     }
+    function readSheetTemplates(){
+        try{
+            const a=JSON.parse(prefs.sheetTemplates||"[]")
+            return Array.isArray(a)?a.filter(t=>t&&typeof t.name==="string").map(t=>({name:t.name,sheets:Array.isArray(t.sheets)?t.sheets.map(String):[]})):[]
+        }catch(e){return []}
+    }
+    function writeSheetTemplates(list){prefs.sheetTemplates=JSON.stringify(Array.isArray(list)?list:[])}
     readonly property var extensions:author.run("install",[prefs.extension])||({})
     property string openPanel:""
     onExtensionsChanged:if(!prefs.extension)openPanel=""
@@ -233,14 +279,30 @@ ApplicationWindow {
     function savedMode(id){return testing?(id==="position-reading"?0:1):Number(views.value(id,id==="transformer"?0:1))}
     property var testCanvas:({})
     function restoreCanvas(id){
-        const state=testing?testCanvas[id]:views.value("canvas-"+id,"knowledge")
-        scatter=state==="scatter";advanced=scatter||state==="knowledge"
+        const raw=testing?testCanvas[id]:views.value("canvas-"+id,"knowledge")
+        // 旧版「散点整理」保存的 scatter 状态在正常界面统一迁移为「关系图」。
+        const state=(!testing&&raw==="scatter")?"graph":raw
+        scatter=state==="scatter"
+        graph=state==="graph"
+        advanced=scatter||graph||state==="knowledge"
+        stripView=!testing&&views.value("stripView-"+id,"strip")==="strip"
     }
     function switchCanvas(state){
         if(testing)testCanvas[dataSet.id]=state
         else views.setValue("canvas-"+dataSet.id,state)
         restoreCanvas(dataSet.id)
+        if(stripView)strip.flushOrder()
+        if(!testing){stripView=false;views.setValue("stripView-"+dataSet.id,"canvas")}
         manuscript=false;mode=0;board.reset();board.selected="";board.forceActiveFocus()
+    }
+    function setBoardView(v){
+        if(testing)return
+        if(v==="strip"&&dataSet.concept)return
+        if(stripView&&v!=="strip")strip.flushOrder()
+        stripView=v==="strip"
+        if(stripView){mode=0;manuscript=false}
+        views.setValue("stripView-"+dataSet.id,stripView?"strip":"canvas")
+        Qt.callLater(()=>{if(stripView)strip.forceActiveFocus();else board.forceActiveFocus()})
     }
     Component.onCompleted:{
         if(testing){prefs.writerWide=false;prefs.writerWidth=540;x=-4800;y=0;show()}
@@ -281,10 +343,121 @@ ApplicationWindow {
             if(ready&&epoch===libraryEpoch&&doc===dataSet.id)action()
         })
     }
+    // ——— 多碎片窗口：钉住的碎片窗口作为锚点，之后打开的碎片在它左侧的新窗口中打开 ———
+    property var fragmentWindows: []
+    property int fragmentWindowSeq: 0
+    property string fragmentDocId:""
+    function pinnedEditor(){
+        if(editor.visible&&editor.pageOpen&&editor.pinned)return {ed:editor,w:win}
+        for(const e of fragmentWindows)if(e.ed&&e.ed.visible&&e.ed.pinned)return {ed:e.ed,w:e.w}
+        return null
+    }
+    function existingFragmentWindow(pid){
+        if(!pid)return null
+        if(editor.visible&&editor.pageOpen&&editor.pid===pid)return {ed:editor,w:win}
+        for(const e of fragmentWindows)if(e.ed&&e.ed.visible&&e.ed.pid===pid)return {ed:e.ed,w:e.w}
+        return null
+    }
+    function togglePinned(ed){
+        const next=!ed.pinned
+        if(next){
+            if(editor!==ed)editor.pinned=false
+            for(const e of fragmentWindows)if(e.ed&&e.ed!==ed)e.ed.pinned=false
+        }
+        ed.pinned=next
+        notify(next?"已钉住：之后打开的碎片将在本窗口左侧打开":"已取消钉住")
+    }
+    function focusWindow(w){
+        if(!w)return
+        w.requestActivate();w.raise()
+    }
+    function openFragmentWindow(p,kind,rect,body,position,anchor){
+        if(testing||!anchor)return false
+        const have=existingFragmentWindow(p?.id)
+        if(have){focusWindow(have.w);return true}
+        const host=anchor.w===win?win:anchor.w
+        const taken=[]
+        for(const e of fragmentWindows)if(e.w)taken.push({x:e.w.x,y:e.w.y,width:e.w.width,height:e.w.height})
+        const area=desktopWindows.fragmentLeft(host,560,Math.max(560,Math.min(860,host.height||800)),14,taken)
+        if(!area||!area.width)return false
+        const w=fragmentWindowComponent.createObject(win.contentItem,{pid:p?.id||"",x:area.x,y:area.y,width:area.width,height:area.height})
+        if(!w)return false
+        const ed=w.ed
+        const entry={id:"fw"+(++fragmentWindowSeq),w:w,ed:ed,closed:false}
+        fragmentWindows=fragmentWindows.concat([entry])
+        ed.externalDone.connect(()=>win.closeFragmentWindow(entry))
+        ed.begin(p,kind||p?.kind||"text",rect,body,position)
+        w.requestActivate()
+        return true
+    }
+    function closeFragmentWindow(entry){
+        if(!entry||entry.closed)return
+        if(entry.w&&entry.w.visible&&!entry.closing)entry.w.close()
+        else dropFragmentWindow(entry)
+    }
+    function dropFragmentWindow(entry){
+        if(!entry||entry.closed)return
+        entry.closed=true
+        fragmentWindows=fragmentWindows.filter(e=>e!==entry)
+        if(entry.w)Qt.callLater(()=>{try{entry.w.destroy()}catch(err){}})
+    }
+    // 文档切换前保存并关闭所有独立碎片窗口；有无法自动保存的窗口时返回 false 阻止切换。
+    function finishFragmentWindows(){
+        const list=fragmentWindows.slice()
+        for(const e of list){
+            if(!e.ed||!e.ed.visible){dropFragmentWindow(e);continue}
+            if(!e.ed.closeExternal())return false
+            if(e.w)e.w.close()
+        }
+        return true
+    }
+    function closeAllFragmentWindows(force){
+        const list=fragmentWindows.slice()
+        for(const e of list){
+            if(force){dropFragmentWindow(e);continue}
+            if(!e.ed||!e.ed.visible){dropFragmentWindow(e);continue}
+            if(e.ed.closeExternal()&&e.w)e.w.close()
+        }
+        editor.pinned=false
+    }
+    function openBacklink(entry){
+        if(!entry)return
+        clearPreview()
+        openFragmentAt(entry.docId,entry.id,entry.line!==undefined?entry.line:-1)
+    }
+    Component{
+        id:fragmentWindowComponent
+        Window{
+            id:fragWin
+            objectName:"fragmentWindow"
+            visible:true
+            width:560;height:800;minimumWidth:360;minimumHeight:440
+            color:win.surface
+            property string pid:""
+            property var ed:fragEditor
+            title:((fragEditor.pageOpen&&fragEditor.titleField&&fragEditor.titleField.text)?fragEditor.titleField.text:"碎片")+"  —  嵌念 · Tessera"
+            onClosing:e=>{
+                const allow=fragEditor.closeExternal()
+                e.accepted=allow
+            }
+            onVisibleChanged:if(!visible){
+                const entry=win.fragmentWindows.find(x=>x.w===fragWin)
+                if(entry&&!entry.closing){entry.closing=true;win.dropFragmentWindow(entry)}
+            }
+            Editor{id:fragEditor;host:fragWin}
+        }
+    }
     function nextWriter(){
         afterPage(()=>{if(free)win.edit(null)})
     }
-    function edit(p,kind,rect,body,position){hideSidePanels();catalog=false;toast.close();editor.begin(p,kind||"text",rect,body,position)}
+    function edit(p,kind,rect,body,position){
+        hideSidePanels();catalog=false;toast.close()
+        if(!testing&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
+            const anchor=pinnedEditor()
+            if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor))return
+        }
+        editor.begin(p,kind||"text",rect,body,position)
+    }
     function focusCard(id){
         if(!id)return
         catalog=false
@@ -299,7 +472,7 @@ ApplicationWindow {
         if(!p.reference&&p.usage){notify("此碎片仍有 "+p.usage+" 处引用，请先移除引用");return}
         removal.target=p;removal.open()
     }
-    readonly property bool free:!searchPane.visible&&!draftShelf.visible&&!optionsPage.visible&&!study.visible&&!inspector.visible&&!filters.visible&&!board.modalOpen&&!drawer&&!conceptPage.editing&&!editor.visible&&!formulaReview.visible&&!connection.visible&&!vaultPopup.visible&&!removal.visible&&!reader.searching&&!more.visible
+    readonly property bool free:!searchPane.visible&&!draftShelf.visible&&!optionsPage.visible&&!study.visible&&!inspector.visible&&!filters.visible&&!board.modalOpen&&!drawer&&!conceptPage.editing&&!editor.visible&&fragmentWindows.length===0&&!formulaReview.visible&&!connection.visible&&!vaultPopup.visible&&!removal.visible&&!reader.searching&&!more.visible
     function conceptFor(url){
         let key=decodeURIComponent(url.slice(6)).split("#")
         let name=key[0].trim(),sheetName=key[1]?.trim()||name
@@ -344,7 +517,10 @@ ApplicationWindow {
     function openLink(url){
         clearPreview()
         const sourceId=(editor.visible&&editor.pid)?editor.pid:(board.selected||"")
-        if((editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
+        const pinned=!testing?pinnedEditor():null
+        // 钉住的碎片窗口在打开链接时保持不动（新碎片会打开在它左侧）。
+        const keep=pinned&&editor.visible&&pinned.ed===editor
+        if((!keep&&editor.visible&&!editor.finish())||conceptPage.editing){notify("请先保存当前编辑再打开概念");return}
         const frag=fragmentFor(url)
         if(frag){
             if(!testing){
@@ -367,8 +543,15 @@ ApplicationWindow {
             return
         }
         let result=conceptFor(url)
-        if(result.sheet){store.select(result.doc.id);updateView();showSheet(result.sheetName);return}
-        if(!testing){store.apply("createInInbox",{title:result.name,kind:"concept"});return}
+        if(result.sheet){
+            if(result.doc.id!==dataSet.id&&!finishFragmentWindows()){notify("请先保存或关闭其他碎片窗口");return}
+            store.select(result.doc.id);updateView();showSheet(result.sheetName);return
+        }
+        if(!testing){
+            // 新建双链目标直接落在当前文档，不再丢进「待整理」。
+            if(!store.apply("create",{title:result.name,kind:"concept",body:""}))notify("无法创建碎片："+result.name)
+            return
+        }
         if(!store.apply("openSheet",{title:result.name,sheet:result.sheetName}))return
         updateView();showSheet(result.sheetName)
     }
@@ -407,6 +590,7 @@ ApplicationWindow {
             win.hideSidePanels();win.catalog=false
             comparison.close()
             editor.libraryReplaced()
+            win.closeAllFragmentWindows(true)
             board.cancel()
             Qt.callLater(editor.recover)
             if(!testing&&win.dataSet.docs&&win.dataSet.docs.some(d=>d.concept))Qt.callLater(()=>store.apply("migrateConcepts",{}))
@@ -432,7 +616,10 @@ ApplicationWindow {
     function canRefresh(){return store.stale&&ready&&free&&!store.queued&&!board.dragging&&!board.wire&&!board.frameDrag&&!split.activeDrag&&!pdfDialog.visible&&!exportDialog.visible}
     FileDialog { id:pdfDialog; nameFilters:["PDF (*.pdf)"];onAccepted: {store.attach(selectedFile);win.advanced=false;win.manuscript=false;win.drawer=false} }
     FolderDialog {id:exportDialog;title:"选择导出位置，将新建文档文件夹";onAccepted:store.exportNote(selectedFolder,win.plan(win.dataSet.items))}
-    function undo(redo){let old=dataSet.id;store.undo(redo);if(old!==dataSet.id)updateView()}
+    function undo(redo){
+        if(fragmentWindows.length&&!finishFragmentWindows()){notify("请先保存或关闭其他碎片窗口");return}
+        let old=dataSet.id;store.undo(redo);if(old!==dataSet.id)updateView()
+    }
     readonly property bool typing:!!activeFocusItem&&activeFocusItem.hasOwnProperty("cursorPosition")
     Shortcut {sequence:"Ctrl+Shift+F";enabled:win.free&&!win.dataSet.concept;onActivated:filters.show()}
     Shortcut {sequence:"Alt+Return";enabled:testing&&win.free&&board.visible&&!!board.selected;onActivated:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
@@ -510,9 +697,11 @@ ApplicationWindow {
                 Rectangle{anchors.bottom:parent.bottom;width:parent.width;height:1;color:win.line}
                 Row {
                     id:leading;anchors.verticalCenter:parent.verticalCenter;x:width>0?10:0;visible:win.solo&&!editor.pageOpen
+                    // 可用标题宽度：不与居中页签/右侧工具重叠（窄宽度下省略号截断）。
+                    readonly property real titleLimit:Math.max(0,(right.width-tabs.width)/2-leading.x-74)
                     Tool {symbol:"side";hint:"文库";visible:win.rail===0;onClicked:win.toggle()}
                     Tool {visible:win.advanced&&!win.article&&!tabs.tight&&win.rail>0;symbol:"side";hint:"收起文库";onClicked:win.toggle()}
-                    Text {visible:right.width>600;text:win.dataSet.title;font.weight:Font.DemiBold;font.pixelSize:13;width:Math.min(implicitWidth,Math.max(0,right.width/2-190));elide:Text.ElideRight;anchors.verticalCenter:parent.verticalCenter;color:win.ink;textFormat:Text.PlainText}
+                    Text {visible:right.width>600&&leading.titleLimit>36;text:win.dataSet.title;font.weight:Font.DemiBold;font.pixelSize:13;width:Math.min(implicitWidth,leading.titleLimit);elide:Text.ElideRight;clip:true;anchors.verticalCenter:parent.verticalCenter;color:win.ink;textFormat:Text.PlainText}
                 }
                 Rectangle {
                     id:tabs;objectName:"viewTabs";visible:!editor.pageOpen
@@ -536,7 +725,9 @@ ApplicationWindow {
                 }
                 Tool{
                     objectName:"stackToggle";visible:main.stacked;inset:right.width<380?3:8;anchors.verticalCenter:parent.verticalCenter
-                    x:tabs.x+tabs.width+7;text:main.boardOnly?"显示原文":"收起原文";size:13
+                    x:Math.min(tabs.x+tabs.width+7,Math.max(tabs.x+tabs.width+2,right.width-150))
+                    text:right.width<470?"原文":(main.boardOnly?"显示原文":"收起原文");size:13
+                    clip:true
                     onClicked:main.boardOnly=!main.boardOnly
                 }
                 WheelHandler{
@@ -569,7 +760,7 @@ ApplicationWindow {
                     Repeater{model:win.extensions.toolbar||[]
                         Tool{visible:right.width>780;text:modelData.title;onClicked:win.invoke("toolbar",modelData.id)}
                     }
-                    Tool{objectName:"toggleTools";visible:!editor.pageOpen&&board.compact&&win.mode===0;text:"工具";inset:4;size:13
+                    Tool{objectName:"toggleTools";visible:!editor.pageOpen&&board.compact&&win.mode===0&&!win.stripView;text:"工具";inset:4;size:13
                         hint:board.showTools?"收起画布工具":"显示画布工具";Accessible.checked:board.showTools
                         tint:board.showTools?win.accent:win.ink;fill:board.showTools?win.hover:"transparent"
                         onClicked:board.showTools=!board.showTools}
@@ -578,7 +769,7 @@ ApplicationWindow {
                         fill:win.advanced&&win.mode!==1?(win.dark?"#345e99":"#315f56"):"transparent"
                         tint:win.advanced&&win.mode!==1?"white":win.ink;text:right.width>(win.solo?680:win.narrow?460:395)?(win.dataSet.concept?"新增义项":"新建碎片"):"";hint:win.dataSet.concept?"新增义项":"新建碎片";onClicked:win.edit(null)}
                     Rectangle{visible:!editor.pageOpen&&win.article&&right.width>760;width:1;height:18;y:7;color:win.line}
-                    Tool {objectName:"filterButton";visible:!win.dataSet.concept&&(editor.pageOpen||win.article||win.advanced||filters.active||win.titlesOnly)&&right.width>570;text:editor.pageOpen?"筛选":""
+                    Tool {objectName:"filterButton";visible:!win.dataSet.concept&&(editor.pageOpen||win.article||win.advanced||filters.active||win.titlesOnly||(win.stripView&&win.mode===0))&&right.width>570;text:editor.pageOpen?"筛选":""
                         symbol:"filter";hint:"筛选碎片";tint:filters.active||win.titlesOnly?win.accent:win.ink;onClicked:filters.show()}
                     Tool{objectName:"readNotes";visible:!editor.pageOpen&&win.article&&!reading.quiet&&right.width>670;symbol:"margin";hint:reading.notes?"隐藏旁注":"显示旁注";tint:reading.notes?win.link:win.muted;onClicked:reading.notes=!reading.notes}
                     Tool{objectName:"pageExport";visible:!editor.pageOpen&&win.article&&right.width>830;symbol:"export";hint:"导出文档";onClicked:exportDialog.open()}
@@ -597,7 +788,8 @@ ApplicationWindow {
                                 objectName:"viewOptions";title:"画布与视图";symbol:"panels"
                                 FolioOption{objectName:"filterMenu";symbol:"filter";text:"筛选与复习";enabled:!win.dataSet.concept;onTriggered:filters.show()}
                                 FolioOption{visible:testing;height:visible?implicitHeight:0;objectName:"menuDetails";symbol:"leaf";text:"碎片详情";shortcutLabel:"Alt+Enter";enabled:board.visible&&!!board.selected;onTriggered:win.inspect(win.dataSet.items.find(p=>p.id===board.selected))}
-                                FolioOption{objectName:"scatterMode";symbol:"scatter";text:"散点整理";onTriggered:win.switchCanvas("scatter")}
+                                FolioOption{objectName:"stripMode";symbol:"segment";text:"长条重排";checkable:true;checked:win.stripView;onTriggered:win.setBoardView(win.stripView?"canvas":"strip")}
+                                FolioOption{objectName:"scatterMode";symbol:"scatter";text:"关系图";onTriggered:win.switchCanvas(testing?"scatter":"graph")}
                                 FolioOption{objectName:"knowledgeMode";symbol:"concept";text:"知识梳理";onTriggered:win.switchCanvas("knowledge")}
                                 FolioOption{symbol:"book";text:"全页成文";onTriggered:{win.manuscript=true;win.mode=1}}
                                 FolioOption{visible:win.article&&!reading.quiet;height:visible?implicitHeight:0;symbol:"margin";text:reading.notes?"隐藏旁注":"显示旁注";onTriggered:reading.notes=!reading.notes}
@@ -634,7 +826,8 @@ ApplicationWindow {
                 }
             }
             readonly property bool historySide:win.mode===2&&win.advanced&&width>810&&!editor.pageOpen&&!timeline.expanded&&!timeline.chosen
-            Board {id:board;objectName:"board";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0)-(right.historySide?timeline.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===0||right.historySide;enabled:win.mode===0}
+            Board {id:board;objectName:"board";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0)-(right.historySide?timeline.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:(win.mode===0&&(!win.stripView||win.dataSet.concept))||right.historySide;enabled:win.mode===0&&(!win.stripView||win.dataSet.concept)}
+            Strip {id:strip;objectName:"strip";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===0&&win.stripView&&!win.dataSet.concept;enabled:win.mode===0&&win.stripView&&!win.dataSet.concept}
             Reading {id:reading;objectName:"article";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===1&&!win.dataSet.concept}
             Timeline {id:timeline;aside:right.historySide;y:win.bar;width:aside?290:parent.width;x:parent.width-width;height:parent.height-y;visible:win.mode===2}
             ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:testing&&win.mode===1&&win.dataSet.concept}
@@ -705,7 +898,7 @@ ApplicationWindow {
         return true
     }
     Binding {target:store;property:"interacting";value:(store.autoPromote&&editor.visible)||!!(board.dragging||board.frameDrag||board.wire)}
-    Binding {target:gateway;property:"editing";value:editor.visible||conceptPage.editing||formulaReview.visible||inspector.dirty||!!(board.dragging||board.frameDrag||board.wire)}
+    Binding {target:gateway;property:"editing";value:editor.visible||fragmentWindows.length>0||conceptPage.editing||formulaReview.visible||inspector.dirty||!!(board.dragging||board.frameDrag||board.wire)}
     Popup {
         id:formulaReview
         parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:24

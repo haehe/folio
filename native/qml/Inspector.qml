@@ -65,7 +65,7 @@ Popup{
                     text:"碎片详情   "+(({text:"思考笔记",excerpt:"阅读摘录",formula:"公式推导",image:"图像资料"})[panel.part?.kind]||"")}
                 Tool{objectName:"closeDetails";text:"×";size:21;hint:"关闭详情";onClicked:if(panel.saveLocal())panel.close()}
             }
-            Content{width:parent.width;strong:true;body:panel.part?.placementTitle||"";px:19}
+            Content{width:parent.width;strong:true;plain:true;body:panel.part?.placementTitle||"";px:19}
             Text{width:parent.width;elide:Text.ElideRight;color:win.muted;textFormat:Text.PlainText;text:(panel.part?.originTitle||"")+(panel.part?.usage?"   ·   "+panel.part.usage+" 处引用":"")}
             Row{
                 enabled:!panel.dirty;spacing:4

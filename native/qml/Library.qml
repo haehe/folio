@@ -61,6 +61,8 @@ Rectangle {
     function go(id,pid){
         let d=win.dataSet.docs.find(d=>d.id===id)
         if(!d)return
+        // 切换文档前先保存并关闭独立的碎片窗口（它们的编辑依赖当前文档）。
+        if(id!==win.dataSet.id&&!win.finishFragmentWindows()){win.notify("请先保存或关闭其他碎片窗口");return}
         win.hideSidePanels()
         show(d.concept,false)
         win.drawer=false

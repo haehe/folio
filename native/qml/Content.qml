@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 Column {
     id: content
     property string body: ""
@@ -19,6 +20,8 @@ Column {
     property bool excerpt: false
     property bool reading: false
     property bool strong: false
+    // 标题等纯名称渲染：不解析 [[引用]]、公式、强调或 Markdown 标题记号，整段保持统一字体格式。
+    property bool plain: false
     property bool allowPeek: true
     property color ink: win.ink
     property string emphasis: ""
@@ -39,10 +42,18 @@ Column {
         }).join("")
     }
     function html(s) {
+        if(content.plain)return escapeText(String(s||"")).replace(/\n/g,"<br/>")
+        const keepIndent=(v,atStart)=>{
+            const expand=seg=>seg.replace(/ /g,"&nbsp;").replace(/\t/g,"&nbsp;&nbsp;")
+            if(atStart)v=v.replace(/^[ \t]+/,expand)
+            return v.replace(/\n[ \t]+/g,m=>"\n"+expand(m.slice(1)))
+        }
         let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\])/g)
         return tokens.map((t,i)=>{
             if(i%2===0){
-                let v=escapeText(t)
+                let v=keepIndent(escapeText(t),i===0)
+                // GFM 表格单元格里的 <br> 换行标记按换行渲染（其余 HTML 标签仍按纯文本转义显示）。
+                v=v.replace(/&lt;br\s*\/?&gt;/gi,"<br/>")
                 if(emphasis&&!/[<>&]/.test(emphasis))v=v.replace(emphasis,"<u>"+emphasis+"</u>")
                 return v.replace(/\*\*(.+?)\*\*|__(.+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
             }
@@ -62,7 +73,67 @@ Column {
             return "<img src='"+win.math(latex,true,ink).replace(/'/g,"%27")+"' width='"+w+"' height='"+h+"' align='middle'/>"
         }).join("")
     }
+    // 段落内行内公式图片的最大显示高度（像素）。固定行距的段落按它加高，避免分式等较高的公式压住上下行。
+    function inlineImageHeight(s){
+        let maxH=0
+        if(content.plain)return 0
+        const measureLatex=latex=>{
+            const size=graphicMetrics.measure(latex)
+            if(!size.width||!size.height)return
+            const ratio=Math.min(scaled/38,Math.max(px*2,width-5)/Math.max(1,size.width))
+            maxH=Math.max(maxH,Math.round(size.height*ratio))
+        }
+        const tokens=String(s||"").split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\])/g)
+        for(let i=1;i<tokens.length;i+=2){
+            const t=tokens[i]
+            if(t.startsWith("$"))measureLatex(t.slice(1,-1))
+            else if(t.startsWith("[[")){
+                const key=t.slice(2,-2).split("|")
+                if(!/#L\d+$/i.test(key[0]))continue
+                // QML 的 JS 引擎不支持 String.prototype.matchAll，用 exec 循环逐条测量行内公式。
+                const inner=key.slice(1).join("|"),re=/\$\$([\s\S]*?)\$\$|\$([^$\n]+)\$/g
+                let m
+                while((m=re.exec(inner)))measureLatex(m[1]??m[2])
+            }
+        }
+        return maxH
+    }
+    // 从第 i 行开始的 GFM 表格（表头 + | --- | 分隔行 + 数据行）所占行数；不是表格返回 0。
+    function tableSpan(lines,i){
+        if(i+1>=lines.length)return 0
+        if(!/^\s*\|.*\|\s*$/.test(lines[i]))return 0
+        if(!/^\s*\|\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|\s*$/.test(lines[i+1]))return 0
+        let j=i+2
+        while(j<lines.length&&/^\s*\|.*\|\s*$/.test(lines[j]))j++
+        return j-i
+    }
+    // 解析表格为单元格（按行展开为一维列表，行优先），供 GridLayout 渲染。对齐取自分隔行（:--- / :---: / ---:）。
+    function tableData(source){
+        const lines=String(source||"").split("\n")
+        const split=line=>{
+            let t=line.trim()
+            if(t.charAt(0)==="|")t=t.slice(1)
+            if(t.charAt(t.length-1)==="|")t=t.slice(0,-1)
+            return t.split("|").map(c=>c.trim())
+        }
+        const align=cell=>{
+            const s=cell.trim()
+            if(s.length>1&&s.charAt(0)===":"&&s.charAt(s.length-1)===":")return Text.AlignHCenter
+            if(s.charAt(s.length-1)===":")return Text.AlignRight
+            return Text.AlignLeft
+        }
+        const header=lines.length?split(lines[0]):[]
+        const aligns=lines.length>1?split(lines[1]).map(align):[]
+        const body=lines.slice(2).map(split)
+        const cols=Math.max(1,header.length,...body.map(r=>r.length))
+        const pad=row=>{const out=row.slice();while(out.length<cols)out.push("");return out}
+        const rows=[{head:true,values:pad(header)}].concat(body.map(r=>({head:false,values:pad(r)})))
+        const cells=[]
+        for(const r of rows)for(const value of r.values)cells.push({head:r.head,value:value})
+        return {cols:cols,aligns:aligns,cells:cells}
+    }
     function pieces(s) {
+        if(content.plain)return String(s||"").trim()?[{type:0,value:String(s)}]:[]
         // 先保护 [[...]] 双链（可能内嵌 $$...$$），仅在其外侧按公式 / 插图切分；
         // 相邻纯文本（含双链）合并为同一段，保持段落与空白不被破坏。
         // 围栏块（""" 代码、::: / ：：： 推导）优先整体切分，保护内部不被拆碎。
@@ -71,8 +142,8 @@ Column {
         const fenceRe=/(^|\n)[ \t]*("""+|:::+|：：：+)[^\n]*\n([\s\S]*?)\n[ \t]*\2[ \t]*(?=\n|$)/g
         let out=[],text=""
         const flush=()=>{
-            let v=text.trim()
-            if(v){
+            let v=text.replace(/^\n+|\n+$/g,"")
+            if(v.trim()){
                 let custom=prefs.extension?author.run("pluginRender",[v]):null
                 out.push({type:0,value:custom?.text||v,quote:!!custom?.quote})
             }
@@ -94,16 +165,33 @@ Column {
                 else scanInline(parts[i])
             }
         }
-        let last=0,m
-        while((m=fenceRe.exec(s))){
-            scan(s.slice(last,m.index))
+        const scanBlock=seg=>{
+            let last=0,m
+            fenceRe.lastIndex=0
+            while((m=fenceRe.exec(seg))){
+                scan(seg.slice(last,m.index))
+                flush()
+                if(m[2][0]==='"')out.push({type:3,value:m[3]})
+                else out.push({type:4,value:m[3]})
+                last=m.index+m[0].length
+            }
+            scan(seg.slice(last))
             flush()
-            if(m[2][0]==='"')out.push({type:3,value:m[3]})
-            else out.push({type:4,value:m[3]})
-            last=m.index+m[0].length
         }
-        scan(s.slice(last))
-        flush()
+        // 表格块按整行切出（type 5），其余行仍交给原有围栏/公式扫描，行为不变。
+        const lines=String(s||"").split("\n")
+        let buf=[],i=0
+        while(i<lines.length){
+            const span=tableSpan(lines,i)
+            if(span){
+                if(buf.length){scanBlock(buf.join("\n"));buf=[]}
+                out.push({type:5,value:lines.slice(i,i+span).join("\n")})
+                i+=span
+                continue
+            }
+            buf.push(lines[i++])
+        }
+        if(buf.length)scanBlock(buf.join("\n"))
         return out
     }
     function derivationRows(s){
@@ -116,8 +204,8 @@ Column {
         model: content.pieces(content.body)
         Item {
             width: content.width
-            height: modelData.type===0?paragraph.implicitHeight:(modelData.type===1||modelData.type===2)?viewport.height:(modelData.type===3?codeView.height:derivView.height)
-            readonly property string heading:modelData.type===0?(modelData.value.match(/^#{1,3}(?=\s)/)?.[0]||""):""
+            height: modelData.type===0?paragraph.implicitHeight:(modelData.type===1||modelData.type===2)?viewport.height:(modelData.type===3?codeView.height:(modelData.type===4?derivView.height:tableBlock.height))
+            readonly property string heading:modelData.type===0?(content.plain?"":(modelData.value.match(/^#{1,3}(?=\s)/)?.[0]||"")):""
             Text {
                 id: paragraph
                 visible: modelData.type===0
@@ -130,7 +218,9 @@ Column {
                 font.weight: content.strong||parent.heading?Font.DemiBold:Font.Normal
                 color: modelData.quote?win.link:content.ink
                 linkColor: win.link
-                lineHeight: Math.round(content.scaled*(content.pageText?1.78:content.reading?(width<490?1.82:1.9):content.excerpt?1.38:1.57))
+                readonly property real naturalLine: Math.round(content.scaled*(content.pageText?1.78:content.reading?(width<490?1.82:1.9):content.excerpt?1.38:1.57))
+                // 行内有较高的公式图片时加高行距，避免压住相邻行。
+                lineHeight: Math.max(naturalLine,content.inlineImageHeight(parent.heading?modelData.value.slice(parent.heading.length+1):modelData.value)+Math.round(content.scaled*.4))
                 lineHeightMode: Text.FixedHeight
                 textFormat: Text.StyledText
                 wrapMode: Text.Wrap
@@ -174,7 +264,8 @@ Column {
                     x:content.pageText?0:Math.max(0,(viewport.width-width)/2)
                     y:content.pageText&&viewport.equation?4:0
                     source:viewport.equation?win.math(modelData.value,false,content.ink):modelData.type===2?store.asset(modelData.value):""
-                    width:!viewport.equation?viewport.width:viewport.scrollable?implicitWidth*(content.pageText?.68:.56)*win.fontScale:Math.min(viewport.width,implicitWidth*content.px/32)
+                    // 大纲书写页的单行插图限制高度（约 210px），避免一张大图独占整页；阅读/卡片仍按栏宽铺满。
+                    width:!viewport.equation?(content.pageText&&implicitHeight>0?Math.min(viewport.width,Math.round(210*implicitWidth/Math.max(1,implicitHeight))):viewport.width):viewport.scrollable?implicitWidth*(content.pageText?.68:.56)*win.fontScale:Math.min(viewport.width,implicitWidth*content.px/32)
                     height:implicitWidth?width*implicitHeight/implicitWidth:0
                     mipmap:true;fillMode:Image.PreserveAspectFit
                     TapHandler{
@@ -266,6 +357,39 @@ Column {
                                 linkColor:win.link
                                 onLinkActivated:link=>{content.linkUnderMouse=true;Qt.callLater(content.releaseLink);win.openLink(link)}
                             }
+                        }
+                    }
+                }
+            }
+            GridLayout{
+                id:tableBlock
+                objectName:"tableBlock-"+content.lineNumber
+                visible:modelData.type===5
+                readonly property var table:modelData.type===5?content.tableData(modelData.value):({cols:1,aligns:[],cells:[]})
+                readonly property real cellSize:Math.max(10,Math.round(content.scaled*.95))
+                width:parent.width
+                columns:table.cols;columnSpacing:0;rowSpacing:0
+                Repeater{
+                    model:modelData.type===5?tableBlock.table.cells:[]
+                    delegate:Rectangle{
+                        readonly property var cell:modelData
+                        readonly property int column:index%tableBlock.table.cols
+                        Layout.fillWidth:true;Layout.preferredWidth:8;Layout.fillHeight:true
+                        implicitHeight:cellText.implicitHeight+12
+                        color:cell.head?Qt.alpha(win.accent,.09):"transparent"
+                        border.width:1;border.color:win.writerLine
+                        Text{
+                            id:cellText
+                            x:7;y:5;width:Math.max(1,parent.width-14)
+                            text:content.html(cell.value||"")
+                            textFormat:Text.StyledText;wrapMode:Text.Wrap
+                            font.family:win.font.family
+                            font.pixelSize:tableBlock.cellSize
+                            font.weight:cell.head?Font.DemiBold:Font.Normal
+                            color:content.ink;linkColor:win.link
+                            lineHeight:1.45
+                            horizontalAlignment:tableBlock.table.aligns[column]||Text.AlignLeft
+                            onLinkActivated:link=>{content.linkUnderMouse=true;Qt.callLater(content.releaseLink);win.openLink(link)}
                         }
                     }
                 }

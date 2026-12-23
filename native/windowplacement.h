@@ -7,6 +7,8 @@
 #include <QCryptographicHash>
 #include <QCursor>
 #include <QPointer>
+#include <QVariantList>
+#include <QVariantMap>
 
 // All positions are relative to *one* screen's availableGeometry(). On Windows
 // the screen origins are native desktop offsets, its extents are DIPs. Never
@@ -181,5 +183,30 @@ class Desktop : public QObject {
 public:
     Q_INVOKABLE QObject *attach(QWindow *window,bool reader){
         return new WindowPlacement(window,reader?"pdf":"main",reader?QSize(760,940):QSize(1480,950));
+    }
+    // 多碎片窗口：把新窗口放到锚点窗口左侧（同一屏幕可用区域内），并在遇到已打开窗口时继续向左错开。
+    Q_INVOKABLE QVariantMap fragmentLeft(QWindow *anchor,qreal width,qreal height,qreal gap,QVariantList taken){
+        auto screen=anchor&&anchor->screen()?anchor->screen():QGuiApplication::primaryScreen();
+        if(!screen)return {};
+        const QRect avail=screen->availableGeometry();
+        const QRect frame=anchor?anchor->frameGeometry():avail;
+        const int w=qBound(360,int(width),avail.width());
+        const int h=qBound(400,int(height),avail.height());
+        const int step=w+int(gap);
+        int x=frame.left()-step;
+        int y=frame.top();
+        auto hits=[&](int px){
+            const QRect probe(px,y,w,h);
+            for(const auto &v:taken){
+                const auto r=v.toMap();
+                const QRect other(r["x"].toInt(),r["y"].toInt(),r["width"].toInt(),r["height"].toInt());
+                if(probe.intersects(other.adjusted(-2,-2,2,2)))return true;
+            }
+            return false;
+        };
+        for(int guard=0;guard<24&&x>avail.left()&&hits(x);++guard)x-=step;
+        if(x<avail.left())x=avail.left();
+        y=qBound(avail.top(),y,qMax(avail.top(),avail.bottom()-h+1));
+        return QVariantMap{{"x",x},{"y",y},{"width",w},{"height",h}};
     }
 };

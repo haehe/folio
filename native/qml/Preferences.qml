@@ -7,10 +7,28 @@ Popup{
     width:Math.min(840,win.width*.92);height:Math.max(320,Math.min(620,win.height*.84));padding:1
     readonly property bool compact:width<650
     readonly property var pages:[
-        [0,"外观与通用","settings"],[1,"画布与排版","fit"],[2,"PDF 阅读与截取","book"],
+        [0,"外观与通用","settings"],[1,"画布与排版","fit"],[11,"Sheet 模板","sheets"],[2,"PDF 阅读与截取","book"],
         [7,"公式与推导","sigma"],[8,"离线公式识别","crop"],[5,"版本与更新","export"],
         [9,"桌宠联动","star"],[3,"笔记库与学习","library"],[4,"插件","concept"],[6,"快捷键","align"],
         [10,"关于与开源许可","book"]]
+    // Sheet 模板（存于全局偏好）：[{name, sheets:[...]}]。
+    property var templates:[]
+    onAboutToShow:templates=win.readSheetTemplates()
+    onAboutToHide:commitTemplates()
+    function commitTemplates(){win.writeSheetTemplates(templates)}
+    function addTemplate(){
+        templates=templates.concat([{name:"模板 "+(templates.length+1),sheets:["定义","特征","原理"]}])
+        commitTemplates()
+    }
+    function updateTemplate(i,patch){
+        if(!templates[i])return
+        Object.assign(templates[i],patch)
+        commitTemplates()
+    }
+    function removeTemplate(i){
+        templates=templates.filter((_,j)=>j!==i)
+        commitTemplates()
+    }
     readonly property int activeIndex:pages.findIndex(p=>p[0]===tab)
     enter:Transition{NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:140}}
     Overlay.modal:Rectangle{color:win.dark?"#77000000":"#5535383b"}
@@ -69,8 +87,8 @@ Popup{
                         LineText{font.pixelSize:13;color:win.muted;text:"主题"}
                         Picker{objectName:"appearance";width:parent.width;implicitHeight:29;model:["浅色 · 纸白","深色 · 黑蓝"];currentIndex:win.dark?1:0;onActivated:i=>win.dark=i===1}
                     }
-                    RangeCard{label:"字体大小";option:"font";current:prefs.fontSize;minimum:12;maximum:22;normal:14;sample:true
-                        choices:[[13,"紧凑 13"],[14,"标准 14"],[16,"舒适 16"],[18,"大字 18"]];onChosen:n=>prefs.fontSize=n}
+                    RangeCard{label:"字体大小";option:"font";current:prefs.fontSize;minimum:12;maximum:30;normal:14;sample:true
+                        choices:[[13,"紧凑 13"],[14,"标准 14"],[16,"舒适 16"],[18,"大字 18"],[24,"特大 24"],[30,"超大 30"]];onChosen:n=>prefs.fontSize=n}
                     Option{text:"默认收起左侧栏（Ctrl+\\ 切换）";checked:prefs.defaultFold;onApplied:prefs.defaultFold=checked}
                     Option{text:"减少动态效果";checked:win.reduced;onApplied:win.reduced=checked}
                     Tool{symbol:"book";width:parent.width;aligned:true;text:"版本日志";size:13;onClicked:settingsPage.tab=5
@@ -90,6 +108,28 @@ Popup{
                     Heading{text:"自由推导"}
                     LineText{width:parent.width;text:"公式行末按 Enter、Tab、Enter 继续推导。按 P 打开算子，F2 编辑源码。"}
                     Tool{text:"自由推导键位与算子…";tint:win.accent;onClicked:editor.configure()}
+                }
+                Column{
+                    width:parent.width;visible:settingsPage.tab===11;spacing:12
+                    Heading{text:"Sheet 模板"}
+                    LineText{width:parent.width;color:win.muted;text:"建立常用的 Sheet 结构；新建碎片时可选择是否套用模板。套用后碎片进入 Sheet 制度，可随时一键转为平铺。"}
+                    Repeater{model:settingsPage.templates
+                        Rectangle{width:parent.width;height:templateColumn.height+22;radius:8;color:win.tools;border.width:1;border.color:win.line
+                            Column{id:templateColumn;x:11;y:11;width:parent.width-22;spacing:7
+                                RowLayout{width:parent.width;spacing:6
+                                    InkField{Layout.fillWidth:true;objectName:"sheetTemplateName"+index;placeholderText:"模板名称";text:modelData.name
+                                        onTextEdited:if(text.trim())settingsPage.updateTemplate(index,{name:text.trim()})
+                                        onEditingFinished:if(text.trim()&&text!==modelData.name)settingsPage.updateTemplate(index,{name:text.trim()})}
+                                    Tool{objectName:"removeSheetTemplate"+index;symbol:"trash";hint:"删除模板";tint:win.muted;onClicked:settingsPage.removeTemplate(index)}
+                                }
+                                InkField{objectName:"sheetTemplateSheets"+index;Layout.fillWidth:true;width:parent.width;placeholderText:"Sheet 名称，用逗号分隔，例如：定义，特征，原理，例题";text:(modelData.sheets||[]).join("，")
+                                    onTextEdited:settingsPage.updateTemplate(index,{sheets:text.split(/[,，、]/).map(s=>s.trim()).filter(Boolean)})
+                                    onEditingFinished:settingsPage.updateTemplate(index,{sheets:text.split(/[,，、]/).map(s=>s.trim()).filter(Boolean)})}
+                            }
+                        }
+                    }
+                    LineText{visible:!settingsPage.templates.length;width:parent.width;color:win.muted;text:"还没有模板。点击下方按钮新建。"}
+                    Tool{objectName:"addSheetTemplate";symbol:"plus";text:"新建模板";tint:win.accent;fill:win.hover;onClicked:settingsPage.addTemplate()}
                 }
                 Column{
                     width:parent.width;visible:settingsPage.tab===2;spacing:11

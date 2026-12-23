@@ -431,6 +431,67 @@ QVariantMap Session::inspect(QString pid) const {
     }
     return Json{{"refs",refs},{"links",edges}}.toVariantMap();
 }
+// 被引用的位置：返回全库中引用指定碎片的其他碎片（[[双链]]、对比对象 compareTargets）
+// 以及指向它的引用放置；compare=true 的条目在书写页下方单独分栏显示。
+QVariantList Session::backlinks(QString pid) const {
+    QVariantList out;
+    if(pid.isEmpty()||!lib.parts.contains(pid))return out;
+    const auto part=lib.parts.value(pid);
+    const auto sid=part.segment;
+    if(sid.isEmpty())return out;
+    const auto owner=lib.parts.value(lib.owners.value(sid));
+    QStringList names;
+    names<<owner.title.trimmed().toLower();
+    for(const auto &v:lib.meta("segments",sid).value("aliases").toArray())names<<v.toString().trimmed().toLower();
+    names.removeAll("");
+    if(names.isEmpty())return out;
+    static const QRegularExpression linkRe(R"(\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\])");
+    auto mentions=[&](const QString &text){
+        auto it=linkRe.globalMatch(text);
+        while(it.hasNext())if(names.contains(it.next().captured(1).trimmed().toLower()))return true;
+        return false;
+    };
+    QSet<QString> seen;
+    for(const auto &docId:lib.order){
+        const auto &doc=lib.docs.value(docId);
+        for(const auto &id:doc.order){
+            if(id==pid||!lib.parts.contains(id))continue;
+            const auto &p=lib.parts.value(id);
+            if(p.reference){
+                if(p.segment!=sid)continue;
+                const QString key=docId+"/"+id;
+                if(seen.contains(key))continue;
+                seen.insert(key);
+                out.append(QVariantMap{{"docId",docId},{"docTitle",doc.title},{"id",id},{"title",owner.title},
+                    {"kind","reference"},{"line",-1},{"where","引用"},{"snippet",p.context().simplified().left(120)},{"compare",false}});
+                continue;
+            }
+            if(p.segment==sid)continue;
+            const auto meta=lib.meta("segments",p.segment);
+            const QString kind=meta["kind"].toString();
+            bool targetHit=false;
+            for(const auto &tv:meta.value("compareTargets").toArray())if(tv.toString()==sid)targetHit=true;
+            const bool compare=(kind=="compare")||targetHit;
+            const bool titleHit=mentions(p.title);
+            int line=-1;
+            QString snippet=titleHit?p.title.trimmed().left(120):QString();
+            const auto rows=p.body.split('\n');
+            for(int n=0;n<rows.size();++n)
+                if(mentions(rows[n])){line=n;snippet=rows[n].trimmed().left(120);break;}
+            if(line<0&&!titleHit&&!targetHit)continue;
+            if(line<0&&!titleHit){
+                for(const auto &ln:rows){const auto t=ln.trimmed();if(!t.isEmpty()){snippet=t.left(120);break;}}
+            }
+            const QString key=docId+"/"+id;
+            if(seen.contains(key))continue;
+            seen.insert(key);
+            out.append(QVariantMap{{"docId",docId},{"docTitle",doc.title},{"id",id},{"title",p.title},
+                {"kind",kind.isEmpty()?QString("text"):kind},{"line",line},{"where",titleHit?QString("标题"):QString("行")},
+                {"snippet",snippet},{"compare",compare}});
+        }
+    }
+    return out;
+}
 QString Session::exportNote(QUrl parent,QVariantList chapters){
     try{
         require(parent.isLocalFile(),"请选取本地目录");
@@ -766,6 +827,9 @@ QVariantMap Session::view() const {
         const auto kind=s["kind"].toString();
         v["kind"]=kind.isEmpty()?QString("text"):kind;
         v["compareTargets"]=s.value("compareTargets").toArray();
+        const auto createdAt=s["createdAt"].toString();
+        v["createdAt"]=createdAt;
+        v["updatedAt"]=s["updatedAt"].toString(createdAt);
         v["source"]=s["source"];
         v["context"]=part.context();
         v["extra"]=extra.contains(id);
@@ -902,6 +966,22 @@ void Session::attach(QUrl file){
     });
     if(ok)refresh();
 }
+// 对比总结不保留手写标题：标题由所选概念碎片自动拼为「概念A vs 概念B」。
+// 概念标题中的 [[双链]] 标记会降级为纯文字，避免对比标题再次计入引用。
+static QString compareAutoTitle(const Library &lib,const QJsonArray &targets){
+    QStringList names;
+    static const QRegularExpression link(R"(\[\[([^\]|#\n]+)(?:[|#]([^\]\n]*))?\]\])");
+    for(const auto &value:targets){
+        const auto owner=lib.owners.value(value.toString().trimmed());
+        if(owner.isEmpty())continue;
+        QString name=lib.parts.value(owner).title.trimmed();
+        for(auto m=link.match(name);m.hasMatch();m=link.match(name))
+            name.replace(m.capturedStart(),m.capturedLength(),(m.captured(2).isEmpty()?m.captured(1):m.captured(2)).trimmed());
+        name=name.trimmed();
+        if(!name.isEmpty()&&!names.contains(name))names<<name;
+    }
+    return names.size()>=2?names.join(" vs "):QString();
+}
 bool Session::apply(QString action,QVariantMap args){
     if(committing)return false;
     auto a=Json::fromVariantMap(args);
@@ -976,6 +1056,12 @@ bool Session::apply(QString action,QVariantMap args){
                 auto meta=w.meta("segments",sid);meta["kind"]=kind;
                 w.setMeta("segments",sid,meta);
             }
+            if(id==owner&&w.meta("segments",w.parts.value(owner).segment)["kind"].toString()=="compare"){
+                const auto sid=w.parts.value(owner).segment;
+                const auto targets=a.contains("compareTargets")?a["compareTargets"].toArray():w.meta("segments",sid)["compareTargets"].toArray();
+                const auto autoTitle=compareAutoTitle(w,targets);
+                if(!autoTitle.isEmpty())title=autoTitle;
+            }
             w.update(doc,owner,title,body);
             if(a.contains("derivations"))w.setDerivations(id,a["derivations"].toArray());
             if(a.contains("tags"))w.parts[owner].setTags(args["tags"].toStringList());
@@ -1035,6 +1121,10 @@ bool Session::apply(QString action,QVariantMap args){
                 src["page"]=pdf->number;src["rect"]=a["rect"];
                 src.remove("locator");
                 if(!a["lines"].toArray().isEmpty())src["locator"]=Json{{"folioLines",QString::fromUtf8(QJsonDocument(a["lines"].toArray()).toJson(QJsonDocument::Compact))}};
+            }
+            if(a["kind"].toString()=="compare"){
+                const auto autoTitle=compareAutoTitle(w,a["compareTargets"].toArray());
+                if(!autoTitle.isEmpty())title=autoTitle;
             }
             focus=w.create(current,title,body,a["kind"].toString("text"),src);
             if(a.contains("tags"))w.parts[focus].setTags(args["tags"].toStringList());

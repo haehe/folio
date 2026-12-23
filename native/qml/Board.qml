@@ -44,7 +44,7 @@ Rectangle {
     }
     property bool pan:false
     property bool space:false
-    property bool knowledge: win.advanced&&!win.scatter
+    property bool knowledge: win.advanced&&!win.scatter&&!win.graph
     property real zoom:1
     property bool semantic:false
     onZoomChanged:{
@@ -72,12 +72,25 @@ Rectangle {
     readonly property var activePart:win.dataSet.items.find(p=>p.id===selected)
     readonly property var light:{
         if(!spotlight||!activePart)return []
+        if(win.graph){const nb=graphNeighbors[activePart.id];return nb?nb.sids:[activePart.sid]}
         const sid=activePart.sid,chain=author.run("computeLineage",[sid,win.dataSet.links])
         return chain?[sid].concat(chain.upstream,chain.downstream,chain.parallel):[]
     }
     onLightChanged:lines.requestPaint()
-    readonly property var tree:win.advanced?author.run("collapsed",[win.filtered.filter(p=>!knowledge||!p.knowledgeStaged).map(p=>({sid:p.sid,collapsed:p.collapsed})),win.dataSet.links]):null
-    property var groups:G.group(win.filtered.filter(p=>!hidden.includes(p.id)&&!tree?.hidden.includes(p.sid)),knowledge)
+    onSelectedChanged:lines.requestPaint()
+    // 关系图状态：节点由力导向自动布局，手工拖动的节点在本次会话内固定；边来自显式关联与正文 [[双链]]。
+    property var graphEdges:[]
+    property var graphDegrees:({})
+    property var graphNeighbors:({})
+    property var graphPins:({})
+    property var graphCache:({ref:null,keys:"",sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{}})
+    property bool graphFitPending:false
+    // 关系图实时物理模拟状态（速度 + 阻尼 = 惯性；见 graphSetup / graphIntegrate / graphTick）
+    property var graphSim:null
+    property var graphDragSaved:null
+    // 画布不可见（如长条重排视图）时不计算分组树、不保留卡片委托，避免后台整板重算与双重渲染。
+    readonly property var tree:win.advanced&&!win.graph&&visible?author.run("collapsed",[win.filtered.filter(p=>!knowledge||!p.knowledgeStaged).map(p=>({sid:p.sid,collapsed:p.collapsed})),win.dataSet.links]):null
+    property var groups:visible?G.group(win.filtered.filter(p=>!hidden.includes(p.id)&&!tree?.hidden.includes(p.sid)),knowledge):[]
     function rects(list){
         return list.map(t=>({id:t.part.id,sid:t.part.sid,x:t.homeX,y:t.homeY,h:t.height,members:t.members.map(p=>({id:p.id,sid:p.sid}))}))
     }
@@ -100,7 +113,7 @@ Rectangle {
     }
     function preview(point){
         rowHit=null
-        if(testing&&moving.length===1&&!win.titlesOnly){
+        if(testing&&moving.length===1&&!win.titlesOnly&&!win.graph){
             const target=tiles().find(t=>t!==dragging&&point.x>=t.x&&point.x<=t.x+t.width&&point.y>=t.y&&point.y<=t.y+t.height)
             if(target)rowHit=target.rowAt(point.y-target.y)
         }
@@ -138,10 +151,30 @@ Rectangle {
         if(!multi.includes(tile.part.id))multi=[]
         if(desk.frameTool)desk.frameTool=false
         moving=tiles().filter(t=>t===tile||multi.includes(t.part.id)).map(t=>({tile:t,x:t.x,y:t.y}))
+        // 关系图：按下即临时固定被拖节点并“加热”模拟，相邻节点会被推开/牵引，带惯性滑动。
+        if(win.graph&&graphSim){
+            const saved=[]
+            for(const item of moving){
+                const nd=graphSim.byId[item.tile.part.id]
+                if(!nd)continue
+                saved.push({id:nd.id,x:nd.x,y:nd.y,fx:nd.fx,fy:nd.fy,vx:nd.vx,vy:nd.vy})
+                nd.fx=nd.x;nd.fy=nd.y;nd.vx=0;nd.vy=0
+            }
+            graphDragSaved=saved
+            graphRun(0.4)
+        }
     }
     function shift(dx,dy){
         if(!win.advanced){for(let item of moving){dx=Math.max(dx,4-item.x);dy=Math.max(dy,4-item.y)}}
         for(let item of moving){item.tile.x=item.x+dx;item.tile.y=item.y+dy}
+        if(win.graph&&graphSim){
+            for(const item of moving){
+                const nd=graphSim.byId[item.tile.part.id]
+                if(!nd)continue
+                nd.x=item.tile.x;nd.y=item.tile.y;nd.fx=nd.x;nd.fy=nd.y;nd.vx=0;nd.vy=0
+            }
+            graphRun(0.32)
+        }
         requestLinesPaint()
     }
     function finishMove(point){
@@ -158,7 +191,7 @@ Rectangle {
         }
         let target=dropFrame;dropFrame=""
         const list=moving.map(v=>({id:v.tile.part.id,x:v.tile.x,y:v.tile.y}))
-        if(list.length)commit("batch",{list:list,scatter:win.scatter,id:target,release:win.scatter&&!target,members:list.map(v=>v.id)})
+        if(list.length)commit("batch",{list:list,scatter:win.scatter||win.graph,id:target,release:win.scatter&&!target,members:list.map(v=>v.id)})
     }
     function beginWire(source,port,p){
         forceActiveFocus()
@@ -179,6 +212,15 @@ Rectangle {
         else commit("connect",{id:w.source,target:w.hit,kind:w.port===2?"derive":"hierarchy"})
     }
     function autoPlace(local){
+        if(win.graph){
+            // 关系图「重新布局」：清空手工固定的节点，按关系重新做力导向布局并适合窗口。
+            graphPins={}
+            graphCache={ref:null,keys:"",sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{}}
+            graphSim=null;graphDragSaved=null;graphTimer.stop()
+            graphFitPending=true
+            Qt.callLater(()=>{layout();fit()})
+            return
+        }
         if(knowledge){
             let t=tiles().find(t=>t.members.some(p=>p.id===selected))
             if(local&&!t){win.notify("请先选择一张碎片");return}
@@ -213,7 +255,7 @@ Rectangle {
         if(!visible||dst.x<0||dst.y<0||dst.x>width||dst.y>height)return
         let p=item.mapToItem(page,x,y)
         if(stage){commit("stage",{id:row.id,value:false,x:p.x,y:p.y})}
-        else if(store.apply(row.sid?"reference":"referenceConcept",{sid:row.sid,conceptId:row.id,position:{x:p.x,y:p.y},scatter:win.advanced&&win.scatter})){
+        else if(store.apply(row.sid?"reference":"referenceConcept",{sid:row.sid,conceptId:row.id,position:{x:p.x,y:p.y},scatter:win.advanced&&(win.scatter||win.graph)})){
             side.show(win.dataSet.concept,false);win.drawer=false
         }
     }
@@ -290,7 +332,14 @@ Rectangle {
         shelf=!shelf
         if(!testing)prefs.knowledgeTray=shelf
     }
-    property var staged:win.filtered.filter(p=>p.knowledgeStaged)
+    // 待选框按「长条重排」中的卡片顺序与分段顺序展示（未入列的卡片排在最后）。
+    property var staged:{
+        const rev=win.stripRevision
+        if(!visible)return []
+        const list=win.filtered.filter(p=>p.knowledgeStaged)||[]
+        const rank=win.stripRank()
+        return list.slice().sort((a,b)=>{const ra=rank[a.id],rb=rank[b.id];return (ra===undefined?1e9:ra)-(rb===undefined?1e9:rb)})
+    }
     function tiles(){let items=[];for(let i=0;i<stacks.count;i++)if(stacks.itemAt(i))items.push(stacks.itemAt(i));return items}
     function syncStackModel(){
         const keys=groups.map(g=>g.map(p=>p.id).join(","))
@@ -306,7 +355,14 @@ Rectangle {
         for(let i=0;i<keys.length;i++)stackModel.append({groupKey:keys[i]})
         return true
     }
-    function reset(){cancel();pan=false;spotlight=false;shelf=!testing&&prefs.knowledgeTray;multi=[];moving=[];wire=null;frameDrag=null;semanticAnchor=null;zoom=1;scroll.contentX=0;scroll.contentY=0;linking="";previous={};Qt.callLater(layout)}
+    function reset(){cancel();pan=false;spotlight=false;shelf=!testing&&prefs.knowledgeTray;multi=[];moving=[];wire=null;frameDrag=null;semanticAnchor=null;zoom=1;scroll.contentX=0;scroll.contentY=0;linking="";previous={}
+        if(win.graph){
+            graphPins={}
+            graphCache={ref:null,keys:"",sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{}}
+            graphEdges=[];graphDegrees={};graphNeighbors={};graphFitPending=true
+            graphSim=null;graphDragSaved=null;graphTimer.stop()
+        }else{graphFitPending=false;graphSim=null;graphDragSaved=null;graphTimer.stop()}
+        Qt.callLater(layout)}
     // Tabbing into an off-screen card must also clear the fixed lower toolbar.
     function showCardControl(tile,control){
         if(!visible||dragging||editor.visible||!tile||!control||!control.activeFocus)return
@@ -329,9 +385,277 @@ Rectangle {
         if(t.x*zoom<scroll.contentX || (t.x+t.width)*zoom+page.x>scroll.contentX+width)scroll.contentX=G.clamp(t.x*zoom-30,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
         scroll.returnToBounds()
     }
+    // ——— 关系图：从显式关联 + 正文 [[双链]] 建图，再做力导向布局（确定性的、自动聚成若干关系簇） ———
+    function buildGraph(list){
+        const prev=graphCache
+        let keyStr=""
+        const links=win.dataSet.links||[]
+        for(const link of links)keyStr+=(link.a+"~"+link.b+"~"+(link.kind||"")+";")
+        for(const t of list){
+            keyStr+=t.part.id+"["
+            for(const m of (t.members||[]))keyStr+=(m.body||"").length+","+(m.title||"").length+","+((m.aliases||[]).length)+";"
+            keyStr+="]"
+        }
+        if(prev.ref===win.dataSet&&prev.keys===keyStr)return prev
+        const n=list.length,edges=[],seen={},degrees={}
+        const bySid={},byName={}
+        for(let i=0;i<n;i++){
+            for(const m of (list[i].members||[])){
+                if(m.sid&&bySid[m.sid]===undefined)bySid[m.sid]=i
+                const names=[m.title].concat(Array.isArray(m.aliases)?m.aliases:[],Array.isArray(m.concepts)?m.concepts:[])
+                for(const nm of names){
+                    const k=String(nm||"").trim().toLowerCase()
+                    if(k&&byName[k]===undefined)byName[k]=i
+                }
+            }
+        }
+        const addEdge=(a,b,kind)=>{
+            if(a===undefined||b===undefined||a===b||a<0||b<0)return
+            const lo=Math.min(a,b),hi=Math.max(a,b),k=lo+"-"+hi
+            if(seen[k]!==undefined){
+                const e=edges[seen[k]]
+                if(e.kind==="wiki"&&kind!=="wiki"){e.kind=kind;e.from=a;e.to=b}
+                return
+            }
+            seen[k]=edges.length
+            edges.push({a:lo,b:hi,kind:kind||"legacy",from:a,to:b})
+        }
+        for(const link of links)addEdge(bySid[link.a],bySid[link.b],link.kind||"legacy")
+        const re=/\[\[([^|#\]\n]+)(?:[|#][^\]\n]*)?\]\]/g
+        for(let i=0;i<n;i++){
+            for(const m of (list[i].members||[])){
+                const body=String(m.body||"")
+                if(body.indexOf("[[")>=0){
+                    re.lastIndex=0
+                    let hit
+                    while((hit=re.exec(body))){
+                        const target=byName[hit[1].trim().toLowerCase()]
+                        if(target!==undefined&&target!==i)addEdge(i,target,"wiki")
+                    }
+                }
+                const ct=Array.isArray(m.compareTargets)?m.compareTargets:[]
+                for(const sid of ct)addEdge(i,bySid[sid],"compare")
+            }
+        }
+        const adj=[]
+        for(let i=0;i<n;i++){degrees[list[i].part.id]=0;adj.push([])}
+        for(const e of edges){degrees[list[e.a].part.id]++;degrees[list[e.b].part.id]++;adj[e.a].push(e.b);adj[e.b].push(e.a)}
+        const neighbors={}
+        for(let i=0;i<n;i++){
+            const set={}
+            const add=j=>{for(const m of (list[j].members||[]))if(m.sid)set[m.sid]=true}
+            add(i)
+            for(const j of adj[i])add(j)
+            neighbors[list[i].part.id]={sids:Object.keys(set),adjacent:adj[i].map(j=>list[j].part.id)}
+        }
+        const cache={ref:win.dataSet,keys:keyStr,sig:keyStr+"#"+edges.map(e=>e.a+"-"+e.b+"-"+e.kind).join(","),layoutSig:prev.layoutSig||"",pos:prev.pos||{},edges:edges,degrees:degrees,neighbors:neighbors,adj:adj}
+        graphCache=cache
+        return cache
+    }
+    // ——— 关系图物理模拟：参考 Obsidian / Logseq 的力导向图 ——
+    // 库仑斥力 + 连线弹簧 + 向心引力 + 速度阻尼（保留动量 → 惯性滑动）+ 标签矩形碰撞（保证文字不重叠）。
+    function graphSetup(list){
+        const g=buildGraph(list)
+        graphEdges=g.edges||[]
+        graphDegrees=g.degrees||{}
+        graphNeighbors=g.neighbors||{}
+        const old=graphSim
+        const n=list.length,nodes=[],byId={}
+        let cx=0,cy=0,cnt=0
+        for(const t of list){const p=g.pos[t.part.id];if(p){cx+=p.x;cy+=p.y;cnt++}}
+        const centerX=cnt?cx/cnt:260,centerY=cnt?cy/cnt:200
+        const seedR=Math.max(130,52*Math.sqrt(Math.max(1,n)))
+        let resized=false
+        for(let i=0;i<n;i++){
+            const t=list[i],id=t.part.id,w=Math.max(24,t.width),h=Math.max(20,t.height)
+            const prev=old?old.byId[id]:null
+            if(prev){
+                if(Math.abs(prev.w-w)>0.5||Math.abs(prev.h-h)>0.5)resized=true
+                const node={id:id,x:prev.x,y:prev.y,vx:prev.vx,vy:prev.vy,w:w,h:h,fx:prev.fx,fy:prev.fy}
+                nodes.push(node);byId[id]=node
+            }else{
+                const p=g.pos[id]
+                const ang=i*2.399963,rr=seedR*Math.sqrt((i+.5)/Math.max(1,n))
+                const pin=!!(graphPins[id]&&p)
+                const node={id:id,x:p?p.x:centerX+Math.cos(ang)*rr,y:p?p.y:centerY+Math.sin(ang)*rr,vx:0,vy:0,w:w,h:h,fx:pin?p.x:null,fy:pin?p.y:null}
+                nodes.push(node);byId[id]=node
+            }
+        }
+        const fresh=!old
+        const structural=!old||old.n!==n||old.sig!==g.sig
+        graphSim={nodes:nodes,byId:byId,alpha:fresh?1:0,sig:g.sig,n:n,centerX:centerX,centerY:centerY,edges:g.edges||[],frame:0}
+        return {fresh:fresh,structural:structural,resized:resized}
+    }
+    function graphRest(a,b){return Math.max(110,Math.min(250,(a.w+b.w)/2*0.9+34))}
+    function graphCollidePass(nodes,strength){
+        let moved=false
+        const n=nodes.length,padX=12,padY=8
+        for(let i=0;i<n;i++){
+            const a=nodes[i]
+            for(let j=i+1;j<n;j++){
+                const b=nodes[j]
+                const dx=a.x-b.x,dy=a.y-b.y
+                const ox=(a.w+b.w)/2+padX-Math.abs(dx)
+                if(ox<=0)continue
+                const oy=(a.h+b.h)/2+padY-Math.abs(dy)
+                if(oy<=0)continue
+                const af=a.fx===null||a.fx===undefined,bf=b.fx===null||b.fx===undefined
+                if(!af&&!bf)continue
+                moved=true
+                if(ox<oy){
+                    const s=dx>0?1:dx<0?-1:((i+j)%2?1:-1)
+                    const ma=af?1:0,mb=bf?1:0,share=ox/(ma+mb)
+                    if(ma){a.x+=s*share*strength;a.vx+=s*share*0.16*strength}
+                    if(mb){b.x-=s*share*strength;b.vx-=s*share*0.16*strength}
+                }else{
+                    const s=dy>0?1:dy<0?-1:((i+j)%2?1:-1)
+                    const ma=af?1:0,mb=bf?1:0,share=oy/(ma+mb)
+                    if(ma){a.y+=s*share*strength;a.vy+=s*share*0.16*strength}
+                    if(mb){b.y-=s*share*strength;b.vy-=s*share*0.16*strength}
+                }
+            }
+        }
+        return moved
+    }
+    function graphIntegrate(){
+        const sim=graphSim;if(!sim)return
+        const nodes=sim.nodes,n=nodes.length,alpha=sim.alpha
+        if(!n){sim.alpha=0;return}
+        const kRep=5400
+        for(let i=0;i<n;i++){
+            const a=nodes[i]
+            for(let j=i+1;j<n;j++){
+                const b=nodes[j]
+                let dx=a.x-b.x,dy=a.y-b.y
+                let d2=dx*dx+dy*dy
+                if(d2<1){dx=(i-j)*0.5+0.1;dy=(i+j+1)*0.3;d2=dx*dx+dy*dy}
+                const d=Math.sqrt(d2)
+                const f=kRep*alpha/((d2+60)*d)
+                const fx=dx*f,fy=dy*f
+                if(a.fx===null){a.vx+=fx;a.vy+=fy}
+                if(b.fx===null){b.vx-=fx;b.vy-=fy}
+            }
+        }
+        for(const e of sim.edges){
+            const a=nodes[e.a],b=nodes[e.b]
+            if(!a||!b)continue
+            const dx=b.x-a.x,dy=b.y-a.y
+            const d=Math.max(1,Math.sqrt(dx*dx+dy*dy))
+            const f=(d-graphRest(a,b))*0.032*alpha
+            const fx=dx/d*f,fy=dy/d*f
+            if(a.fx===null){a.vx+=fx*0.5;a.vy+=fy*0.5}
+            if(b.fx===null){b.vx-=fx*0.5;b.vy-=fy*0.5}
+        }
+        for(const a of nodes){
+            if(a.fx!==null)continue
+            a.vx+=(sim.centerX-a.x)*0.0045*alpha
+            a.vy+=(sim.centerY-a.y)*0.0045*alpha
+        }
+        const damping=0.88
+        for(const a of nodes){
+            if(a.fx!==null){a.x=a.fx;a.y=a.fy;a.vx=0;a.vy=0;continue}
+            a.vx*=damping;a.vy*=damping
+            const sp=Math.sqrt(a.vx*a.vx+a.vy*a.vy)
+            if(sp>32){a.vx=a.vx/sp*32;a.vy=a.vy/sp*32}
+            a.x+=a.vx;a.y+=a.vy
+        }
+        graphCollidePass(nodes,0.5)
+        graphCollidePass(nodes,0.5)
+        sim.alpha*=0.984
+        if(sim.alpha<0.0005)sim.alpha=0
+    }
+    function graphBounds(){
+        const list=tiles()
+        let right=4,bottom=4,minX=Infinity,minY=Infinity
+        for(const t of list){
+            right=Math.max(right,t.x+t.width);bottom=Math.max(bottom,t.y+t.height)
+            minX=Math.min(minX,t.x);minY=Math.min(minY,t.y)
+        }
+        if(minX===Infinity)minX=0
+        if(minY===Infinity)minY=0
+        desk.minX=minX;desk.minY=minY;maxX=right;maxY=bottom
+    }
+    function graphApply(withBounds){
+        const sim=graphSim;if(!sim)return
+        const list=tiles(),cache=graphCache
+        for(const t of list){
+            const nd=sim.byId[t.part.id]
+            if(!nd)continue
+            t.homeX=nd.x;t.homeY=nd.y;t.x=nd.x;t.y=nd.y
+            if(cache&&cache.pos)cache.pos[nd.id]={x:nd.x,y:nd.y}
+        }
+        if(withBounds!==false)graphBounds()
+        lines.requestPaint()
+    }
+    function graphRun(alpha){
+        const sim=graphSim;if(!sim)return
+        if(alpha!==undefined)sim.alpha=Math.max(sim.alpha,alpha)
+        if(win.reduced){sim.alpha=0;return}
+        if(sim.alpha>0&&!graphTimer.running)graphTimer.start()
+    }
+    function graphSettle(){
+        const sim=graphSim;if(!sim)return
+        // 静止时只做碰撞弛豫（直到没有重叠），确保标签文字互不重叠。
+        for(let k=0;k<160;k++){if(!graphCollidePass(sim.nodes,1))break}
+        for(const a of sim.nodes){a.vx=0;a.vy=0}
+        sim.alpha=0
+        graphApply(true)
+        graphTimer.stop()
+    }
+    function graphRunning(){return graphTimer.running}
+    function graphTick(){
+        const sim=graphSim
+        if(!win.graph||!sim||!visible){graphTimer.stop();return}
+        sim.frame=(sim.frame||0)+1
+        graphIntegrate()
+        graphApply(false)
+        if(sim.frame%10===0)graphBounds()
+        if(sim.alpha<0.012&&!desk.dragging)graphSettle()
+    }
+    // 两个固定节点重叠时释放较早固定的那个，避免手工拖放导致文字叠在一起。
+    function graphReleaseFixedOverlaps(keepId){
+        const sim=graphSim;if(!sim)return
+        const nodes=sim.nodes
+        for(let i=0;i<nodes.length;i++){
+            const a=nodes[i]
+            if(a.fx===null)continue
+            for(let j=i+1;j<nodes.length;j++){
+                const b=nodes[j]
+                if(b.fx===null)continue
+                const ox=(a.w+b.w)/2+12-Math.abs(a.x-b.x),oy=(a.h+b.h)/2+8-Math.abs(a.y-b.y)
+                if(ox>0&&oy>0){
+                    const victim=a.id===keepId?b:a
+                    victim.fx=null;victim.fy=null
+                    delete graphPins[victim.id]
+                }
+            }
+        }
+    }
     function layout(){
         if(dragging || frameDrag || page.width<100)return
-        let list=tiles(),bounds=G.place(list,page.width,win.advanced,win.advanced&&win.scatter)
+        let list=tiles(),bounds
+        if(win.graph){
+            G.place(list,page.width,true,false)
+            const fs=graphSetup(list)
+            if(fs.fresh){
+                // 同步预热到稳定结构（打开即有完整布局，fit 才准确），再以很小的 alpha 让节点带惯性轻微收敛
+                const warm=Math.min(340,210+5*list.length)
+                for(let k=0;k<warm&&graphSim.alpha>0.01;k++)graphIntegrate()
+                for(const nd of graphSim.nodes){nd.vx*=0.15;nd.vy*=0.15}
+                graphCollidePass(graphSim.nodes,0.8);graphCollidePass(graphSim.nodes,0.8)
+                graphSim.alpha=win.reduced?0:0.07
+                graphApply(false)
+                if(win.reduced)graphSettle();else graphRun()
+            }else{
+                if(fs.structural||fs.resized)graphRun(0.45)
+                graphApply(false)
+                if(graphSim.alpha>0&&!win.reduced)graphRun()
+            }
+            let right=4,bottom=4
+            for(const t of list){right=Math.max(right,t.x+t.width);bottom=Math.max(bottom,t.y+t.height)}
+            bounds={right:right,bottom:bottom}
+        }else{
+        bounds=G.place(list,page.width,win.advanced,win.advanced&&win.scatter)
         if(skipNextSettle){
             if(win.advanced&&list.length>1){
                 let overlapping=false
@@ -360,6 +684,7 @@ Rectangle {
                 bounds.right=Math.max(bounds.right,t.x+t.width);bounds.bottom=Math.max(bounds.bottom,t.y+t.height)
             }
         }
+        }
         routes=knowledge&&win.dataSet.links.length?(author.run("routes",[rects(list),win.dataSet.links])||[]):[]
         generation++
         for(let i=0;i<areas.count;i++){
@@ -376,7 +701,7 @@ Rectangle {
         if(minY===Infinity)minY=0
         desk.minX=minX;desk.minY=minY
         maxY=bounds.bottom;maxX=bounds.right
-        if(skipNextSettle){
+        if(skipNextSettle||win.graph){
             previous={}
             skipNextSettle=false
         }else{
@@ -384,6 +709,7 @@ Rectangle {
             previous={}
         }
         lines.requestPaint()
+        if(win.graph&&graphFitPending){graphFitPending=false;Qt.callLater(fit)}
     }
     function snapshot(){
         let result={}
@@ -398,6 +724,16 @@ Rectangle {
         if(preMerge){preMerge=null;requestFxPaint()}
         if(dragging){
             let t=dragging
+            // 关系图拖动被取消：恢复被拖节点的位置/固定状态，让模拟重新收敛。
+            if(win.graph&&graphDragSaved&&graphSim){
+                for(const s of graphDragSaved){
+                    const nd=graphSim.byId[s.id]
+                    if(!nd)continue
+                    nd.x=s.x;nd.y=s.y;nd.fx=s.fx;nd.fy=s.fy;nd.vx=s.vx;nd.vy=s.vy
+                }
+                graphDragSaved=null
+                graphRun(0.25)
+            }
             snapshot();dragging=null
             layout()
         }
@@ -405,6 +741,28 @@ Rectangle {
     function commit(action,args){
         snapshot()
         if(action==="move"||action==="batch"){skipNextSettle=true;previous={}}
+        // 关系图中拖动节点：记住手工位置并固定该节点，其它节点带惯性重新收敛。
+        if(win.graph&&graphSim){
+            const pins=[]
+            if(action==="move"&&args&&args.id)pins.push({id:args.id,x:args.x,y:args.y})
+            else if(action==="batch"&&args&&Array.isArray(args.list))for(const it of args.list)pins.push({id:it.id,x:it.x,y:it.y})
+            if(pins.length){
+                for(const p of pins){
+                    graphPins[p.id]=true
+                    const nd=graphSim.byId[p.id]
+                    if(nd){nd.x=p.x;nd.y=p.y;nd.fx=p.x;nd.fy=p.y;nd.vx=0;nd.vy=0}
+                    if(graphCache&&graphCache.pos)graphCache.pos[p.id]={x:p.x,y:p.y}
+                }
+                graphReleaseFixedOverlaps(pins[pins.length-1].id)
+                graphDragSaved=null
+                graphRun(0.26)
+            }
+        }else if(win.graph&&graphCache&&graphCache.pos){
+            if(action==="move"&&args&&args.id){graphCache.pos[args.id]={x:args.x,y:args.y};graphPins[args.id]=true}
+            else if(action==="batch"&&args&&Array.isArray(args.list)){
+                for(const it of args.list){graphCache.pos[it.id]={x:it.x,y:it.y};graphPins[it.id]=true}
+            }
+        }
         candidate=null;rowHit=null;dropFrame="";dragging=null;moving=[];frameDrag=null
         if(preMerge){preMerge=null;requestFxPaint()}
         store.apply(action,args)
@@ -435,6 +793,7 @@ Rectangle {
     Component.onCompleted:syncStackModel()
     onGroupsChanged: {if(!groups.some(g=>g.some(p=>p.id===selected)))selected="";rowHit=null;dropFrame="";candidate=null;dragging=null;wire=null;moving=[];frameDrag=null;multi=multi.filter(id=>groups.some(g=>g[0].id===id));const structural=syncStackModel();if(skipNextSettle)Qt.callLater(layout);else{Qt.callLater(layout);if(structural)polish.restart()}}
     Timer{id:polish;interval:40;onTriggered:desk.layout()}
+    Timer{id:graphTimer;interval:16;repeat:true;running:false;onTriggered:desk.graphTick()}
     Timer{id:mergeTimer;interval:16;repeat:true;onTriggered:{
         if(desk.mergeTrace&&Date.now()-desk.mergeTrace.start>=(desk.mergeTrace.duration||720)){desk.mergeTrace=null;stop()}
         requestFxPaint()
@@ -450,6 +809,7 @@ Rectangle {
         target:win
         function onAdvancedChanged(){desk.reset()}
         function onScatterChanged(){desk.reset()}
+        function onGraphChanged(){desk.reset()}
         function onDarkChanged(){lines.requestPaint()}
         function onReducedChanged(){if(win.reduced)for(let t of desk.tiles())t.stop()}
         function onActiveChanged(){if(!win.active){desk.space=false;desk.cancel()}}
@@ -549,7 +909,32 @@ Rectangle {
                     let c=getContext("2d");c.reset();c.strokeStyle=win.dark?"#737373":"#92a69a";c.lineWidth=1.35
                     c.scale(desk.zoom,desk.zoom);c.translate(-lines.x,-lines.y)
                     let list=desk.tiles()
-                    if(desk.knowledge&&!desk.dragging)for(let r of desk.routes){
+                    if(desk.graph){
+                        // 关系图：按显式关联 / 正文双链在节点之间画线；选中节点时相关连线高亮。
+                        const sel=desk.selected,dim=desk.light.length>0
+                        for(const e of desk.graphEdges){
+                            const ai=e.from!==undefined?e.from:e.a,bi=e.to!==undefined?e.to:e.b
+                            const a=list[ai],b=list[bi]
+                            if(!a||!b)continue
+                            const ax=a.x+13,ay=a.y+a.height/2,bx=b.x+13,by=b.y+b.height/2
+                            const hot=!!sel&&(a.members.some(p=>p.id===sel)||b.members.some(p=>p.id===sel))
+                            const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy)||1
+                            const bend=(e.a<e.b?1:-1)*Math.min(20,len*0.09)
+                            const cx=(ax+bx)/2-dy/len*bend,cy=(ay+by)/2+dx/len*bend
+                            c.globalAlpha=dim?(hot?1:.13):(e.kind==="wiki"||e.kind==="compare"?.7:.85)
+                            c.strokeStyle=hot?win.accent:(win.dark?"#7b838d":"#aeb4aa")
+                            c.lineWidth=hot?1.9:(e.kind==="wiki"?1.1:1.25)
+                            c.beginPath();c.moveTo(ax,ay);c.quadraticCurveTo(cx,cy,bx,by);c.stroke()
+                            if(e.kind==="hierarchy"||e.kind==="derive"){
+                                const tx=bx-cx,ty=by-cy,tl=Math.hypot(tx,ty)||1,ux=tx/tl,uy=ty/tl
+                                const px=bx-ux*11,py=by-uy*11
+                                c.fillStyle=hot?win.accent:(win.dark?"#8f98a3":"#9aa197")
+                                c.beginPath();c.moveTo(px+ux*5,py+uy*5);c.lineTo(px-uy*3.4,py+ux*3.4);c.lineTo(px+uy*3.4,py-ux*3.4);c.closePath();c.fill()
+                            }
+                        }
+                        c.globalAlpha=1
+                    }
+                    else if(desk.knowledge&&!desk.dragging)for(let r of desk.routes){
                         let path=r.commands
                         let lit=desk.light.includes(r.a)||desk.light.includes(r.b)
                         c.globalAlpha=desk.light.length&&!lit?.18:1
@@ -743,14 +1128,14 @@ Rectangle {
     Row {
         id:modeSwitch;visible:win.advanced&&!editor.docked;spacing:4;x:16;y:15
         Repeater{
-            model:["知识梳理","散点整理"]
+            model:testing?["知识梳理","散点整理"]:["知识梳理","关系图","长条重排"]
             Tool{
-                objectName:current?"activeCanvas":"switchCanvas"
-                readonly property bool current:win.scatter===(index===1)
-                text:modelData;hint:"切换到"+text;size:12;height:28;inset:10
+                objectName:current?"activeCanvas":(index===2?"toStripView":"switchCanvas")
+                readonly property bool current:index<2&&(index===1?(win.scatter||win.graph):(!win.scatter&&!win.graph))
+                text:modelData;hint:index===2?"切换到一维长条重排视图":"切换到"+text;size:12;height:28;inset:10
                 tint:current?"white":win.graphite;Accessible.checked:current
                 fill:current?(win.dark?"#335c94":"#355f56"):win.card
-                onClicked:if(!current)win.switchCanvas(index?"scatter":"knowledge")
+                onClicked:if(index===2)win.setBoardView("strip");else if(!current)win.switchCanvas(index?(testing?"scatter":"graph"):"knowledge")
             }
         }
     }
@@ -771,7 +1156,7 @@ Rectangle {
                     }
                     Text{visible:!desk.staged.length;text:"暂无待选卡片";font.pixelSize:12;color:win.muted;anchors.horizontalCenter:parent.horizontalCenter;topPadding:12;bottomPadding:8}
                     Repeater {model:desk.staged
-                        Tool{id:stagedCard;objectName:"stage-"+modelData.id;Accessible.name:text;text:modelData.placementTitle;aligned:true;width:180;implicitHeight:51;symbol:"plus"
+                        Tool{id:stagedCard;objectName:"stage-"+modelData.id;Accessible.name:text;text:modelData.placementTitle;aligned:true;width:shelfList.width;implicitHeight:51;symbol:"plus"
                             property var area:win.dataSet.frames.find(f=>f.memberIds.includes(modelData.id))
                             readonly property color zoneColor:area?(desk.colors[area.color]||desk.colors.blue):"transparent"
                             fill:area?Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,win.dark?.22:.25):"transparent"
@@ -780,7 +1165,7 @@ Rectangle {
                             Rectangle{visible:!!area;anchors.fill:parent;radius:7;color:"transparent";border.width:1.5;border.color:Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,.72)}
                             Rectangle{visible:!!area;x:0;y:0;width:4;height:parent.height;color:zoneColor}
                             Row{
-                                x:35;y:27;spacing:4;width:137
+                                x:35;y:27;spacing:4;width:Math.max(80,stagedCard.width-43)
                                 Rectangle{
                                     visible:!!stagedCard.area;height:16;radius:4
                                     color:Qt.rgba(stagedCard.zoneColor.r,stagedCard.zoneColor.g,stagedCard.zoneColor.b,win.dark?.3:.32)
@@ -788,7 +1173,7 @@ Rectangle {
                                     Text{id:areaPill;anchors.centerIn:parent;text:stagedCard.area?.title||"";font.pixelSize:10;color:win.ink;textFormat:Text.PlainText}
                                 }
                                 Text{
-                                    width:137-(stagedCard.area?Math.min(64,areaPill.implicitWidth+12)+4:0)
+                                    width:Math.max(80,stagedCard.width-43)-(stagedCard.area?Math.min(64,areaPill.implicitWidth+12)+4:0)
                                     font.pixelSize:12;color:win.muted;elide:Text.ElideRight;textFormat:Text.PlainText
                                     text:(modelData.body||"").replace(/\s+/g," ")
                                 }
@@ -840,7 +1225,7 @@ Rectangle {
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"spotlight";visible:win.advanced;symbol:"t-spotlight";hint:"脉络聚光";Accessible.checked:desk.spotlight;tint:desk.spotlight?"#84b7ff":"#e3eaeb";fill:hovered||desk.spotlight?"#455359":"transparent";onClicked:desk.spotlight=!desk.spotlight}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:testing&&win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"cluster";visible:desk.knowledge;symbol:"t-cluster";hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
-            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.graph?"重新布局":win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;visible:win.advanced;symbol:"t-fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
         }
     }

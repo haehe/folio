@@ -1,0 +1,916 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// 一维「长条重排」主视图：恒定字号纵向卡片列表 + 抽出换位 + 暂存栏 + 可折叠分段条。
+// 顺序、分段与暂存状态按文档保存在 views 设置（"strip-<docId>"），不改写文档 Markdown。
+Rectangle {
+    id:strip
+    objectName:"stripView"
+    color:win.canvas;clip:true;focus:true
+
+    property bool dense: prefs.stripCompact
+    property string query:""
+    property string selected:""
+    property bool trayOpen:false
+    property var orderState:[]     // [{t:"card",id} | {t:"seg",id,title,collapsed}]
+    property var holdState:[]      // 暂存栏中的卡片 id
+    property var viewModel:[]      // 当前可见行 [{kind:"card"|"seg",id,key,...}]
+    property bool loaded:false
+    property string docId:""
+    property string editingSeg:""
+    property string pendingSegId:""
+    property string sortMode:"manual"
+    readonly property var sortOptions:[
+        {key:"manual",label:"手动顺序"},
+        {key:"created_desc",label:"加入时间（新→旧）"},
+        {key:"created_asc",label:"加入时间（旧→新）"},
+        {key:"updated_desc",label:"最近修改"},
+        {key:"lines_desc",label:"文件行数（多→少）"},
+        {key:"lines_asc",label:"文件行数（少→多）"},
+        {key:"title_asc",label:"标题（A→Z）"}
+    ]
+    // 拖拽状态
+    property bool dragging:false
+    property string dragSource:""  // "list" | "tray"
+    property string dragKind:""    // "card" | "seg"
+    property string dragId:""
+    property string dragKey:""
+    property string dragTitle:""
+    property int dropSlot:-1
+    property int dropTarget:-1
+    property real dropY:0
+    property bool dropTray:false
+    property real pointerX:0
+    property real pointerY:0
+    // 卡片 id -> part 字典（避免每个委托绑定里 O(n) 扫描文档条目，长文档下数据变化时不再 O(n²)）。
+    property var partsById:({})
+
+    readonly property bool searchActive: query.trim().length>0
+    readonly property bool dropLineShown: dropLine.visible
+    readonly property bool dropZoneShown: trayDropZone.visible
+
+    function refreshParts(){
+        const map={},items=win.dataSet.items||[]
+        for(let i=0;i<items.length;i++)map[items[i].id]=items[i]
+        partsById=map
+    }
+    function partOf(id){return partsById[id]||null}
+    // 含公式/双链/Markdown 强调等富文本时才走 Content 渲染，普通纯文本走轻量 Text。
+    function hasRich(s){return /\$|\[\[|`|\*\*|__|!\[/.test(String(s||""))}
+    function filteredIds(){
+        const s={};const list=win.filtered||[]
+        for(const p of list)s[p.id]=true
+        return s
+    }
+    function partTitle(p){return p?(p.placementTitle||p.title||""):""}
+    function matches(p,q){
+        if(!p)return false
+        const kindLabel=({text:"笔记",concept:"概念",compare:"对比",formula:"公式",image:"图像",excerpt:"摘录"})[p.kind]||"笔记"
+        const text=String(p.title||"")+"\n"+String(p.body||"")+"\n"+(p.tags||[]).join(" ")+"\n"+kindLabel+" "+String(p.placementTitle||"")
+        return text.toLowerCase().includes(q)
+    }
+    function sectionCount(i){
+        let n=0
+        for(let j=i+1;j<orderState.length&&orderState[j].t!=="seg";j++)if(orderState[j].t==="card")n++
+        return n
+    }
+    function entrySig(m){
+        return m.kind==="seg"?("S\u001f"+m.key+"\u001f"+m.title+"\u001f"+(m.collapsed?1:0)+"\u001f"+m.count):("C\u001f"+m.key+"\u001f"+m.id)
+    }
+    function rebuild(){
+        const q=query.trim().toLowerCase(),out=[]
+        if(q){
+            for(const e of orderState){
+                if(e.t!=="card")continue
+                const p=partOf(e.id)
+                if(p&&matches(p,q))out.push({kind:"card",id:e.id,key:"card:"+e.id,ord:-1})
+            }
+        }else{
+            const fids=filteredIds()
+            let collapsed=false
+            for(let i=0;i<orderState.length;i++){
+                const e=orderState[i]
+                if(e.t==="seg"){
+                    collapsed=!!e.collapsed
+                    out.push({kind:"seg",id:e.id,key:"seg:"+i,title:e.title,collapsed:collapsed,count:sectionCount(i),ord:i})
+                    continue
+                }
+                if(collapsed||holdState.includes(e.id))continue
+                if(!fids[e.id])continue
+                out.push({kind:"card",id:e.id,key:"card:"+e.id,ord:i})
+            }
+        }
+        const nextSig=out.map(entrySig).join("\u001e")
+        const prevSig=viewModel.map(entrySig).join("\u001e")
+        if(nextSig!==prevSig)viewModel=out
+    }
+    function save(){
+        if(testing||!docId)return
+        views.setValue("strip-"+docId,JSON.stringify({order:orderState,hold:holdState,sort:sortMode}))
+        win.stripRevision++
+    }
+    function flushOrder(){
+        if(testing||!loaded||!docId)return
+        save()
+    }
+    function commit(){save();rebuild()}
+
+    function load(){
+        if(!win.ready||testing)return
+        refreshParts()
+        docId=win.dataSet.id;loaded=false;editingSeg="";pendingSegId=""
+        const raw=testing?"":views.value("strip-"+docId,"")
+        let saved=null
+        try{saved=raw?JSON.parse(raw):null}catch(e){saved=null}
+        const items=win.dataSet.items||[]
+        const idSet={};for(const p of items)idSet[p.id]=true
+        const order=[],seen={}
+        if(saved&&Array.isArray(saved.order)){
+            for(const e of saved.order){
+                if(!e||!e.t)continue
+                if(e.t==="card"&&idSet[e.id]&&!seen[e.id]){seen[e.id]=true;order.push({t:"card",id:e.id})}
+                else if(e.t==="seg"&&e.id)order.push({t:"seg",id:String(e.id),title:String(e.title||"未命名分段"),collapsed:!!e.collapsed})
+            }
+        }
+        // 初始排序继承文档内已有卡片顺序；未入列的新卡片（含连续摘录新增卡）按序追加。
+        for(const p of items)if(!seen[p.id]){seen[p.id]=true;order.push({t:"card",id:p.id})}
+        const hold=(saved&&Array.isArray(saved.hold)?saved.hold:[]).filter(id=>idSet[id]&&!seen[id])
+        orderState=order;holdState=hold;trayOpen=hold.length>0
+        const savedSort=saved&&typeof saved.sort==="string"?saved.sort:"manual"
+        sortMode=sortOptions.some(o=>o.key===savedSort)?savedSort:"manual"
+        loaded=true
+        if(selected&&!idSet[selected])selected=""
+        viewModel=[];rebuild()
+    }
+    function sync(){
+        if(!win.ready||testing)return
+        const cur=win.dataSet.id
+        if(!loaded||cur!==docId){load();return}
+        refreshParts()
+        const items=win.dataSet.items||[]
+        const idSet={};for(const p of items)idSet[p.id]=true
+        let changed=false
+        const next=[]
+        for(const e of orderState){
+            if(e.t==="seg"){next.push(e);continue}
+            if(idSet[e.id])next.push(e);else changed=true
+        }
+        const placed={};for(const e of next)if(e.t==="card")placed[e.id]=true
+        for(const p of items){
+            if(placed[p.id])continue
+            placed[p.id]=true;changed=true
+            let ins=next.length
+            if(pendingSegId){
+                const si=next.findIndex(e=>e.t==="seg"&&e.id===pendingSegId)
+                if(si>=0){ins=si+1;pendingSegId=""}
+            }
+            next.splice(ins,0,{t:"card",id:p.id})
+        }
+        if(pendingSegId&&!next.some(e=>e.t==="seg"&&e.id===pendingSegId))pendingSegId=""
+        const hold=holdState.filter(id=>idSet[id]&&!placed[id])
+        if(hold.length!==holdState.length)changed=true
+        if(changed){
+            orderState=next;holdState=hold
+            if(!hold.length)trayOpen=false
+            save()
+        }
+        if(changed||searchActive||(!viewModel.length&&next.length))rebuild()
+        if(selected&&!idSet[selected])selected=""
+    }
+
+    // ——— 选中 / 打开编辑 ———
+    function selectCard(id){
+        if(!id)return
+        selected=id
+        Qt.callLater(()=>scrollToKey("card:"+id))
+        openCard(id)
+    }
+    function openCard(id){
+        const p=partOf(id)
+        if(!p)return
+        if(editor.visible&&editor.pageOpen&&editor.pid===id)return
+        win.edit(p)
+    }
+    function setQuery(text){
+        query=String(text||"")
+        rebuild()
+        if(searchActive&&viewModel.length){
+            selected=viewModel[0].id
+            const key=viewModel[0].key
+            Qt.callLater(()=>scrollToKey(key))
+        }
+    }
+    function scrollToKey(key){
+        const i=viewModel.findIndex(m=>m.key===key)
+        if(i<0)return
+        const it=rowRep.itemAt(i)
+        if(!it)return
+        const maxY=Math.max(0,flick.contentHeight-flick.height)
+        scrollAnim.to=Math.max(0,Math.min(it.y-70,maxY))
+        if(win.reduced)flick.contentY=scrollAnim.to
+        else scrollAnim.restart()
+    }
+    function ensureSelected(){
+        if(!selected)return
+        const i=viewModel.findIndex(m=>m.kind==="card"&&m.id===selected)
+        if(i>=0){const it=rowRep.itemAt(i);if(it&&(it.y<flick.contentY+10||it.y+it.height>flick.contentY+flick.height-20))scrollToKey("card:"+selected)}
+    }
+
+    // ——— 分段条 ———
+    function newSegId(){return "seg-"+Date.now().toString(36)+"-"+Math.floor(Math.random()*46656).toString(36)}
+    function insertSegment(){
+        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
+        const next=orderState.slice()
+        let at=next.length
+        if(selected){const i=next.findIndex(e=>e.t==="card"&&e.id===selected);if(i>=0)at=i+1}
+        next.splice(at,0,seg)
+        orderState=next;editingSeg=seg.id
+        commit()
+        Qt.callLater(()=>scrollToKey("seg:"+at))
+    }
+    function insertSegmentAfter(orderIdx){
+        const seg={t:"seg",id:newSegId(),title:"未命名分段",collapsed:false}
+        const next=orderState.slice()
+        const at=Math.max(0,Math.min(orderIdx+1,next.length))
+        next.splice(at,0,seg)
+        orderState=next;editingSeg=seg.id
+        commit()
+    }
+    function commitSegTitle(id,text){
+        const t=String(text||"").trim()||"未命名分段"
+        const next=orderState.map(e=>e.t==="seg"&&e.id===id?Object.assign({},e,{title:t}):e)
+        orderState=next;editingSeg=""
+        commit()
+    }
+    function toggleSeg(id){
+        const next=orderState.map(e=>e.t==="seg"&&e.id===id?Object.assign({},e,{collapsed:!e.collapsed}):e)
+        orderState=next;commit()
+    }
+    function removeSeg(id){
+        orderState=orderState.filter(e=>!(e.t==="seg"&&e.id===id))
+        if(editingSeg===id)editingSeg=""
+        commit()
+    }
+    function allCollapsed(){
+        const segs=orderState.filter(e=>e.t==="seg")
+        return segs.length>0&&segs.every(e=>e.collapsed)
+    }
+    function toggleAll(){
+        const collapse=!allCollapsed()
+        orderState=orderState.map(e=>e.t==="seg"?Object.assign({},e,{collapsed:collapse}):e)
+        commit()
+    }
+    function quickNewCardAfterSeg(orderIdx){
+        const seg=orderState[orderIdx]
+        if(!seg||seg.t!=="seg")return
+        pendingSegId=seg.id
+        if(seg.collapsed){
+            orderState=orderState.map(e=>e.t==="seg"&&e.id===seg.id?Object.assign({},e,{collapsed:false}):e)
+            commit()
+        }
+        win.edit(null)
+    }
+    // 一键整理（默认按正文行数从多到少排序：行数多的卡片在上方、行数少的在下方）。
+    // 有分段条时只在每个分段内部排序，分段条本身与其他分段的位置不变；同分行数保持原有相对顺序。
+    function lineCountOf(id){
+        const p=partOf(id)
+        return p?String(p.body||"").split("\n").filter(s=>s.trim()).length:0
+    }
+    function applySort(mode){
+        if(!sortOptions.some(o=>o.key===mode))mode="manual"
+        sortMode=mode
+        if(mode==="manual"){save();return}
+        const ts=v=>Date.parse(v)||0
+        const cmp=(a,b)=>{
+            const pa=partOf(a.e.id)||{},pb=partOf(b.e.id)||{}
+            if(mode==="created_desc")return ts(pb.createdAt)-ts(pa.createdAt)||a.i-b.i
+            if(mode==="created_asc")return ts(pa.createdAt)-ts(pb.createdAt)||a.i-b.i
+            if(mode==="updated_desc")return ts(pb.updatedAt||pb.createdAt)-ts(pa.updatedAt||pa.createdAt)||a.i-b.i
+            if(mode==="lines_desc")return lineCountOf(b.e.id)-lineCountOf(a.e.id)||a.i-b.i
+            if(mode==="lines_asc")return lineCountOf(a.e.id)-lineCountOf(b.e.id)||a.i-b.i
+            if(mode==="title_asc")return partTitle(pa).localeCompare(partTitle(pb),"zh-Hans-CN")||a.i-b.i
+            return a.i-b.i
+        }
+        const result=[]
+        let section=[]
+        const flush=()=>{
+            if(!section.length)return
+            section=section.map((e,i)=>({e:e,i:i}))
+                .sort(cmp)
+                .map(x=>x.e)
+            for(const e of section)result.push(e)
+            section=[]
+        }
+        for(const e of orderState){
+            if(e.t==="seg"){flush();result.push(e)}
+            else section.push(e)
+        }
+        flush()
+        orderState=result
+        commit()
+    }
+
+    // ——— 键盘微调：Alt+↑/↓ 上下移动一位（跨分段边界自然进入相邻分段） ———
+    function moveSelected(step){
+        if(!selected)return
+        const i=orderState.findIndex(e=>e.t==="card"&&e.id===selected)
+        if(i<0)return
+        let target=-1
+        for(let j=i+step;j>=0&&j<orderState.length;j+=step)if(orderState[j].t==="card"){target=j;break}
+        if(target<0)return
+        const next=orderState.slice()
+        const entry=next.splice(i,1)[0]
+        next.splice(target,0,entry)
+        orderState=next
+        sortMode="manual"
+        commit()
+        Qt.callLater(()=>scrollToKey("card:"+selected))
+    }
+    function stepSelection(step){
+        if(!selected){
+            for(let i=0;i<viewModel.length;i++)if(viewModel[i].kind==="card"){chooseOnly(viewModel[i].id);return}
+            return
+        }
+        const cur=viewModel.findIndex(m=>m.kind==="card"&&m.id===selected)
+        if(cur<0){ensureSelected();return}
+        let n=cur+step
+        while(n>=0&&n<viewModel.length&&viewModel[n].kind!=="card")n+=step
+        if(n<0||n>=viewModel.length)return
+        chooseOnly(viewModel[n].id)
+    }
+    function chooseOnly(id){selected=id;Qt.callLater(()=>scrollToKey("card:"+id))}
+
+    // ——— 拖拽：抽出换位 / 分段移动 / 暂存栏 ———
+    function sceneToLocal(p){return strip.mapFromItem(win.contentItem,p.x,p.y)}
+    function beginDrag(kind,id,key,title,trayStart,scenePos){
+        const p=sceneToLocal(scenePos)
+        pointerX=p.x;pointerY=p.y
+        dragging=true;dragKind=kind;dragId=id;dragKey=String(key||"");dragTitle=title||""
+        dragSource=kind==="seg"?"list":(trayStart?"tray":"list")
+        dropSlot=-1;dropTarget=-1;dropTray=false
+        updateDrag(p)
+        autoScroll.restart()
+    }
+    function moveDrag(scenePos){
+        if(!dragging)return
+        const p=sceneToLocal(scenePos)
+        pointerX=p.x;pointerY=p.y
+        updateDrag(p)
+    }
+    function updateDrag(p){
+        if(!dragging)return
+        const inTray=p.y>header.height&&p.x>strip.width-190
+        const inList=p.y>=flick.y-24&&p.y<=flick.y+flick.height+24
+        const viewY=p.y-flick.y+flick.contentY-rows.y
+        const refs=[]
+        for(let i=0;i<viewModel.length;i++){
+            const m=viewModel[i]
+            if(dragKind==="card"&&m.kind==="card"&&m.id===dragId)continue
+            if(dragKind==="seg"&&m.kind==="seg"&&m.key===dragKey)continue
+            const it=rowRep.itemAt(i)
+            if(!it)continue
+            refs.push({idx:m.kind==="seg"?m.ord:m.ord,y:it.y,h:it.height})
+        }
+        // 拖出到暂存栏（仅列表中的卡片/分段可暂存；暂存栏里的卡片拖回列表）
+        if(dragSource==="list"&&inTray){
+            dropTray=true;dropSlot=-1;dropTarget=-1
+            dropLine.visible=false
+            return
+        }
+        dropTray=false
+        if(!inList){
+            dropSlot=-1;dropTarget=-1;dropLine.visible=false
+            return
+        }
+        let k=refs.length
+        for(let i=0;i<refs.length;i++)if(viewY<refs[i].y+refs[i].h/2){k=i;break}
+        let target
+        if(!refs.length)target=orderState.length
+        else if(k===0)target=refs[0].idx
+        else if(k>=refs.length)target=refs[refs.length-1].idx+1
+        else target=refs[k].idx
+        let ly
+        if(!refs.length)ly=8
+        else if(k===0)ly=Math.max(0,refs[0].y-5)
+        else if(k>=refs.length)ly=refs[refs.length-1].y+refs[refs.length-1].h+3
+        else ly=(refs[k-1].y+refs[k-1].h+refs[k].y)/2
+        dropSlot=k;dropTarget=target;dropY=ly
+        dropLine.x=rows.x
+        dropLine.width=rows.width
+        dropLine.y=flick.y+rows.y+ly-flick.contentY
+        dropLine.visible=dropLine.y>flick.y+2&&dropLine.y<flick.y+flick.height-2
+    }
+    function expandForInsertion(ins){
+        let si=-1
+        for(let i=Math.min(ins-1,orderState.length-1);i>=0;i--)if(orderState[i].t==="seg"){si=i;break}
+        if(si>=0&&orderState[si].collapsed){
+            const next=orderState.slice()
+            next[si]=Object.assign({},next[si],{collapsed:false})
+            orderState=next
+        }
+    }
+    function endDrag(scenePos){
+        if(!dragging)return
+        const p=sceneToLocal(scenePos)
+        pointerX=p.x;pointerY=p.y
+        updateDrag(p)
+        autoScroll.stop()
+        const src=dragSource,kind=dragKind,id=dragId
+        const wantTray=dropTray,slot=dropSlot,target=dropTarget
+        dragging=false;dragSource="";dragKind="";dragId="";dragKey="";dragTitle=""
+        dropSlot=-1;dropTarget=-1;dropTray=false;dropLine.visible=false
+        if(src==="tray"){
+            if(slot>=0&&target>=0){
+                const next=orderState.slice()
+                const ins=Math.max(0,Math.min(target,next.length))
+                next.splice(ins,0,{t:"card",id:id})
+                orderState=next
+                holdState=holdState.filter(x=>x!==id)
+                expandForInsertion(ins)
+                if(!holdState.length)trayOpen=false
+                sortMode="manual"
+                commit()
+                selected=id
+            }
+            return
+        }
+        if(kind==="seg"){
+            if(slot<0||target<0)return
+            const from=orderState.findIndex(e=>e.t==="seg"&&e.id===id)
+            if(from<0)return
+            const next=orderState.slice()
+            const entry=next.splice(from,1)[0]
+            let ins=target
+            if(from<ins)ins--
+            ins=Math.max(0,Math.min(ins,next.length))
+            next.splice(ins,0,entry)
+            orderState=next
+            sortMode="manual"
+            commit()
+            return
+        }
+        const from=orderState.findIndex(e=>e.t==="card"&&e.id===id)
+        if(from<0)return
+        if(wantTray){
+            const next=orderState.slice()
+            next.splice(from,1)
+            orderState=next
+            holdState=holdState.filter(x=>x!==id).concat([id])
+            trayOpen=true
+            if(selected===id)selected=""
+            sortMode="manual"
+            commit()
+            return
+        }
+        if(slot<0||target<0)return
+        const next=orderState.slice()
+        next.splice(from,1)
+        let ins=target
+        if(from<ins)ins--
+        ins=Math.max(0,Math.min(ins,next.length))
+        next.splice(ins,0,{t:"card",id:id})
+        orderState=next
+        expandForInsertion(ins)
+        sortMode="manual"
+        commit()
+        selected=id
+    }
+    function returnHeld(id){
+        if(!id||!holdState.includes(id))return
+        const next=orderState.slice()
+        next.push({t:"card",id:id})
+        orderState=next
+        holdState=holdState.filter(x=>x!==id)
+        if(!holdState.length)trayOpen=false
+        commit()
+        selected=id
+        Qt.callLater(()=>scrollToKey("card:"+id))
+    }
+
+    // ——— 卡片显示辅助 ———
+    function kindLabel(part){
+        if(!part)return ""
+        return ({text:"笔记",concept:"概念",compare:"对比",formula:"公式",image:"图像",excerpt:"摘录"})[part.kind]||"笔记"
+    }
+    function badges(part){
+        if(!part)return []
+        const out=[]
+        if(part.reference)out.push("引用")
+        out.push(kindLabel(part))
+        if(part.formula){
+            const f=part.formula
+            out.push(f&&(f.displayMode==="latex"||f.ocrStatus==="ready")?"公式 OCR":"公式原图")
+        }
+        if(part.tags&&part.tags.length)out.push("#"+part.tags[0])
+        return out
+    }
+    function summary(part){
+        if(!part)return ""
+        const n=String(part.body||"").split("\n").filter(s=>s.trim()).length
+        return n+" 行"
+    }
+    function metaLine(part){
+        if(!part)return ""
+        const list=badges(part).slice()
+        const s=summary(part)
+        if(s)list.push(s)
+        return list.join(" · ")
+    }
+    function thumbnailOf(part){
+        if(!part)return ""
+        const m=/!\[[^\]]*\]\(\s*<?((?:\.\.\/)?assets\/[^)>]+)>?\s*\)/.exec(part.body||"")
+        return m?m[1]:""
+    }
+    function previewTextOf(part){
+        if(!part)return ""
+        const lines=String(part.body||"").split("\n").map(s=>s.trim()).filter(Boolean)
+        if(!lines.length)return ""
+        const picked=[]
+        for(const l of lines){
+            if(picked.length>=2)break
+            if(/^!\[/.test(l))continue
+            if(/^(_{3,}|"""|:::|：：：)$/.test(l))continue
+            picked.push(l.replace(/^[-*+]\s+/,""))
+        }
+        let text=picked.join("   ")
+        if(text.length>150)text=text.slice(0,150)+"…"
+        return text
+    }
+
+    Component.onCompleted:load()
+    Connections{
+        target:win
+        // 长条不可见（画布视图）时不做任何同步/重建，避免长文档每 600ms 自动写回都触发整列表重算。
+        function onDataSetChanged(){if(strip.visible)strip.sync()}
+        function onFilteredChanged(){if(strip.visible)strip.rebuild()}
+    }
+    onVisibleChanged:{
+        if(visible){refreshParts();sync();strip.rebuild()}
+        else if(loaded)flushOrder()
+    }
+
+    // ——— 顶部工具条 ———
+    Rectangle{
+        id:header
+        width:parent.width;height:46;color:win.canvas
+        Row{
+            x:18;anchors.verticalCenter:parent.verticalCenter;spacing:4
+            Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
+                hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
+                tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
+            Tool{objectName:"stripNewCard";symbol:"plus";text:"新建碎片";size:12;tint:win.ink;onClicked:win.edit(null)}
+            Tool{objectName:"stripAddSeg";symbol:"segment";text:"插入分段";size:12;tint:win.ink;hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
+            Picker{
+                id:sortPicker;objectName:"stripSort"
+                width:152;implicitHeight:28;height:28
+                model:strip.sortOptions.map(o=>o.label)
+                currentIndex:Math.max(0,strip.sortOptions.findIndex(o=>o.key===strip.sortMode))
+                onActivated:i=>strip.applySort(strip.sortOptions[i].key)
+            }
+            Tool{objectName:"stripToggleAll";symbol:"align";text:strip.allCollapsed()?"展开全部":"收起全部";size:12;tint:win.ink
+                visible:strip.orderState.some(e=>e.t==="seg");onClicked:strip.toggleAll()}
+            Tool{objectName:"stripCanvas";symbol:"scatter";text:"画布视图";size:12;tint:win.ink;hint:"切换到碎片画布";onClicked:win.setBoardView("canvas")}
+        }
+        Row{
+            anchors.right:parent.right;anchors.rightMargin:18;anchors.verticalCenter:parent.verticalCenter;spacing:8
+            Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;anchors.verticalCenter:parent.verticalCenter}
+            InkField{
+                id:searchField;objectName:"stripSearch";width:190;height:30;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12
+                placeholderText:"搜索卡片…";Accessible.name:"搜索卡片"
+                onTextEdited:strip.setQuery(text)
+                Keys.onEscapePressed:e=>{text="";strip.setQuery("");e.accepted=true}
+            }
+            Tool{objectName:"stripTray";symbol:"tray";text:"暂存 "+strip.holdState.length;size:12
+                tint:strip.holdState.length?win.accent:win.muted
+                hint:strip.holdState.length?"暂存栏：把待换位卡片先拎出挂着，稍后拖回插槽":"暂存栏（把卡片拖到右侧可暂存）"
+                enabled:strip.holdState.length>0||strip.trayOpen
+                onClicked:strip.trayOpen=!strip.trayOpen}
+        }
+    }
+
+    // ——— 长条列表 ———
+    Flickable{
+        id:flick
+        objectName:"stripFlick"
+        anchors.top:header.bottom;anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom
+        clip:true;boundsBehavior:Flickable.StopAtBounds
+        interactive:!strip.dragging
+        contentWidth:width
+        contentHeight:Math.max(height,rows.y+rows.height+90)
+        ScrollBar.vertical:ScrollBar{}
+        onContentYChanged:if(strip.dragging)strip.updateDrag(Qt.point(strip.pointerX,strip.pointerY))
+        Item{
+            id:rows
+            x:Math.max(18,(flick.width-width)/2);y:14
+            width:Math.max(260,Math.min(820,flick.width-(strip.trayOpen&&strip.holdState.length>0?206:0)-(strip.dragging&&strip.dragSource==="list"?150:0)-48))
+            readonly property Item lastRow:rowRep.count>0?rowRep.itemAt(rowRep.count-1):null
+            height:lastRow?(lastRow.y+lastRow.height):0
+            Repeater{
+                id:rowRep;model:strip.viewModel
+                delegate:Item{
+                    id:rowItem
+                    objectName:modelData.kind==="seg"?("stripSeg-"+modelData.id):("stripCard-"+modelData.id)
+                    readonly property var m:modelData
+                    readonly property bool seg:m.kind==="seg"
+                    readonly property bool isDragged:strip.dragging&&((strip.dragKind==="card"&&!seg&&m.id===strip.dragId)||(strip.dragKind==="seg"&&seg&&m.key===strip.dragKey))
+                    readonly property var part:seg?null:(strip.partsById[m.id]||null)
+                    readonly property bool hovered:rowHover.hovered
+                    readonly property bool selectedCard:!seg&&strip.selected===m.id
+                    property Item prev:index>0?rowRep.itemAt(index-1):null
+                    readonly property string thumb:seg?"":strip.thumbnailOf(part)
+                    readonly property string preview:seg?"":strip.previewTextOf(part)
+                    readonly property bool previewRich:!seg&&strip.hasRich(preview)
+                    // 标题一律纯文本渲染：名字里的 [[引用]] / 公式等标记不影响标题格式。
+                    readonly property string titleText:seg?"":strip.partTitle(part)
+                    readonly property string metaLine:seg?"":strip.metaLine(part)
+                    readonly property bool chipShown:rowItem.hovered&&!strip.dragging&&!strip.searchActive&&!seg
+                    readonly property real naturalH:seg?32:(strip.dense?42:(thumb.length>0?156:(preview.length>0?98:60)))
+                    width:rows.width
+                    height:isDragged?0:naturalH
+                    opacity:isDragged?0:1
+                    clip:true
+                    y:index===0?0:(prev?prev.y+prev.height+((prev.seg||seg)?4:6):0)
+                    Behavior on height{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
+                    HoverHandler{id:rowHover}
+
+                    // —— 卡片行 ——
+                    Rectangle{
+                        id:cardBox
+                        visible:!rowItem.seg;anchors.fill:parent;anchors.bottomMargin:2
+                        radius:9
+                        color:rowItem.selectedCard?(win.dark?"#1b3150":"#edf3fb"):(rowItem.hovered?(win.dark?"#232323":"#ffffff"):win.card)
+                        border.width:rowItem.selectedCard?1.6:1
+                        border.color:rowItem.selectedCard||rowItem.hovered?win.accent:win.line
+                        clip:true
+                        Glyph{x:9;anchors.verticalCenter:parent.verticalCenter;symbol:"drag";width:15;tint:rowItem.selectedCard?win.accent:win.muted;opacity:.85}
+
+                        // 紧凑态：单行标题 + 类型/状态微标 + 摘要计数（标题纯文本，悬停时给「+ 分段」按钮让出位置避免重叠）
+                        Item{
+                            visible:strip.dense;anchors.fill:parent;anchors.leftMargin:30;anchors.rightMargin:12
+                            Text{
+                                id:compactMeta;objectName:"stripMeta-"+rowItem.m.id
+                                anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
+                                anchors.rightMargin:rowItem.chipShown?64:0
+                                visible:text.length>0
+                                text:rowItem.metaLine;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+                            }
+                            Item{
+                                anchors.left:parent.left;anchors.right:compactMeta.left;anchors.rightMargin:8;anchors.verticalCenter:parent.verticalCenter
+                                height:24;clip:true
+                                Text{
+                                    objectName:"stripTitle-"+rowItem.m.id
+                                    anchors.verticalCenter:parent.verticalCenter;width:parent.width
+                                    text:rowItem.titleText;font.pixelSize:14;font.bold:true;color:win.ink
+                                    elide:Text.ElideRight;textFormat:Text.PlainText;maximumLineCount:1
+                                }
+                            }
+                        }
+
+                        // 展开预览态：标题 + 徽标 + 首行/公式/缩略图预览
+                        Item{
+                            visible:!strip.dense;anchors.fill:parent;anchors.leftMargin:30;anchors.rightMargin:12;anchors.topMargin:8
+                            Column{
+                                width:parent.width;spacing:5
+                                Item{
+                                    width:parent.width;height:Math.max(prevTitlePlain.implicitHeight,prevMeta.height)
+                                    Text{
+                                        id:prevMeta;anchors.right:parent.right;anchors.top:parent.top
+                                        anchors.rightMargin:strip.dense&&rowItem.chipShown?58:0
+                                        visible:text.length>0;text:rowItem.metaLine;font.pixelSize:11;color:win.muted;textFormat:Text.PlainText;topPadding:2
+                                    }
+                                    Text{
+                                        id:prevTitlePlain
+                                        objectName:"stripPrevTitle-"+rowItem.m.id
+                                        width:Math.max(40,parent.width-prevMeta.width-8)
+                                        text:rowItem.titleText;font.pixelSize:15;font.bold:true;color:win.ink
+                                        wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.PlainText
+                                    }
+                                }
+                                Text{
+                                    visible:rowItem.thumb.length===0&&rowItem.preview.length>0&&!rowItem.previewRich
+                                    width:parent.width;text:rowItem.preview;font.pixelSize:12;color:win.muted
+                                    wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight;textFormat:Text.PlainText
+                                }
+                                Content{
+                                    visible:rowItem.thumb.length===0&&rowItem.preview.length>0&&rowItem.previewRich
+                                    width:parent.width;body:rowItem.preview;px:12;ink:win.muted;allowPeek:false
+                                }
+                                Rectangle{
+                                    visible:rowItem.thumb.length>0;width:132;height:86;radius:6
+                                    color:win.dark?"#2a2f35":"#f4f5f2";border.color:win.line;border.width:1
+                                    Image{anchors.fill:parent;anchors.margins:3;fillMode:Image.PreserveAspectFit;source:rowItem.thumb.length>0?store.asset(rowItem.thumb):"";mipmap:true}
+                                }
+                            }
+                        }
+
+                        // 行尾悬停：在此卡片后插入分段条（悬停时才创建按钮，降低整列表实例数）
+                        Loader{
+                            active:rowItem.chipShown
+                            anchors.right:parent.right;anchors.bottom:parent.bottom;anchors.rightMargin:10;anchors.bottomMargin:2
+                            sourceComponent:Component{
+                                Tool{
+                                    objectName:"segAfter-"+rowItem.m.id
+                                    height:18;size:10;inset:4;text:"+ 分段";tint:win.accent;fill:win.card
+                                    hint:"在此卡片后插入分段条"
+                                    onClicked:strip.insertSegmentAfter(rowItem.m.ord)
+                                }
+                            }
+                        }
+
+                        TapHandler{
+                            id:cardTap;acceptedButtons:Qt.LeftButton
+                            onSingleTapped:{strip.chooseOnly(rowItem.m.id);strip.forceActiveFocus()}
+                            onDoubleTapped:{strip.selectCard(rowItem.m.id);strip.forceActiveFocus()}
+                        }
+                        DragHandler{
+                            id:cardDrag;target:null;xAxis.enabled:true;yAxis.enabled:true
+                            enabled:!strip.searchActive&&!rowItem.seg
+                            grabPermissions:PointerHandler.CanTakeOverFromAnything
+                            onActiveChanged:{
+                                if(active)strip.beginDrag("card",rowItem.m.id,"card:"+rowItem.m.id,strip.partTitle(rowItem.part),false,centroid.scenePosition)
+                                else if(strip.dragging&&strip.dragKind==="card"&&strip.dragId===rowItem.m.id&&strip.dragSource==="list")strip.endDrag(centroid.scenePosition)
+                            }
+                            onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                        }
+                    }
+
+                    // —— 分段头行 ——
+                    Rectangle{
+                        visible:rowItem.seg;anchors.fill:parent;anchors.bottomMargin:2
+                        radius:6;color:rowItem.hovered?(win.dark?"#1f1f1f":"#eef0ec"):"transparent"
+                        Row{
+                            id:segRow
+                            anchors.verticalCenter:parent.verticalCenter;anchors.left:parent.left;anchors.leftMargin:2
+                            spacing:2
+                            width:parent.width-4
+                            Tool{width:24;height:26;inset:4;symbol:rowItem.m.collapsed?"right":"down";tint:win.muted
+                                hint:rowItem.m.collapsed?"展开分段":"折叠分段";onClicked:strip.toggleSeg(rowItem.m.id)}
+                            // 标题占满剩余宽度，右侧固定留给「＋ 新建卡片」和「垃圾桶 删除分段」两个按钮（避免被挤出裁剪区）。
+                            Item{
+                                width:Math.max(60,segRow.width-24*3-segRow.spacing*3);height:26
+                                Text{
+                                    visible:strip.editingSeg!==rowItem.m.id
+                                    anchors.verticalCenter:parent.verticalCenter
+                                    width:parent.width-70;elide:Text.ElideRight;textFormat:Text.PlainText
+                                    text:rowItem.seg?(rowItem.m.title||""):"";font.pixelSize:13;font.bold:true;color:win.link
+                                }
+                                Text{
+                                    visible:strip.editingSeg!==rowItem.m.id
+                                    x:Math.min(parent.width-64,titleSeg.implicitWidth+8);anchors.verticalCenter:parent.verticalCenter
+                                    text:(rowItem.m.count||0)+" 张";font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+                                }
+                                TextMetrics{id:titleSeg;font.pixelSize:13;font.bold:true;text:rowItem.seg?(rowItem.m.title||""):""}
+                                InkField{
+                                    id:segField;visible:strip.editingSeg===rowItem.m.id
+                                    width:parent.width-4;height:26;padding:3;leftPadding:7;rightPadding:7;font.pixelSize:13
+                                    text:rowItem.seg?(rowItem.m.title||""):"";placeholderText:"分段名称"
+                                    onVisibleChanged:if(visible){Qt.callLater(()=>{forceActiveFocus();selectAll()})}
+                                    Component.onCompleted:if(visible)Qt.callLater(()=>{forceActiveFocus();selectAll()})
+                                    onAccepted:strip.commitSegTitle(rowItem.m.id,text)
+                                    onActiveFocusChanged:if(!activeFocus&&strip.editingSeg===rowItem.m.id)strip.commitSegTitle(rowItem.m.id,text)
+                                    Keys.onEscapePressed:e=>{strip.editingSeg="";e.accepted=true}
+                                }
+                                TapHandler{
+                                    acceptedButtons:Qt.LeftButton
+                                    enabled:strip.editingSeg!==rowItem.m.id
+                                    onSingleTapped:strip.toggleSeg(rowItem.m.id)
+                                    onDoubleTapped:{strip.editingSeg=rowItem.m.id}
+                                }
+                                DragHandler{
+                                    target:null;xAxis.enabled:false;yAxis.enabled:true
+                                    enabled:strip.editingSeg!==rowItem.m.id
+                                    grabPermissions:PointerHandler.CanTakeOverFromAnything
+                                    onActiveChanged:{
+                                        if(active)strip.beginDrag("seg",rowItem.m.id,rowItem.m.key,rowItem.m.title,false,centroid.scenePosition)
+                                        else if(strip.dragging&&strip.dragKind==="seg"&&strip.dragKey===rowItem.m.key)strip.endDrag(centroid.scenePosition)
+                                    }
+                                    onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                                }
+                            }
+                            Tool{objectName:"segNew-"+rowItem.m.id;width:24;height:26;inset:5;symbol:"plus";tint:win.accent
+                                hint:"在此分段内新建卡片（连续摘录也会归入此处）";onClicked:strip.quickNewCardAfterSeg(rowItem.m.ord)}
+                            Tool{objectName:"segDelete-"+rowItem.m.id;width:24;height:26;inset:5;symbol:"trash";tint:win.muted
+                                hint:"删除分段条（只合并卡片，不删内容）";onClicked:strip.removeSeg(rowItem.m.id)}
+                        }
+                    }
+                }
+            }
+        }
+        // 插入位置指示线
+        Rectangle{
+            id:dropLine;objectName:"stripDropLine";visible:false;z:40
+            height:2;radius:1;color:win.accent
+        }
+    }
+
+    // 拖拽残影
+    Paper{
+        id:ghost;visible:strip.dragging;z:60;radius:8;lift:true
+        x:Math.max(4,Math.min(strip.width-width-4,strip.pointerX+16))
+        y:Math.max(4,Math.min(strip.height-height-4,strip.pointerY-17))
+        width:Math.min(300,strip.width-40);height:34
+        Row{anchors.fill:parent;anchors.leftMargin:10;anchors.rightMargin:10;spacing:7
+            Glyph{symbol:strip.dragKind==="seg"?"segment":"drag";width:14;tint:win.accent;anchors.verticalCenter:parent.verticalCenter}
+            Text{width:parent.width-30;anchors.verticalCenter:parent.verticalCenter;elide:Text.ElideRight;textFormat:Text.PlainText
+                text:strip.dragTitle||"卡片";font.pixelSize:13;font.bold:true;color:win.ink}
+        }
+    }
+
+    // 暂存栏（右侧窄栏；为空时收起不占空间）
+    Rectangle{
+        id:trayPanel;objectName:"stripTrayPanel"
+        visible:strip.trayOpen&&strip.holdState.length>0
+        x:strip.width-width-14;y:header.height+10;width:184
+        height:Math.min(420,trayCol.height+24)
+        radius:9;color:win.card;border.width:1;border.color:win.line
+        Column{
+            id:trayCol;x:10;y:10;width:parent.width-20;spacing:6
+            Text{text:"暂存栏 · "+strip.holdState.length;font.pixelSize:12;font.bold:true;color:win.ink;textFormat:Text.PlainText}
+            Repeater{model:strip.holdState
+                Rectangle{
+                    id:heldChip;width:trayCol.width;height:34;radius:6
+                    color:win.soft;border.width:1;border.color:"transparent"
+                    Text{
+                        anchors.fill:parent;anchors.leftMargin:9;anchors.rightMargin:9;verticalAlignment:Text.AlignVCenter
+                        elide:Text.ElideRight;textFormat:Text.PlainText;font.pixelSize:12;color:win.ink
+                        text:strip.partTitle(strip.partOf(modelData))
+                    }
+                    HoverHandler{id:heldHover}
+                    TapHandler{onDoubleTapped:strip.returnHeld(modelData)}
+                    Tool{visible:heldHover.hovered;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;width:24;height:26;inset:5;symbol:"undo";tint:win.accent;hint:"放回列表末尾";onClicked:strip.returnHeld(modelData)}
+                    DragHandler{
+                        target:null;xAxis.enabled:true;yAxis.enabled:true;grabPermissions:PointerHandler.CanTakeOverFromAnything
+                        onActiveChanged:{
+                            if(active)strip.beginDrag("card",modelData,"card:"+modelData,strip.partTitle(strip.partOf(modelData)),true,centroid.scenePosition)
+                            else if(strip.dragging&&strip.dragSource==="tray")strip.endDrag(centroid.scenePosition)
+                        }
+                        onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                    }
+                }
+            }
+            Text{width:parent.width;wrapMode:Text.Wrap;font.pixelSize:10;color:win.muted;textFormat:Text.PlainText
+                text:"拖回左侧长条的插槽插入；双击或点 ↩ 放回末尾"}
+        }
+    }
+
+    // 拖拽时的暂存投放区（始终出现在右侧边缘）
+    Rectangle{
+        id:trayDropZone;visible:strip.dragging&&strip.dragSource==="list";z:45
+        x:strip.width-width-12;y:header.height+8;width:180;height:strip.height-y-14;radius:10
+        color:strip.dropTray?Qt.alpha(win.accent,.16):Qt.alpha(win.soft,.6)
+        border.width:1.4;border.color:strip.dropTray?win.accent:win.line
+        Column{anchors.centerIn:parent;spacing:6
+            Glyph{symbol:"tray";width:20;tint:strip.dropTray?win.accent:win.muted;anchors.horizontalCenter:parent.horizontalCenter}
+            Text{text:strip.dropTray?"松开 · 暂存此卡片":"拖到这里暂存";font.pixelSize:12;color:strip.dropTray?win.accent:win.muted;textFormat:Text.PlainText;anchors.horizontalCenter:parent.horizontalCenter}
+        }
+        MouseArea{anchors.fill:parent;acceptedButtons:Qt.NoButton;hoverEnabled:true
+            onPositionChanged:m=>{if(strip.dragging){const p=m.mapToItem(strip,m.x,m.y);strip.pointerX=p.x;strip.pointerY=p.y;strip.updateDrag(p)}}}
+    }
+
+    // 空状态
+    Text{
+        visible:strip.loaded&&!strip.viewModel.length&&!strip.searchActive
+        anchors.centerIn:parent;color:win.muted;font.pixelSize:14;textFormat:Text.PlainText
+        text:"暂无卡片 · 点击「新建碎片」或双击画布新建"
+    }
+    Text{
+        visible:strip.searchActive&&!strip.viewModel.length
+        anchors.centerIn:parent;color:win.muted;font.pixelSize:14;textFormat:Text.PlainText
+        text:"没有匹配的卡片"
+    }
+
+    // 拖拽自动滚动
+    Timer{
+        id:autoScroll;interval:16;repeat:true;running:false
+        onTriggered:{
+            if(!strip.dragging)return
+            const vy=strip.pointerY-flick.y
+            if(vy<60)flick.contentY=Math.max(0,flick.contentY-16)
+            else if(vy>flick.height-60)flick.contentY=Math.min(flick.contentHeight-flick.height,flick.contentY+16)
+            else return
+            strip.updateDrag(Qt.point(strip.pointerX,strip.pointerY))
+        }
+    }
+    NumberAnimation{id:scrollAnim;target:flick;property:"contentY";duration:win.reduced?0:190;easing.type:Easing.OutCubic}
+
+    Keys.onPressed:event=>{
+        const ctrl=event.modifiers&Qt.ControlModifier,alt=event.modifiers&Qt.AltModifier
+        if(alt&&event.key===Qt.Key_Up){moveSelected(-1);event.accepted=true;return}
+        if(alt&&event.key===Qt.Key_Down){moveSelected(1);event.accepted=true;return}
+        if(event.key===Qt.Key_Down){stepSelection(1);event.accepted=true;return}
+        if(event.key===Qt.Key_Up){stepSelection(-1);event.accepted=true;return}
+        if(event.key===Qt.Key_Return||event.key===Qt.Key_Enter||event.key===Qt.Key_F2){
+            if(selected){openCard(selected);event.accepted=true}
+            return
+        }
+        if(event.key===Qt.Key_Escape){
+            if(searchActive){searchField.text="";setQuery("")}
+            else if(selected){selected=""}
+            event.accepted=true
+            return
+        }
+        if(ctrl&&(event.key===Qt.Key_F||event.key===Qt.Key_K)){event.accepted=true;searchField.forceActiveFocus();searchField.selectAll();return}
+        if(event.key===Qt.Key_Delete&&selected){win.removeItem(partOf(selected));event.accepted=true;return}
+    }
+}

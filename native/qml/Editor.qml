@@ -5,18 +5,25 @@ import QtQuick.Dialogs
 Popup {
     id:editPopup
     objectName:"editor"
-    parent:win.contentItem
+    parent:external?hostWindow.contentItem:win.contentItem
     readonly property bool page:!naming&&!reference&&(!testing||!win.dataSet.concept)
     readonly property bool pageOpen:visible&&page
-    readonly property bool docked:pageOpen&&(win.mode===0||win.article)&&win.width-win.rail>=720
+    // 独立碎片窗口（host 为承载本编辑器的 Window）；主窗口内使用时 host 为空。
+    property var host: null
+    readonly property bool external:!!host
+    readonly property var hostWindow:host||win
+    property bool pinned:false
+    property bool everShown:false
+    signal externalDone()
+    readonly property bool docked:pageOpen&&!external&&(win.mode===0||win.article)&&win.width-win.rail>=720
     readonly property var titleField:page?sheet.titleInput:normalTitle
-    readonly property bool composing:titleField.inputMethodComposing||writing.composing||sheet.tagComposing
-    x:page?win.width-width:Math.round((win.width-width)/2)
-    y:page?win.bar:Math.round((win.height-height)/2)
+    readonly property bool composing:titleField.inputMethodComposing||writing.composing||sheet.tagComposing||sheet.aliasComposing
+    x:external?0:(page?win.width-width:Math.round((win.width-width)/2))
+    y:external?0:(page?win.bar:Math.round((win.height-height)/2))
     modal:!page
     focus:true
-    width:page?(docked?Math.min(win.width-win.rail-170,prefs.writerWide?Math.min(820,win.width*.76):Math.min(win.width*.78,Math.max(360,win.article&&prefs.writerWidth===540?Math.round(win.width*.32):prefs.writerWidth))):win.width-win.rail):Math.min(win.width-24,650)
-    height:page?win.height-win.bar-26:(testing&&kind==="concept")?Math.min(410,win.height-20):kind==="rename"?Math.min(318,win.height-22):naming?190:Math.min(win.height-30,reference?730:650)
+    width:external?hostWindow.width:(page?(docked?Math.min(win.width-win.rail-170,prefs.writerWide?Math.min(820,win.width*.76):Math.min(win.width*.78,Math.max(360,win.article&&prefs.writerWidth===540?Math.round(win.width*.32):prefs.writerWidth))):win.width-win.rail):Math.min(win.width-24,650))
+    height:external?hostWindow.height:(page?win.height-win.bar-26:(testing&&kind==="concept")?Math.min(410,win.height-20):kind==="rename"?Math.min(318,win.height-22):naming?190:Math.min(win.height-30,reference?730:650))
     padding:page?0:win.width<540?14:22
     enter:Transition{
         NumberAnimation{property:"opacity";from:0;to:1;duration:win.reduced?0:165}
@@ -36,9 +43,11 @@ Popup {
     }
     onAboutToShow:{
         leaving=false
+        everShown=true
         openedAt=win.libraryEpoch
-        if(page){sheet.resetScroll();sheet.animateIn()}
+        if(page){sheet.resetScroll();if(!external)sheet.animateIn()}
     }
+    onVisibleChanged:if(external&&everShown&&!visible)Qt.callLater(()=>editPopup.externalDone())
     onAboutToHide:{leaving=true;comparison.close();flush.stop()}
     closePolicy: Popup.NoAutoClose
     property var position:null
@@ -52,6 +61,18 @@ Popup {
     property bool pickingLines:false
     property var aliases:[]
     property var compareTargets:[]
+    // 对比总结不填写标题：标题自动为「概念A vs 概念B」。
+    readonly property bool compareMode:!testing&&!naming&&!reference&&kind==="compare"
+    readonly property string autoTitle:compareMode?sheet.compareTitle:""
+    // C++ 传入的 QVariantList 在 QML 中是序列对象，Array.isArray 会返回 false。
+    // 统一复制成真正的 JS 数组，避免已有缩略与对比对象被当作空列表覆盖。
+    function toList(value){
+        if(Array.isArray(value))return value.slice()
+        if(!value||typeof value==="string"||typeof value.length!=="number")return []
+        const out=[]
+        for(let i=0;i<value.length;++i)out.push(value[i])
+        return out
+    }
     function toggleLineCheck(lineNum){
         if(!pid){
             if(!flushPage()||!pid){win.notify("请先输入标题以保存碎片");return}
@@ -157,7 +178,7 @@ Popup {
         titleField.text=d.title||""
         tagField.text=d.tags||""
         swatch=d.color||"mint"
-        compareTargets=Array.isArray(d.compareTargets)?d.compareTargets.slice():[]
+        compareTargets=toList(d.compareTargets)
         let content=d.mode==="review"?"$$"+(d.latex||"")+"$$":(d.body||"")+extra
         writing.load(content,d.mode==="review"?[]:d.marks||[])
         writing.touched=true
@@ -194,14 +215,15 @@ Popup {
             return
         }
         discard=false
-        if(snapshot()===initial){flush.stop();store.draft({});return}
+        if(snapshot()===initial){flush.stop();if(!external)store.draft({});return}
         const mode=reference?"reference":(testing&&kind==="concept")?"concept":(testing&&win.dataSet.concept)?"sheet":"card"
-        checkpoint(mode==="card"?null:sourcePart,{id:pid,mode:mode,title:titleField.text,body:bodyField.text,tags:tagField.text,color:swatch,
+        // 独立窗口共用同一个单槽草稿会互相覆盖；它们依靠自动写回（flush）与关闭前保存。
+        if(!external)checkpoint(mode==="card"?null:sourcePart,{id:pid,mode:mode,title:titleField.text,body:bodyField.text,tags:tagField.text,color:swatch,
             kind:kind,marks:writing.resolvedMarks(),sheet:sheetName.text,context:contextField.text,line:pickedLine,writeSource:writeSource,compareTargets:compareTargets.slice()})
         if(!recovered&&mode==="card")flush.restart()
     }
     Timer{id:flush;interval:600;onTriggered:{
-        if(!editPopup.visible||editPopup.leaving||editPopup.saving||editPopup.discard||editPopup.recovered||store.stale||!titleField.text.trim())return
+        if(!editPopup.visible||editPopup.leaving||editPopup.saving||editPopup.discard||editPopup.recovered||store.stale||!(editPopup.autoTitle||titleField.text.trim()))return
         if(editPopup.deriving||editPopup.composing||board.dragging||formulaReview.visible){restart();return}
         if(editPopup.snapshot()!==editPopup.initial)editPopup.save(true)
     }}
@@ -212,6 +234,7 @@ Popup {
     function snapshot(){return JSON.stringify([kind,titleField.text,bodyField.text,tagField.text,contextField.text,pickedLine,sheetName.text,writing.marks,swatch,aliases,descriptionField.text,compareTargets])}
     function cancel(){
         flush.stop()
+        if(page)writing.persistState()
         if(!discard&&(snapshot()!==initial||liveSaved)){discard=true;if(page)sheet.resetScroll();return}
         if(discard&&liveSaved&&!store.stale&&!store.discardWrite(group)){
             win.notify("保留此前已写回的内容，只放弃尚未保存的修改")
@@ -227,13 +250,24 @@ Popup {
     function flushPage(){
         if(!pageOpen||leaving||saving||discard||recovered||deriving||composing||store.stale||formulaReview.visible||restoring)return false
         sheet.commitTag()
+        sheet.commitAlias()
         return snapshot()===initial||!!save(true)
     }
     function finish(){
         if(!pageOpen||deriving||formulaReview.visible||composing||discard)return false
         sheet.commitTag()
+        sheet.commitAlias()
+        if(page)writing.persistState()
         if(snapshot()!==initial||recovered)return !!save(false)
         close();return true
+    }
+    // 独立碎片窗口收到系统关闭请求时调用：保存并关闭；不能自动保存时阻止关闭并提示。
+    function closeExternal(){
+        if(!external||!visible)return true
+        if(composing){win.notify("请先完成当前输入");return false}
+        if(deriving){win.notify("请先退出推导编辑");return false}
+        if(discard){win.notify("请先确认放弃修改或继续编辑");return false}
+        return finish()
     }
     function reloadPart(){
         let p=win.dataSet.items.find(v=>v.id===pid)
@@ -268,8 +302,8 @@ Popup {
         group=store.beginWrite();liveSaved=false;recovered=false;swatch=p?.color||"mint"
         sourceLines=[]
         sourcePart=p||null;sheetName.text="";pickedLine=p?.sliceLine??-1;writeSource=false;position=point||null;discard=false
-        pickingLines=false;aliases=Array.isArray(p?.aliases)?p.aliases.slice():[]
-        compareTargets=Array.isArray(p?.compareTargets)?p.compareTargets.slice():[]
+        pickingLines=false;aliases=toList(p?.aliases)
+        compareTargets=toList(p?.compareTargets)
         pid=p?.id||"";kind=p?.kind||k||"text";clipRect=r||null
         baseStamp=kind==="rename"&&aux.supported?store.editStamp(""):stampFor(pid)
         descriptionField.text=kind==="rename"?win.dataSet.description||"":""
@@ -281,6 +315,9 @@ Popup {
         open()
         if(page){
             writing.startPage(!pid&&kind==="formula")
+            // 旧对比碎片仍带手写标题时，打开即把标题迁移为自动生成的「概念A vs 概念B」。
+            if(compareMode&&pid&&sourcePart?.title&&sheet.compareReady&&sourcePart.title!==sheet.compareTitle)
+                Qt.callLater(()=>{if(editPopup.visible&&editPopup.pid===pid&&!editPopup.saving)editPopup.save(true)})
             if(!titleField.text){titleField.forceActiveFocus();titleField.selectAll()}
             else if(!pid&&kind==="formula")writing.selectFormula()
             else sheet.rest()
@@ -301,8 +338,8 @@ Popup {
         flush.stop()
         if(composing||deriving)return false
         Qt.inputMethod.commit()
-        if(page)sheet.commitTag()
-        extractTitleAliases()
+        if(page){sheet.commitTag();sheet.commitAlias()}
+        if(!compareMode)extractTitleAliases()
         flush.stop()
         if(origin!==win.dataSet.id||libraryPath!==store.folder||(clipRect&&originPage!==store.reader.page)){
             win.notify("来源已切换，请核对文档和页码。草稿已保留")
@@ -310,7 +347,9 @@ Popup {
         }
         if(live&&(!visible||recovered||reference||naming||(testing&&win.dataSet.concept)))return false
         if(!live&&liveSaved&&snapshot()===initial){close();return true}
-        let args={id:pid,title:titleField.text,body:bodyField.text,kind:kind,concept:testing&&kind==="concept"}
+        // 对比总结的标题只来自所选概念，不使用标题输入框。
+        const finalTitle=compareMode?autoTitle:titleField.text
+        let args={id:pid,title:finalTitle,body:bodyField.text,kind:kind,concept:testing&&kind==="concept"}
         if(aux.token)Object.assign(args,aux.guard())
         if(baseStamp){args.expectedBase=baseStamp;args.expectedDoc=origin;args.expectedFolder=libraryPath}
         if(!naming&&!reference){args.color=swatch;args.writeGroup=group;args.live=!!live}
@@ -324,19 +363,21 @@ Popup {
         if(writing.touched){writing.resolve();args.derivations=writing.marks}
         let savedSheet=(testing&&kind==="concept")?args.sheet||titleField.text.trim():(testing&&win.dataSet.concept&&!naming)?titleField.text.trim():""
         if(position)args.position=position
-        if(!pid&&!naming)args.scatter=win.advanced&&win.scatter
+        if(!pid&&!naming)args.scatter=win.advanced&&(win.scatter||win.graph)
         if(clipRect){args.rect=clipRect;args.lines=sourceLines}
-        if(!testing&&!live&&kind==="compare"&&compareTargets.length<2){
+        if(compareMode&&!finalTitle){
+            if(live)return false
             win.notify("对比总结需至少选择 2 个「概念学习」碎片")
             if(sheet)sheet.openComparePicker()
-            return
+            return false
         }
-        if(!titleField.text.trim()){titleField.forceActiveFocus();win.notify("请填写标题");return}
+        if(!compareMode&&!titleField.text.trim()){titleField.forceActiveFocus();win.notify("请填写标题");return}
         if(!naming)board.snapshot()
         if(store.apply(kind==="rename"?"rename":naming?"document":pid?"edit":"create",args)){
             if(libraryPath===store.folder)releaseDraft()
+            if(!pid&&!naming&&!reference)pid=store.created
+            if(page)writing.persistState()
             if(live){
-                if(!pid)pid=store.created
                 clipRect=null;sourceLines=[]
                 baseStamp=stampFor(pid)
                 sourcePart=win.dataSet.items.find(p=>p.id===pid)||sourcePart
@@ -351,10 +392,11 @@ Popup {
         }else {board.previous={};again=false;return false}
     }
     Shortcut{sequence:"Ctrl+S";enabled:editPopup.visible&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:editPopup.save()}
-    Shortcut{sequence:"Ctrl+Return";enabled:editPopup.pageOpen&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:if(editPopup.flushPage())writing.focusBody()}
+    Shortcut{sequence:"Ctrl+Return";enabled:editPopup.pageOpen&&!editPopup.deriving&&!formulaReview.visible&&!editPopup.composing;onActivated:{if(writing.exitBlock())return;if(editPopup.flushPage())writing.focusBody()}}
     Shortcut{sequence:"Escape";enabled:editPopup.visible&&!editPopup.deriving&&!editPopup.composing&&!writing.suggesting&&!sheet.popupOpen&&!formulaReview.visible&&!comparison.visible&&!writing.configuring
         onActivated:{
             if(!editPopup.page){editPopup.cancel();return}
+            if(writing.sourceMode&&writing.exitSource())return
             if(editPopup.confirmDelete){editPopup.confirmDelete=false;return}
             if(editPopup.discard){editPopup.discard=false;return}
             if(!titleField.activeFocus&&(writing.editing||sheet.tagActive)){sheet.rest();editPopup.flushPage();return}

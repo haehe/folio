@@ -14,15 +14,322 @@ FocusScope {
     property var past:[]
     property var future:[]
     property int editGroup:-1
+    // 代码块 / 推导块：正常态直接渲染并可输入；双击进入「源码」态显示围栏与原始文本，
+    // 选中别的行或 Esc 退出源码态。
+    property string sourceId:""
+    property string codeRowFocus:""
+    property int recentFocusRow:-1
+    property double recentFocusAt:0
+    property real recentFocusX:0
+    property real recentFocusY:0
+    // Sheet 制度：碎片开启后，带子项的顶层行变成顶部的 sheet 标签，标签下方编辑该行子树。
+    // 纯展示/编辑态，数据仍是同一份大纲；关闭后即回到平铺（父行与其子项）。
+    property bool sheetMode:false
+    property string sheetKey:""
     function clear(){
-        items=[];current=0;input=null;folds=[];selected=[];past=[];future=[];proposal=-1;editGroup=-1
+        items=[];current=0;input=null;folds=[];selected=[];past=[];future=[];proposal=-1;editGroup=-1;sourceId="";codeRowFocus="";recentFocusRow=-1;recentFocusAt=0;recentFocusX=0;recentFocusY=0
     }
     readonly property bool hasEditor: typeof editPopup !== "undefined" && !!editPopup
+    function subtreeEndAt(i){
+        const depth=items[i]?.depth||0
+        let end=i+1
+        while(end<items.length&&(items[end].depth||0)>depth)end++
+        return end
+    }
+    function unitTitle(i){return String(items[i]?.text||"").trim()}
+    readonly property var sheetUnits:(function(){
+        const list=items||[],out=[]
+        for(let i=0;i<list.length;){
+            if((list[i].depth||0)!==0){i++;continue}
+            let end=i+1
+            while(end<list.length&&(list[end].depth||0)>0)end++
+            out.push({id:list[i].id,title:unitTitle(i),start:i,end:end,hasChildren:end>i+1})
+            i=end
+        }
+        return out
+    })()
+    readonly property var sheetList:sheetUnits.filter(u=>u.hasChildren)
+    readonly property bool hasOverview:sheetUnits.some(u=>!u.hasChildren)
+    readonly property var sheetView:(function(){
+        if(!sheetMode)return ({active:false,overview:false,start:-1,end:-1,title:"",ids:[]})
+        const units=sheetUnits,sheets=units.filter(u=>u.hasChildren),key=String(sheetKey||"")
+        if(key==="__overview__"&&units.some(u=>!u.hasChildren))
+            return {active:true,overview:true,start:-1,end:-1,title:"__overview__",ids:units.filter(u=>!u.hasChildren).map(u=>u.id)}
+        let hit=sheets.find(s=>s.title.toLowerCase()===key.toLowerCase())
+        if(!hit)hit=sheets[0]
+        if(!hit)return {active:true,overview:true,start:-1,end:-1,title:"__overview__",ids:units.map(x=>x.id)}
+        return {active:true,overview:false,start:hit.start,end:hit.end,title:hit.title,ids:[]}
+    })()
+    // 行的展开/收缩状态：行 id 每次解析都会重新生成，因此持久化时用「逐级标题路径」作为稳定键。
+    function foldKeyOf(i){
+        const norm=s=>String(s||"").trim().replace(/\s+/g," ")
+        let idx=i,out=[]
+        while(idx>=0){
+            const depth=items[idx]?.depth||0,text=norm(items[idx]?.text)
+            let same=0
+            for(let j=idx-1;j>=0;j--){
+                const d=items[j].depth||0
+                if(d===depth){if(norm(items[j].text)===text)same++}
+                else if(d<depth)break
+            }
+            out.unshift(text+"#"+same)
+            let p=idx-1
+            while(p>=0&&(items[p].depth||0)>=depth)p--
+            if(p<0)break
+            idx=p
+        }
+        return out.join("/")
+    }
+    function foldKeys(){
+        const out=[]
+        for(let i=0;i<items.length;i++)if(folds.includes(items[i].id))out.push(foldKeyOf(i))
+        return out
+    }
+    function applyFoldKeys(keys){
+        const want=keys||[],next=[]
+        for(let i=0;i<items.length;i++)if(want.includes(foldKeyOf(i)))next.push(items[i].id)
+        folds=next
+    }
+    function defaultFolds(){
+        const out=[]
+        for(let i=0;i<items.length;i++)if(subtreeEndAt(i)>i+1)out.push(items[i].id)
+        return out
+    }
+    function savedFoldKeys(){
+        if(testing||!writer.pageMode||!hasEditor)return null
+        const pid=editPopup.pid
+        if(!pid)return null
+        const raw=views.value("folds-"+pid,"")
+        if(raw===""||raw===undefined||raw===null)return null
+        try{const a=JSON.parse(raw);return Array.isArray(a)?a:null}catch(e){return null}
+    }
+    function persistFolds(){
+        if(testing||!writer.pageMode||!hasEditor)return
+        const pid=editPopup.pid
+        if(!pid)return
+        views.setValue("folds-"+pid,JSON.stringify(foldKeys()))
+    }
+    // 表格列宽：按「同级序号路径」为键随碎片保存在 views 设置中（表格内容可在正文里修改，列宽不写入 Markdown）。
+    function siblingPath(i){
+        const out=[]
+        let idx=i
+        while(idx>=0){
+            const depth=items[idx]?.depth||0
+            let n=0,p=idx-1
+            while(p>=0&&(items[p].depth||0)>=depth){
+                if((items[p].depth||0)===depth)n++
+                p--
+            }
+            out.unshift(n)
+            idx=p
+        }
+        return out.join("/")
+    }
+    function savedTableWidths(i){
+        if(testing||!writer.pageMode||!hasEditor)return []
+        const pid=editPopup.pid
+        if(!pid)return []
+        try{
+            const raw=views.value("tables-"+pid,"")
+            const map=raw?JSON.parse(raw):{}
+            const w=map[siblingPath(i)]
+            return Array.isArray(w)?w:[]
+        }catch(e){return []}
+    }
+    function saveTableWidths(i,values){
+        if(testing||!writer.pageMode||!hasEditor)return
+        const pid=editPopup.pid
+        if(!pid)return
+        try{
+            const raw=views.value("tables-"+pid,"")
+            const map=raw?JSON.parse(raw):{}
+            map[siblingPath(i)]=values
+            views.setValue("tables-"+pid,JSON.stringify(map))
+        }catch(e){}
+    }
+    // 表格单元格逐一修改后，把新的 Markdown 表格写回当前大纲行（沿用 typing 的撤销分组与自动保存）。
+    function tableChanged(i,newText){
+        if(i<0||!items[i]||items[i].text===newText)return
+        typing(i,newText)
+    }
+    function firstVisible(){
+        for(let i=0;i<items.length;i++)if(!hidden(i))return i
+        return -1
+    }
+    function refocus(){
+        if(!items.length)return
+        if(current<0||current>=items.length||hidden(current)){
+            const first=firstVisible()
+            focusAt(first>=0?first:0,0)
+            return
+        }
+        focusAt(current)
+    }
+    // 切换 sheet 标签后把焦点放到该 sheet 的第一条可见行。
+    function afterSheetChange(){
+        const first=firstVisible()
+        if(first>=0)focusAt(first,0)
+        else focusAt(0)
+        Qt.callLater(reveal)
+    }
+    // 一键转为平铺：展开全部层级，并把焦点放回原来所在 sheet 的父级行。
+    function unfoldAllAndFocus(title){
+        folds=[]
+        let idx=-1
+        for(let i=0;i<items.length;i++)if((items[i].depth||0)===0&&unitTitle(i).toLowerCase()===String(title||"").toLowerCase()){idx=i;break}
+        if(idx>=0)focusAt(idx,0)
+        if(writer&&writer.persistState)writer.persistState()
+        Qt.callLater(reveal)
+    }
+    function renameSheet(title){
+        const v=sheetView
+        if(!v.active||v.overview)return ""
+        const t=String(title||"").trim()
+        if(!t||t===v.title)return v.title
+        checkpoint()
+        const next=items.slice()
+        next[v.start]=Object.assign({},items[v.start],{text:t})
+        items=JSON.parse(JSON.stringify(next))
+        writer.sync(items)
+        return t
+    }
+    function replaceAll(list,focusIndex){
+        checkpoint();proposal=-1;selected=[];sourceId="";codeRowFocus=""
+        items=JSON.parse(JSON.stringify(list))
+        writer.sync(items);focusAt(focusIndex,0)
+    }
     function isRowChecked(srcLine){
         return hasEditor && (editPopup.sourcePart?.checkedLines||[]).includes(srcLine)
     }
     function isCodeBlock(text){return /^\s*"""[ \t]*(?:\n|$)/.test(text)}
-    function isDerivationBlock(text){return /^\s*(?::::|：：：)[ \t]*(?:\n|$)/.test(text)}
+    function codeFence(text){const m=String(text||"").match(/^[ \t]*("""+)/);return m?m[1]:'"""'}
+    // 去掉首尾围栏后的代码正文（正常态输入区只显示正文）。
+    function codeContent(text){
+        const s=String(text||""),lines=s.split("\n")
+        if(lines.length<2)return ""
+        const fence=codeFence(s)
+        let end=lines.length
+        if(lines[lines.length-1].trim()===fence)end=lines.length-1
+        return lines.slice(1,end).join("\n")
+    }
+    function codeFull(text,content){const fence=codeFence(text);return fence+"\n"+content+"\n"+fence}
+    // 点击渲染后的代码块时，把行号/列估算映射回正文光标位置。
+    function codePositionAt(i,px,py){
+        const lines=codeContent(items[i]?.text||"").split("\n")
+        const size=Math.max(1,Math.round(15*win.fontScale))
+        const line=Math.max(0,Math.min(lines.length-1,Math.floor((py-13)/(size*1.5))))
+        const col=Math.max(0,Math.min(lines[line].length,Math.round((px-11)/(size*.55))))
+        let pos=col
+        for(let n=0;n<line;n++)pos+=lines[n].length+1
+        return pos
+    }
+    // 推导块（::: … :::）与代码块结构一致：单行多行围栏文本，正常态在块内输入，双击进源码态。
+    function isDerivationBlock(text){return /^\s*(?::::+|：：：+)[ \t]*(?:\n|$)/.test(text)}
+    function derivFence(text){const m=String(text||"").match(/^[ \t]*((?::::+|：：：+))/);return m?m[1]:":::"}
+    // 去掉首尾围栏后的推导正文（正常态输入区只显示正文：每行一条 LaTeX，缩进行为居中原因）。
+    function derivContent(text){
+        const s=String(text||""),lines=s.split("\n")
+        if(lines.length<2)return ""
+        const fence=derivFence(s)
+        let end=lines.length
+        if(lines[lines.length-1].trim()===fence)end=lines.length-1
+        return lines.slice(1,end).join("\n")
+    }
+    function derivFull(text,content){const fence=derivFence(text);return fence+"\n"+content+"\n"+fence}
+    // 推导正文按行拆成「公式行」与缩进的「原因行」，供预览和实时渲染使用。
+    function derivLines(content){
+        return String(content||"").split("\n").map(line=>{
+            const indented=/^[ \t]+/.test(line)
+            return {kind:indented?"reason":"eq",text:line.replace(/^[ \t]+/,"")}
+        })
+    }
+    function isBlockText(text){return isCodeBlock(text||"")||isDerivationBlock(text||"")}
+    function inSource(i){
+        const it=items[i];if(!it||!sourceId)return false
+        return isBlockText(it.text||"")&&it.id===sourceId
+    }
+    function tapFocus(i,x,y){recentFocusRow=i;recentFocusAt=Date.now();recentFocusX=x||0;recentFocusY=y||0}
+    // 第一次点击把行切到输入态；紧接着在同一位置的第二击视为双击 → 进入源码态。
+    // 普通文本行不拦截，保留双击选词；位置不同的快速连点也不算双击。
+    function areaTapped(i,x,y){
+        if(recentFocusRow===i&&Date.now()-recentFocusAt<450&&Math.abs((x||0)-recentFocusX)<28&&Math.abs((y||0)-recentFocusY)<28){
+            recentFocusRow=-1;recentFocusAt=0
+            const it=items[i]
+            if(it&&isBlockText(it.text||"")){doubleTap(i);return true}
+        }
+        return false
+    }
+    // 双击代码块 / 推导块（渲染态或正常输入态均可）进入源码态，光标落在对应正文位置。
+    function doubleTap(i){
+        const it=items[i];if(!it)return
+        const raw=it.text||""
+        if(!isBlockText(raw)||inSource(i))return
+        const code=isCodeBlock(raw)
+        const fence=code?codeFence(raw):derivFence(raw),content=code?codeContent(raw):derivContent(raw)
+        const d=blocks.itemAt(i)
+        let cpos=content.length
+        const editor=d?(code?d.codeEditor:d.derivEditor):null
+        if(editor&&editor.activeFocus)cpos=editor.cursorPosition
+        sourceId=it.id;codeRowFocus="";recentFocusRow=-1;recentFocusAt=0
+        focusAt(i,Math.min(raw.length,fence.length+1+cpos))
+    }
+    function exitSource(){
+        if(!sourceId)return false
+        const id=sourceId
+        const idx=items.findIndex(r=>r.id===id&&isBlockText(r.text||""))
+        let rawPos=-1
+        if(idx>=0){const d=blocks.itemAt(idx);if(d&&d.editor)rawPos=d.editor.cursorPosition}
+        sourceId=""
+        if(idx>=0){
+            const raw=items[idx].text||"",code=isCodeBlock(raw)
+            const fence=code?codeFence(raw):derivFence(raw),content=code?codeContent(raw):derivContent(raw)
+            const pos=rawPos>=0?Math.max(0,Math.min(content.length,rawPos-fence.length-1)):content.length
+            // 源码态直接改的是整行原文（内存中的 items 已同步）；普通输入区的绑定可能还是旧值，退出前先对齐。
+            const d=blocks.itemAt(idx),normal=d?(code?d.codeArea:d.derivEditor):null
+            if(normal&&normal.text!==content)normal.text=content
+            focusBlock(idx,pos)
+        }
+        return true
+    }
+    function focusBlock(i,pos){
+        sourceId=""
+        current=Math.max(0,Math.min(items.length-1,i))
+        const delegate=blocks.itemAt(current)
+        if(!delegate)return
+        const it=items[current]
+        if(it)codeRowFocus=it.id
+        const field=isCodeBlock(it?.text||"")?delegate.codeEditor:delegate.derivEditor
+        input=field
+        field.forceActiveFocus()
+        field.cursorPosition=pos===undefined?field.length:Math.max(0,Math.min(pos,field.length))
+        Qt.callLater(reveal)
+    }
+    function checkSourceFocus(){
+        if(!sourceId)return
+        const a=win.activeFocusItem
+        const idx=a&&a.blockIndex!==undefined?a.blockIndex:-1
+        if(idx<0||!inSource(idx))sourceId=""
+    }
+    // GFM 表格块：首行表头 + 第二行分隔行（| --- | --- |），后续为数据行。
+    function isTableBlock(text){
+        const lines=String(text||"").split("\n")
+        return lines.length>=2&&/^\s*\|.*\|\s*$/.test(lines[0])&&/^\s*\|\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|\s*$/.test(lines[1])
+    }
+    function routeTable(e,field,ctrl,shift,k){
+        if(!field||ctrl||shift||!(k===Qt.Key_Return||k===Qt.Key_Enter))return false
+        const text=field.text,lines=text.split("\n")
+        const cur=text.slice(0,field.cursorPosition).split("\n").length-1
+        const sample=lines[cur<=1?0:cur]||lines[0]
+        const count=Math.max(1,sample.trim().replace(/^\|/,"").replace(/\|$/,"").split("|").length)
+        const row="| "+Array.from({length:count},()=>"").join(" | ")+" |"
+        const atLine=cur<=1?Math.min(2,lines.length):cur+1
+        let insertAt=0,payload=""
+        if(atLine>=lines.length){insertAt=text.length;payload="\n"+row}
+        else{insertAt=atLine===0?0:lines.slice(0,atLine).join("\n").length+1;payload=row+"\n"}
+        field.insert(insertAt,payload)
+        field.cursorPosition=insertAt+(payload.charAt(0)==="\n"?1:0)+2
+        return true
+    }
     function blockFence(text){
         const m=String(text||"").match(/^[ \t]*("""+|:::+|：：：+)/)
         return m?m[1]:null
@@ -34,110 +341,26 @@ FocusScope {
         if(lines.length>1&&lines[lines.length-1].trim()===fence)return text
         return text.replace(/[ \t]*$/,"")+"\n"+fence
     }
+    // 公式补全（\alp → Tab 等）：推导块内非缩进的公式行按纯数学环境处理。
     readonly property bool mathLine:{
         if(!input||!items[current])return false
-        if(items[current]?.derivRow)return (items[current].depth||0)<=(items[current].derivBase||0)
-        if(!isDerivationBlock(items[current].text))return false
-        const before=input.text.slice(0,input.cursorPosition)
-        const line=before.slice(before.lastIndexOf("\n")+1)
-        return !/^[ \t]/.test(line)
-    }
-    function expandDerivBlocks(list){
-        const out=[]
-        let i=0
-        while(i<list.length){
-            const r=list[i]
-            if(r.derivFence){out.push(r);i++;continue}
-            const fenceLine=String(r.text||"").match(/^[ \t]*(:::+|：：：+)[ \t]*$/)
-            if(fenceLine){
-                const fence=fenceLine[1]
-                let end=-1
-                for(let j=i+1;j<list.length;j++)if(String(list[j].text||"").trim()===fence){end=j;break}
-                if(end>i){
-                    const base=r.depth
-                    out.push(Object.assign({},r,{text:fence,derivFence:"start",derivRow:false,derivBase:undefined}))
-                    let n=0
-                    for(let j=i+1;j<end;j++){
-                        const row=list[j]
-                        const indented=(row.depth||0)>base
-                        out.push(Object.assign({},row,{marker:"",indent:"",depth:indented?base+1:base,derivRow:true,derivBase:base,derivFence:undefined}))
-                        n++
-                    }
-                    if(!n)out.push(Object.assign({},r,{text:"",marker:"",indent:"",depth:base,derivRow:true,derivBase:base,derivFence:undefined}))
-                    out.push(Object.assign({},list[end],{text:fence,derivFence:"end",derivRow:false,derivBase:undefined}))
-                    i=end+1
-                    continue
-                }
-                out.push(r);i++;continue
-            }
-            if(isDerivationBlock(r.text)){
-                const fence=blockFence(r.text)||":::"
-                const lines=r.text.split("\n")
-                const base=r.depth
-                out.push(Object.assign({},r,{text:fence,derivFence:"start",derivRow:false,derivBase:undefined}))
-                let inner=lines.slice(1,-1)
-                if(!inner.length)inner=[""]
-                for(const line of inner){
-                    const indented=/^[ \t]/.test(line)
-                    out.push(Object.assign({},r,{text:line.replace(/^[ \t]+/,""),marker:"",indent:"",depth:indented?base+1:base,derivRow:true,derivBase:base,derivFence:undefined}))
-                }
-                out.push(Object.assign({},r,{text:fence,derivFence:"end",derivRow:false,derivBase:undefined}))
-                i++
-                continue
-            }
-            out.push(r);i++
+        const d=blocks.itemAt(current)
+        if(d&&input===d.derivEditor){
+            const before=String(input.text).slice(0,input.cursorPosition)
+            return !/^[ \t]/.test(before.slice(before.lastIndexOf("\n")+1))
         }
-        return out
-    }
-    function normalizeDerivRows(list){
-        let inDeriv=false,activeBase=0
-        for(let n=0;n<list.length;n++){
-            const r=list[n]
-            if(r.derivFence==="start"){
-                activeBase=r.depth;inDeriv=true;r.derivRow=false;r.derivBase=activeBase
-            }else if(r.derivFence==="end"){
-                inDeriv=false;r.derivRow=false;r.derivBase=activeBase;r.depth=activeBase
-            }else if(inDeriv){
-                r.derivRow=true;r.derivBase=activeBase
-                r.depth=Math.max(activeBase,Math.min(activeBase+1,r.depth))
-            }else{
-                r.derivRow=false;r.derivBase=undefined
-            }
-        }
-        return list
-    }
-    function packDerivBlocks(list){
-        const out=[]
-        let i=0
-        while(i<list.length){
-            const r=list[i]
-            if(r.derivFence==="start"){
-                const fence=r.text||":::"
-                const base=r.depth
-                let end=i+1,inner=[]
-                while(end<list.length&&list[end].derivFence!=="end"){inner.push(list[end]);end++}
-                const text=fence+"\n"+inner.map(x=>(x.depth||0)>base?"    "+x.text:x.text).join("\n")+"\n"+fence
-                out.push(Object.assign({},r,{text:text,derivFence:undefined,derivRow:undefined,derivBase:undefined}))
-                i=end<list.length?end+1:end
-                continue
-            }
-            if(r.derivFence==="end"){
-                out.push(Object.assign({},r,{derivFence:undefined,derivRow:undefined,derivBase:undefined}))
-                i++;continue
-            }
-            out.push(r);i++
-        }
-        return out
+        return isDerivationBlock(items[current].text||"")
     }
     function insertDerivBlock(){
         const at=Math.max(0,Math.min(current+1,items.length))
-        const base=0
-        const start=Object.assign(author.run("newRow",[":::",base,"- "]),{derivFence:"start"})
-        const inner=Object.assign(author.run("newRow",["",base,"- "]),{derivRow:true,derivBase:base})
-        const end=Object.assign(author.run("newRow",[":::",base,"- "]),{derivFence:"end"})
+        // 与代码块相同：单行多行围栏文本，不带列表标记；插入后直接在块内输入。
+        let baseDepth=treeRoot.items[treeRoot.current]?.depth||0
+        if(treeRoot.sheetMode&&treeRoot.sheetView.active&&!treeRoot.sheetView.overview)
+            baseDepth=Math.max(1,baseDepth)
+        const entry=author.run("newRow",[":::\n\n:::",baseDepth,""])
         const next=items.slice()
-        next.splice(at,0,start,inner,end)
-        change(next,at+1,0)
+        next.splice(at,0,entry)
+        change(next,at,0)
     }
     function indentCodeLines(field,back){
         if(!field)return
@@ -158,7 +381,6 @@ FocusScope {
         const pos=field.cursorPosition
         const before=field.text.slice(0,pos)
         const lineStart=before.lastIndexOf("\n")+1
-        if(lineStart===0)return
         let lineEnd=field.text.indexOf("\n",pos)
         if(lineEnd<0)lineEnd=field.text.length
         const line=field.text.slice(lineStart,lineEnd)
@@ -168,6 +390,36 @@ FocusScope {
         }else if(!/^[ \t]/.test(line)){
             field.insert(lineStart,"    ");field.cursorPosition=pos+4
         }
+    }
+    // Ctrl+Enter：代码块 / 推导块（正常输入态或源码态）退出到块后的新行。
+    function exitBlockFromFocus(){
+        const curItem=items[current],curDel=blocks.itemAt(current)
+        if(curItem&&curDel&&isTableBlock(curItem.text||"")&&curDel.tableEditor&&curDel.tableEditor.active){
+            curDel.tableEditor.endEdit()
+            exitTable(current)
+            return true
+        }
+        const a=win.activeFocusItem
+        if(!a||a.blockIndex===undefined)return false
+        const i=a.blockIndex,it=items[i],d=blocks.itemAt(i)
+        if(!it||!d||!isBlockText(it.text||""))return false
+        if(a!==d.codeEditor&&a!==d.derivEditor&&a!==d.editor)return false
+        exitBlock(i,a)
+        return true
+    }
+    function exitTable(i){
+        if(i<0||!items[i])return
+        const list=items.slice()
+        let depth=items[i].depth||0
+        if(sheetMode&&sheetView.active&&!sheetView.overview)depth=Math.max(1,depth)
+        const entry=author.run("newRow",["",depth,"- "])
+        list.splice(i+1,0,entry)
+        change(list,i+1,0)
+    }
+    function navigateFromTable(i,dir){
+        let n=i+dir
+        while(n>=0&&n<items.length&&hidden(n))n+=dir
+        if(n>=0&&n<items.length)focusAt(n,dir<0?undefined:0)
     }
     function exitBlock(i,field){
         const list=items.slice()
@@ -209,32 +461,35 @@ FocusScope {
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indentCodeLines(field,k===Qt.Key_Backtab||shift);return true}
         return false
     }
-    function routeDerivation(e,i,field,ctrl,shift,k){
+    // 代码块正常态：输入区只编辑围栏之间的正文，Tab/Shift+Tab 缩进，Ctrl+Enter 退出。
+    function routeCodeNormal(e,i,field){
+        const k=e.key,ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier
+        if(!field||field.inputMethodComposing)return false
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
-            if(ctrl){exitBlock(i,field);return true}
-            if(!field)return false
-            const pos=field.cursorPosition
-            let lineEnd=field.text.indexOf("\n",pos)
-            if(lineEnd<0)lineEnd=field.text.length
-            field.insert(lineEnd,"\n")
-            field.cursorPosition=lineEnd+1
-            return true
+            if(ctrl&&!shift){exitBlock(i,field);return true}
+            return false
+        }
+        if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indentCodeLines(field,k===Qt.Key_Backtab||shift);return true}
+        if(k===Qt.Key_Backspace&&field.selectionStart===0&&field.selectionEnd===0&&!field.text){
+            const next=items.slice();next[i]=Object.assign({},items[i],{text:""})
+            change(next,i,0);return true
+        }
+        return false
+    }
+    // 推导块正常态：与代码块一样的多行输入区，每行一条 LaTeX；Tab/Shift+Tab 把当前行切为缩进的原因行，
+    // Ctrl+Enter 退出块；公式补全（\alp 等）沿用 Assist。
+    function routeDerivNormal(e,i,field){
+        const k=e.key,ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier
+        if(!field||field.inputMethodComposing)return false
+        if(writer.keys(e))return true
+        if(k===Qt.Key_Return||k===Qt.Key_Enter){
+            if(ctrl&&!shift){exitBlock(i,field);return true}
+            return false
         }
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){toggleDerivationLine(field,k===Qt.Key_Backtab||shift);return true}
-        if(k===Qt.Key_Backspace&&field&&field.selectionStart===field.selectionEnd){
-            const pos=field.cursorPosition
-            const before=field.text.slice(0,pos)
-            const lineStart=before.lastIndexOf("\n")+1
-            if(lineStart===0)return false
-            let lineEnd=field.text.indexOf("\n",pos)
-            if(lineEnd<0)lineEnd=field.text.length
-            if(field.text.slice(lineStart,lineEnd).trim()===""){
-                const removeEnd=Math.min(lineEnd+1,field.text.length)
-                field.remove(lineStart,removeEnd)
-                field.cursorPosition=Math.min(lineStart,field.text.length)
-                return true
-            }
-            return false
+        if(k===Qt.Key_Backspace&&field.selectionStart===0&&field.selectionEnd===0&&!field.text){
+            const next=items.slice();next[i]=Object.assign({},items[i],{text:""})
+            change(next,i,0);return true
         }
         return false
     }
@@ -249,29 +504,61 @@ FocusScope {
         return -1
     }
     function start(list,line,preview){
-        clear();items=normalizeDerivRows(expandDerivBlocks(JSON.parse(JSON.stringify(list))))
+        clear();items=JSON.parse(JSON.stringify(list))
+        // 恢复上次关闭碎片时保存的展开/收缩状态；首次打开（无保存记录）默认只显示标题（折叠所有带子项的行）。
+        const saved=savedFoldKeys()
+        if(saved){folds=[];applyFoldKeys(saved)}
+        else folds=[]
         let i=items.findIndex(t=>t.line>line)
         let at=i<0?items.length-1:Math.max(0,i-1)
+        if(sheetMode&&sheetView.active&&hidden(at)){
+            const first=firstVisible()
+            if(first>=0)at=first
+        }
         if(!preview)focusAt(at)
-        else{current=at;input=blocks.itemAt(at)?.editor||null}
+        else{current=at;input=isBlockText(items[at]?.text||"")?null:(blocks.itemAt(at)?.editor||null)}
     }
     function offset(){
-        return items.slice(0,current).reduce((n,r)=>n+r.depth*2+r.text.length+r.marker.length+1,0)+
-               (items[current]?.depth||0)*2+(items[current]?.marker.length||0)+(input?.cursorPosition||0)
+        const before=items.slice(0,current).reduce((n,r)=>n+r.depth*2+r.text.length+r.marker.length+1,0)
+        const it=items[current]||{}
+        const base=(it.depth||0)*2+(it.marker?.length||0)
+        const d=blocks.itemAt(current)
+        if(input&&d&&(input===d.codeEditor||input===d.derivEditor))return before+base+(blockFence(it.text||"")||"").length+1+(input.cursorPosition||0)
+        return before+base+(input?.cursorPosition||0)
     }
     function focusAt(n,pos){
         current=Math.max(0,Math.min(items.length-1,n))
         let delegate=blocks.itemAt(current)
         if(!delegate)return
-        input=delegate.editor
-        input.forceActiveFocus()
-        input.cursorPosition=pos===undefined?input.length:Math.min(pos,input.length)
+        const it=items[current]
+        if(it&&isBlockText(it.text||"")&&!inSource(current)){
+            codeRowFocus=it.id
+            const raw=it.text||""
+            const content=isCodeBlock(raw)?codeContent(raw):derivContent(raw)
+            const field=isCodeBlock(raw)?delegate.codeEditor:delegate.derivEditor
+            // 普通输入区可能停留在进入源码/源码编辑之前的旧文本，聚焦前先对齐到最新正文。
+            if(field&&field.text!==content)field.text=content
+            input=field
+            input.forceActiveFocus()
+            input.cursorPosition=pos===undefined?input.length:Math.min(pos,input.length)
+        }else if(it&&writer.pageMode&&isTableBlock(it.text||"")&&delegate.tableEditor){
+            // 书写页中的表格保持可交互表格渲染，聚焦时直接进入第一个单元格。
+            codeRowFocus="";input=null;selected=[]
+            delegate.tableEditor.beginEdit(0,0)
+        }else{
+            // 聚焦普通行时清掉代码块 / 推导块的聚焦标记，否则重建后的块行会停留在输入态。
+            codeRowFocus=""
+            input=delegate.editor
+            input.forceActiveFocus()
+            input.cursorPosition=pos===undefined?input.length:Math.min(pos,input.length)
+        }
         Qt.callLater(reveal)
     }
     function reveal(){
         let r=blocks.itemAt(current)
         if(!r||!r.visible)return
-        let y=r.y+r.editor.cursorRectangle.y
+        const field=r.blockNormal?(r.codeRow?r.codeEditor:r.derivEditor):r.editor
+        let y=r.y+field.cursorRectangle.y
         if(writer.pageMode){sheet.reveal(column,y,36);return}
         flick.contentY=Math.max(0,Math.min(flick.contentHeight-flick.height,Math.min(y,Math.max(flick.contentY,y+36-flick.height))))
     }
@@ -284,14 +571,17 @@ FocusScope {
         if(!src.length)return
         let st=JSON.parse(src.pop())
         if(redo)past.push(captureState());else future.push(captureState())
-        selected=[];proposal=-1;editGroup=-1;folds=st[3]
-        items=normalizeDerivRows(st[0]);writer.sync(packDerivBlocks(items));focusAt(st[1],st[2])
+        selected=[];proposal=-1;editGroup=-1;folds=st[3];sourceId="";codeRowFocus="";recentFocusRow=-1;recentFocusAt=0
+        items=st[0];writer.sync(items);focusAt(st[1],st[2])
+        if(writer&&writer.persistState)writer.persistState()
     }
     function change(next,n,pos){
         if(!next)return
         checkpoint();proposal=-1;selected=[]
-        items=normalizeDerivRows(JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])])))
-        writer.sync(packDerivBlocks(items));focusAt(n,pos)
+        items=JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])]))
+        if(sourceId&&!items.some(r=>r.id===sourceId))sourceId=""
+        if(codeRowFocus&&!items.some(r=>r.id===codeRowFocus))codeRowFocus=""
+        writer.sync(items);focusAt(n,pos)
     }
     function typing(i,value){
         if(i<0||!items[i]||items[i].text===value)return
@@ -303,35 +593,55 @@ FocusScope {
             Qt.callLater(()=>{
                 if(idx<0||!items[idx])return
                 const next=items.slice()
-                next[idx]=Object.assign({},items[idx],{text:target+"\n\n"+target})
-                change(next,idx,target.length+1)
+                next[idx]=Object.assign({},items[idx],{text:target+"\n\n"+target,marker:"",indent:undefined,originalDepth:undefined})
+                change(next,idx,0)
             })
             return
         }
-        if((fence===":::"||fence==="：：：")&&!items[i].derivRow&&!items[i].derivFence){
+        if(fence===":::"||fence==="：：："){
             const target=fence,idx=i
             Qt.callLater(()=>{
                 if(idx<0||!items[idx])return
-                const base=items[idx].depth||0
-                const marker=items[idx].marker||"- "
-                const start=Object.assign(author.run("newRow",[target,base,marker]),{derivFence:"start"})
-                const inner=Object.assign(author.run("newRow",["",base,marker]),{derivRow:true,derivBase:base})
-                const end=Object.assign(author.run("newRow",[target,base,marker]),{derivFence:"end"})
                 const next=items.slice()
-                next.splice(idx,1,start,inner,end)
-                change(next,idx+1,0)
+                // 与代码块相同：转成单个多行围栏块，进入块内正常输入态。
+                next[idx]=Object.assign({},items[idx],{text:target+"\n\n"+target,marker:"",indent:undefined,originalDepth:undefined})
+                change(next,idx,0)
             })
             return
         }
         items[i].text=value
-        proposal=-1;writer.sync(packDerivBlocks(items))
+        proposal=-1;writer.sync(items)
         Qt.callLater(reveal)
+    }
+    // 代码块正常态输入：把正文重新包回围栏，沿用 typing 的撤销分组与同步。
+    // 同时把最新的围栏全文写回该行的源码编辑区（它不在焦点，不会触发二次输入），
+    // 这样退出编辑后的渲染预览和双击进入的源码态都能看到最新内容。
+    function codeTyping(i,content){
+        const it=items[i];if(!it)return
+        const full=codeFull(it.text||'"""\n\n"""',content)
+        typing(i,full)
+        const d=blocks.itemAt(i)
+        if(d&&d.editor&&d.editor.text!==full)d.editor.text=full
+    }
+    // 推导块正常态输入：同代码块，把各行 LaTeX 重新包回 ::: 围栏并同步源码编辑区。
+    function derivTyping(i,content){
+        const it=items[i];if(!it)return
+        const full=derivFull(it.text||':::\n\n:::',content)
+        typing(i,full)
+        const d=blocks.itemAt(i)
+        if(d&&d.editor&&d.editor.text!==full)d.editor.text=full
     }
     Timer{id:groupTimer;interval:550;onTriggered:treeRoot.editGroup=-1}
     function hidden(i){
+        const view=sheetView
+        if(view.active){
+            if(view.overview){if((items[i]?.depth||0)!==0||!view.ids.includes(items[i]?.id))return true}
+            else if(i<=view.start||i>=view.end)return true
+        }
         let depth=items[i]?.depth||0
         for(let j=i-1;j>=0&&depth>0;j--)if(items[j].depth<depth){
-            if(folds.includes(items[j].id))return true
+            // Sheet 模式下，正在查看的 sheet 父行本身不参与折叠（它的子项就是本页内容）。
+            if(!(view.active&&!view.overview&&j===view.start)&&folds.includes(items[j].id))return true
             depth=items[j].depth
         }
         return false
@@ -340,6 +650,7 @@ FocusScope {
         let id=items[i].id
         folds=folds.includes(id)?folds.filter(x=>x!==id):folds.concat(id)
         if(hidden(current))focusAt(i)
+        if(writer&&writer.persistState)writer.persistState()
     }
     function condensed(i){
         if(i<0||!items[i]?.mode||!folds.includes(items[i].id))return ""
@@ -369,17 +680,16 @@ FocusScope {
     }
     function indent(back){
         let list=items,at=current,pos=input?.cursorPosition||0
-        if(items[at]?.derivRow&&selected.length<=1){
-            const base=items[at].derivBase??(items[at].depth||0)
-            const targetDepth=back?base:base+1
-            if(items[at].depth!==targetDepth){
-                const next=items.slice()
-                next[at]=Object.assign({},items[at],{depth:targetDepth})
-                change(next,at,pos)
-            }
-            return
-        }
         let ranges=author.run("selectedSubtreeRanges",[items,selected.length?selected:[items[current].id]])
+        // Sheet 模式下不允许把内容行缩进/反缩进成顶层 sheet 行（保持 sheet 结构稳定）。
+        if(sheetMode&&sheetView.active){
+            const v=sheetView
+            for(const r of ranges||[]){
+                const d=items[r.start]?.depth||0
+                if(v.overview){if(d===0)return}
+                else if(back&&d<=1)return
+            }
+        }
         for(let r of ranges||[])list=author.run("indentSubtree",[list,r.start,back])
         if(!list||JSON.stringify(items)===JSON.stringify(list))return
         folds=folds.filter(id=>!list.slice(0,at).some(t=>t.id===id&&t.depth<list[at].depth))
@@ -427,43 +737,13 @@ FocusScope {
     function route(e,i,field){
         let ctrl=e.modifiers&Qt.ControlModifier,shift=e.modifiers&Qt.ShiftModifier,k=e.key
         if(field?.inputMethodComposing)return false
+        if(k===Qt.Key_Escape&&sourceId&&inSource(i)){exitSource();return true}
         if(field&&writer.keys(e))return true
         if(ctrl&&(k===Qt.Key_Z||k===Qt.Key_Y)){restore(k===Qt.Key_Y||!!shift);return true}
         const blockText=items[i]?.text||""
-        if(isCodeBlock(blockText))return routeCode(e,i,field,ctrl,shift,k)
-        const fence=items[i]?.derivFence
-        const inDeriv=!!items[i]?.derivRow
-        if(fence==="end"&&(k===Qt.Key_Return||k===Qt.Key_Enter)&&!shift&&!ctrl&&field){
-            const next=items.slice()
-            next.splice(i+1,0,author.run("newRow",["",items[i].depth,items[i].marker||"- "]))
-            change(next,i+1,0)
-            return true
-        }
-        if(inDeriv){
-            if(k===Qt.Key_Return||k===Qt.Key_Enter){
-                if(ctrl&&!shift){
-                    let endIdx=-1
-                    for(let n=i+1;n<items.length;n++)if(items[n]?.derivFence==="end"){endIdx=n;break}
-                    if(endIdx<0)endIdx=items.length-1
-                    const next=items.slice()
-                    next.splice(endIdx+1,0,author.run("newRow",["",items[i].derivBase??items[i].depth,items[i].marker||"- "]))
-                    change(next,endIdx+1,0)
-                    return true
-                }
-                if(shift&&field)return false
-                split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
-                return true
-            }
-            if(field&&k===Qt.Key_Backspace&&field.selectionStart===field.selectionEnd&&field.selectionEnd===0&&i>0&&!items[i].text){
-                if(items[i-1]?.derivFence==="start")return true
-                if(items[i-1]?.derivRow){
-                    const prev=items[i-1],next=items.slice()
-                    next.splice(i-1,2,Object.assign({},prev,{text:prev.text}))
-                    change(next,i-1,prev.text.length)
-                    return true
-                }
-            }
-        }
+        if(isTableBlock(blockText)&&routeTable(e,field,ctrl,shift,k))return true
+        if(isBlockText(blockText)&&inSource(i))return routeCode(e,i,field,ctrl,shift,k)
+        if(field&&ctrl&&!shift&&k===Qt.Key_V&&pasteOutlineLines(i,field))return true
         if(k===Qt.Key_Tab||k===Qt.Key_Backtab){indent(!!shift||k===Qt.Key_Backtab);return true}
         if(k===Qt.Key_Return||k===Qt.Key_Enter){
             if(shift&&field)return false
@@ -481,6 +761,7 @@ FocusScope {
         if(!field){
             if(k===Qt.Key_Escape||k===Qt.Key_F2){selected=[];focusAt(i);return true}
             if(k===Qt.Key_Space){fold(i);return true}
+            if(ctrl&&k===Qt.Key_V&&pasteOutlineRows(i))return true
             if(k===Qt.Key_Delete||k===Qt.Key_Backspace||(ctrl&&(k===Qt.Key_C||k===Qt.Key_X))){
                 let spans=author.run("selectedSubtreeRanges",[items,selected])
                 let next=items.slice(),collected=[]
@@ -489,16 +770,90 @@ FocusScope {
                 if(k!==Qt.Key_C)change(next,i)
                 return true
             }
-        }else if(k===Qt.Key_Backspace&&field.selectionEnd===0&&i>0){
-            if(items[i].depth>0){indent(true);return true}
-            let prev=items[i-1],next=items.slice()
-            next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
-            change(next,i-1,prev.text.length);return true
+        }else if(k===Qt.Key_Backspace&&field.selectionStart===0&&field.selectionEnd===0){
+            const d=items[i]?.depth||0
+            if(d>0&&!(sheetMode&&sheetView.active&&!sheetView.overview&&d<=1)){
+                indent(true);return true
+            }
+            if(i>0){
+                if(sheetMode&&sheetView.active&&hidden(i-1))return true
+                let prev=items[i-1],next=items.slice()
+                next.splice(i-1,2,Object.assign({},prev,{text:prev.text+items[i].text}))
+                change(next,i-1,prev.text.length);return true
+            }
         }
         return false
     }
     Item{id:selectionFocus;Keys.onPressed:e=>{if(treeRoot.selected.length)e.accepted=treeRoot.route(e,treeRoot.current,null)}}
     TextEdit{id:copyBox;visible:false}
+    function clipboardText(){
+        const keep=copyBox.text
+        copyBox.text=""
+        copyBox.paste()
+        const value=copyBox.text
+        copyBox.text=keep
+        return String(value||"")
+    }
+    function pastedParts(raw){
+        const text=raw.replace(/\r\n?/g,"\n").replace(/\n+$/,"")
+        const parts=text.split("\n")
+        return {text:text,parts:parts}
+    }
+    function isStructuredPaste(parts){
+        return parts.some(l=>/^\s*(?:[-*+]|\d+\.)\s+/.test(l))||/^\s*(?::::+|：：：+|""")[ \t]*$/.test(parts[0]||"")||/^\s*\|.*\|\s*$/.test(parts[0]||"")
+    }
+    // 大纲行内粘贴多行内容：拆成多条大纲行（保留列表层级/围栏块），而不是把换行塞进同一个块。
+    function pasteOutlineLines(i,field){
+        if(i<0||!items[i]||!field)return false
+        const cur=items[i]
+        if(isBlockText(cur.text||"")||isTableBlock(cur.text||""))return false
+        const parsedText=pastedParts(clipboardText())
+        if(parsedText.parts.length<2)return false
+        const parts=parsedText.parts,text=parsedText.text
+        const baseMarker=cur.marker||"- ",baseDepth=cur.depth||0
+        const parsed=author.run("parseBody",[text,[]])||[]
+        let texts=[],depths=[],markers=[]
+        if(isStructuredPaste(parts)&&parsed.length){
+            const first=parsed[0].depth||0
+            for(const r of parsed){
+                const t=r.text||""
+                texts.push(t)
+                depths.push(Math.max(0,baseDepth+(r.depth||0)-first))
+                const block=isBlockText(t)||isTableBlock(t)
+                markers.push(r.marker||(block?"":baseMarker))
+            }
+        }else{
+            for(const line of parts){texts.push(line);depths.push(baseDepth);markers.push(baseMarker)}
+        }
+        const start=field.selectionStart,end=field.selectionEnd
+        const before=field.text.slice(0,start),after=field.text.slice(end)
+        texts[0]=before+texts[0]
+        texts[texts.length-1]=texts[texts.length-1]+after
+        const list=items.slice()
+        list[i]=Object.assign({},cur,{text:texts[0],depth:depths[0],marker:markers[0]})
+        let at=i+1
+        for(let n=1;n<texts.length;n++)list.splice(at++,0,author.run("newRow",[texts[n],depths[n],markers[n]]))
+        const last=at-1
+        change(list,last,texts[texts.length-1].length-after.length)
+        return true
+    }
+    // 多选（无输入框）状态下粘贴：把剪贴板内容解析成大纲行插入到当前行之后。
+    function pasteOutlineRows(i){
+        if(i<0||!items[i])return false
+        const parsedText=pastedParts(clipboardText())
+        if(!parsedText.text)return false
+        const parsed=author.run("parseBody",[parsedText.text,[]])||[]
+        if(!parsed.length)return false
+        const baseDepth=items[i].depth||0
+        const list=items.slice()
+        let at=author.run("subtreeEnd",[items,i])
+        for(const r of parsed){
+            const t=r.text||"",block=isBlockText(t)||isTableBlock(t)
+            list.splice(at++,0,author.run("newRow",[t,Math.max(0,baseDepth+(r.depth||0)),r.marker||(block?"":"- ")]))
+        }
+        change(list,at-1,0)
+        return true
+    }
     Rectangle{visible:!writer.pageMode;anchors.fill:parent;radius:7;border.color:win.line;color:win.tools}
     Flickable{
         id:flick;anchors.fill:parent;anchors.margins:writer.pageMode?0:5;clip:!writer.pageMode;interactive:!writer.pageMode;boundsBehavior:Flickable.StopAtBounds
@@ -510,22 +865,42 @@ FocusScope {
                 id:blocks;model:treeRoot.items
                 Rectangle{
                     id:row;property alias editor:area
+                    property alias codeEditor:codeArea
+                    property alias derivEditor:derivArea
+                    property alias tableEditor:tableBlock
                     property bool childrenBelow:(treeRoot.items[index+1]?.depth||0)>modelData.depth
                     readonly property bool page:writer.pageMode
-                    readonly property bool preview:page&&!area.activeFocus&&!summary
+                    readonly property bool codeRow:treeRoot.isCodeBlock(modelData.text||"")
+                    readonly property bool derivBlock:treeRoot.isDerivationBlock(modelData.text||"")
+                    readonly property bool blockRow:codeRow||derivBlock
+                    readonly property bool tableRow:treeRoot.isTableBlock(modelData.text||"")
+                    readonly property bool source:treeRoot.inSource(index)
+                    readonly property bool blockNormal:blockRow&&!source
+                    readonly property bool codeNormal:codeRow&&!source
+                    readonly property bool derivNormal:derivBlock&&!source
+                    // 推导块正在圆角输入区内编辑（非预览、非源码）。
+                    readonly property bool derivEditing:derivNormal&&!preview
+                    // 表格行在书写页始终保持可交互表格（点击单元格直接修改、拖动列边界调宽），不切回原始 Markdown。
+                    readonly property bool preview:page&&!summary&&!source&&(tableRow||(!area.activeFocus&&!codeArea.activeFocus&&!derivArea.activeFocus&&!(blockRow&&treeRoot.codeRowFocus===modelData.id)))
+                    // 推导块正常输入时在下方实时渲染（边打边渲染）；推导正文取自源码编辑区，始终最新。
+                    readonly property var derivModel:{
+                        if(!derivBlock)return []
+                        const content=treeRoot.derivContent(area.text||"")
+                        return content.trim()?treeRoot.derivLines(content):[]
+                    }
+                    readonly property bool derivLive:derivEditing&&page&&derivModel.length>0
+                    readonly property real derivLiveY:derivBox.y+derivBox.height+8
+                    property bool derivLinkUnder:false
+                    // 边打边渲染：聚焦行下方实时渲染含 $ 的 Markdown。
+                    readonly property bool liveMath:page&&!preview&&!source&&!blockRow&&!!area.activeFocus&&String(area.text).includes("$")
                     readonly property int sourceLine:writer.field.text.split("\n").length&&index>=0?treeRoot.items.slice(0,index).reduce((a,r)=>a+r.text.split("\n").length,0):-1
                     visible:!treeRoot.hidden(index);width:column.width
-                    height:!visible?0:preview?Math.max(29,(modelData.derivRow?derivPreview.height:display.height)+5):Math.max(page?29:38,area.implicitHeight)
-                    radius:6;color:treeRoot.selected.includes(modelData.id)||writer.targetLine===sourceLine?Qt.alpha(win.accent,.15):area.activeFocus||hover.hovered?Qt.alpha(win.hover,page?.55:1):"transparent"
+                    height:!visible?0
+                        :preview?Math.max(29,(tableRow?tableBlock.height:(derivBlock?derivPreview.height:display.height))+5)
+                        :blockNormal?Math.max(page?29:38,(codeRow?codeBox.height+codeBox.y:derivBox.y+derivBox.height+(derivLive?8+derivPreview.height+16:0))+(page?4:8))
+                        :Math.max(page?29:38,area.height+(liveMath?livePanel.height+8:0))
+                    radius:6;color:treeRoot.selected.includes(modelData.id)||writer.targetLine===sourceLine?Qt.alpha(win.accent,.15):(area.activeFocus||codeArea.activeFocus||derivArea.activeFocus||(tableRow&&tableBlock.active))||hover.hovered?Qt.alpha(win.hover,page?.55:1):"transparent"
                     border.color:win.accent;border.width:writer.targetLine===sourceLine?1:0
-                    Rectangle{
-                        visible:(modelData.derivFence==="start"||modelData.derivRow||modelData.derivFence==="end")&&!(treeRoot.selected.includes(modelData.id)||area.activeFocus||hover.hovered||writer.targetLine===sourceLine)
-                        anchors.fill:parent;radius:6;color:Qt.alpha(win.accent,win.dark?0.06:0.045)
-                    }
-                    Rectangle{
-                        visible:modelData.derivFence==="start"||modelData.derivRow||modelData.derivFence==="end"
-                        x:0;y:0;width:3;height:row.height;color:Qt.alpha(win.accent,0.55)
-                    }
                     HoverHandler{id:hover}
                     Repeater{model:row.page?Math.min(14,modelDataDepth):0
                         property int modelDataDepth:Math.floor(row.indent/22)
@@ -553,7 +928,7 @@ FocusScope {
                     }
                     Text{
                         x:row.indent+(row.page?15:32)+row.gutter;y:row.page?0:6;width:row.page?16:26;height:28;verticalAlignment:Text.AlignVCenter;horizontalAlignment:Text.AlignHCenter
-                        color:handle.containsMouse||area.activeFocus||modelData.mode?win.accent:Qt.alpha(win.writerMuted,.75)
+                        color:handle.containsMouse||area.activeFocus||codeArea.activeFocus||derivArea.activeFocus||modelData.mode?win.accent:Qt.alpha(win.writerMuted,.75)
                         text:modelData.mode?"∑":handle.containsMouse?"⠿":"•";font.pixelSize:17
                         MouseArea{
                             id:handle;objectName:"handle"+index;anchors.fill:parent;preventStealing:true;hoverEnabled:true
@@ -588,88 +963,189 @@ FocusScope {
                         TapHandler{onTapped:treeRoot.fold(index)}
                     }
                     Content{
-                        id:display;objectName:"blockView"+index;visible:row.preview&&!modelData.derivRow&&modelData.derivFence!=="start"&&modelData.derivFence!=="end"
+                        id:display;objectName:"blockView"+index;visible:row.preview&&!row.derivBlock&&!row.tableRow
                         x:area.x+2;y:2;width:Math.max(1,area.width-8);pageText:row.page
                         hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
                         lineNumber:row.sourceLine
                         body:row.preview?area.text:"";ink:win.writerInk;px:15
                     }
-                    Text{
-                        visible:row.preview&&(modelData.derivFence==="start"||modelData.derivFence==="end")
-                        x:area.x+2;y:row.page?2:6;text:modelData.text||":::";font.family:"Consolas"
-                        font.pixelSize:Math.round(12*win.fontScale);color:win.writerMuted;textFormat:Text.PlainText
+                    // 书写页可交互表格：逐一编辑单元格内容 + 拖动列边界调整列宽（Word 式）。
+                    TableBlock{
+                        id:tableBlock;objectName:"tableBlock"+index
+                        visible:row.preview&&row.tableRow&&!row.summary
+                        x:area.x+2;y:2;width:Math.max(1,area.width-8)
+                        text:row.tableRow?(modelData.text||""):""
+                        widths:row.tableRow?treeRoot.savedTableWidths(index):[]
+                        ink:win.writerInk
+                        onEdited:value=>treeRoot.tableChanged(index,value)
+                        onResized:value=>treeRoot.saveTableWidths(index,value)
+                        onExitBelow:treeRoot.exitTable(index)
+                        onNavigateOut:dir=>treeRoot.navigateFromTable(index,dir)
                     }
+                    // 推导块实时渲染底板（正常输入态，输入框下方）；必须排在 derivPreview 之前，避免盖住渲染内容。
+                    Rectangle{
+                        id:derivLiveBg;objectName:"derivLive"+index
+                        visible:row.derivLive
+                        x:derivBox.x;y:row.derivLiveY
+                        width:Math.max(1,derivBox.width);height:derivPreview.height+16
+                        radius:7;color:win.dark?"#1f1f1f":"#fafaf7"
+                        border.width:1;border.color:win.writerLine
+                    }
+                    // 推导块渲染：预览态显示渲染结果；正常输入态在输入框下方实时渲染每一行。
+                    // 直接复用 Content 的推导围栏渲染，与卡片 / 正文预览的中心对齐与原因行样式保持一致。
                     Item{
-                        id:derivPreview
-                        visible:row.preview&&modelData.derivRow
-                        x:area.x+2;width:Math.max(1,area.width-8)
-                        height:eqRow.height+reasonCol.height
-                        Item{
-                            id:eqRow
-                            visible:modelData.depth<=(modelData.derivBase||0)
+                        id:derivPreview;objectName:"derivPreview"+index
+                        visible:(row.preview||row.derivLive)&&row.derivBlock&&!row.summary
+                        x:row.derivEditing?derivBox.x+10:area.x+2
+                        y:row.derivEditing?row.derivLiveY+8:(row.page?2:4)
+                        width:Math.max(1,row.derivEditing?derivBox.width-20:area.width-8)
+                        height:derivBody.height
+                        Content{
+                            id:derivBody
                             width:parent.width
-                            height:visible?(modelData.text.trim()?eqImage.height:18):0
-                            Image{
-                                id:eqImage
-                                visible:!!modelData.text.trim()
-                                anchors.horizontalCenter:parent.horizontalCenter
-                                source:modelData.text.trim()?win.math(modelData.text,false,win.writerInk):""
-                                width:Math.min(parent.width,implicitWidth*15/32)
-                                height:implicitWidth?width*implicitHeight/implicitWidth:0
-                                mipmap:true;fillMode:Image.PreserveAspectFit
-                            }
-                            Text{
-                                visible:!modelData.text.trim()
-                                anchors.horizontalCenter:parent.horizontalCenter
-                                text:"输入纯 LaTeX 公式（Tab 切为居中原因）";font.pixelSize:12;color:win.writerMuted
-                            }
-                        }
-                        Column{
-                            id:reasonCol
-                            visible:modelData.depth>(modelData.derivBase||0)
-                            width:parent.width;spacing:2
-                            height:visible?implicitHeight:0
-                            Text{anchors.horizontalCenter:parent.horizontalCenter;text:"↓";font.pixelSize:13;color:win.writerMuted}
-                            Content{id:reasonContent;width:parent.width;body:modelData.text;ink:win.writerMuted;px:13;pageText:row.page;hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null;lineNumber:row.sourceLine}
+                            body:derivPreview.visible?(":::\n"+treeRoot.derivContent(area.text||"")+"\n:::"):""
+                            ink:win.writerInk;px:15
+                            pageText:row.page
+                            hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
+                            lineNumber:row.sourceLine
+                            onLinkUnderMouseChanged:row.derivLinkUnder=linkUnderMouse
                         }
                     }
-                    Text{visible:row.preview&&!area.text&&!modelData.derivRow;x:area.x+2;y:4;text:index===0?"开始书写…":"";font.pixelSize:14;color:win.writerMuted}
+                    Text{visible:row.preview&&!area.text&&!row.derivBlock&&!row.tableRow;x:area.x+2;y:4;text:index===0?"开始书写…":"";font.pixelSize:14;color:win.writerMuted}
+                    Text{visible:row.preview&&row.derivBlock&&!row.derivModel.length;x:area.x+2;y:6;text:"空推导块 · 点击输入";font.pixelSize:13;color:win.writerMuted}
                     TapHandler{
-                        enabled:row.preview
+                        enabled:row.preview&&!row.tableRow
                         onTapped:ev=>{
                             let p=ev.position
-                            if(p.x<area.x||p.x>area.x+area.width||display.linkUnderMouse||reasonContent.linkUnderMouse)return
+                            if(p.x<area.x||p.x>area.x+area.width||display.linkUnderMouse||row.derivLinkUnder)return
                             comparison.close()
-                            const pos=area.positionAt(p.x-area.x,p.y-area.y)
-                            treeRoot.focusAt(index,Math.max(0,pos))
+                            if(row.codeRow){
+                                treeRoot.focusAt(index,treeRoot.codePositionAt(index,p.x-area.x,p.y-area.y))
+                            }else if(row.derivBlock){
+                                treeRoot.focusAt(index)
+                            }else{
+                                const pos=area.positionAt(p.x-area.x,p.y-area.y)
+                                treeRoot.focusAt(index,Math.max(0,pos))
+                            }
+                            treeRoot.tapFocus(index,ev.scenePosition.x,ev.scenePosition.y)
+                        }
+                        onDoubleTapped:{
+                            if(row.blockRow){treeRoot.recentFocusRow=-1;treeRoot.recentFocusAt=0;treeRoot.doubleTap(index)}
                         }
                     }
                     TextArea{
                         id:area;objectName:"block"+index;Accessible.name:"大纲块 "+(index+1)
-                        visible:!row.summary
+                        visible:!row.summary&&!row.codeNormal&&!row.derivNormal
                         opacity:row.preview?0:1;z:row.preview?-1:1
                         activeFocusOnPress:!row.preview
                         x:row.indent+(row.page?35:60)+row.gutter;width:row.width-x-(modelData.mode?62:0)
-                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:(treeRoot.isCodeBlock(modelData.text)||modelData.derivFence==="start"||modelData.derivFence==="end")?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:(treeRoot.isTableBlock(modelData.text)||row.source)?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
+                        property int blockIndex:index
                         onActiveFocusChanged:{
                             if(activeFocus){treeRoot.current=index;treeRoot.input=area;treeRoot.selected=[]}
-                            else if(row.page&&win.active)focus=false
+                            else{
+                                if(row.page&&win.active)focus=false
+                                Qt.callLater(treeRoot.checkSourceFocus)
+                            }
                         }
                         onCursorRectangleChanged:if(activeFocus)Qt.callLater(treeRoot.reveal)
                         onTextChanged:if(activeFocus)treeRoot.typing(index,text)
                         Keys.onPressed:e=>e.accepted=treeRoot.route(e,index,area)
+                        TapHandler{acceptedButtons:Qt.LeftButton
+                            onSingleTapped:e=>{if(treeRoot.areaTapped(index,e.scenePosition.x,e.scenePosition.y))e.accepted=true}
+                            // 代码块 / 推导块源码行双击进入源码态；普通文本行不受影响。
+                            onDoubleTapped:{if(row.blockRow){treeRoot.recentFocusRow=-1;treeRoot.recentFocusAt=0;treeRoot.doubleTap(index)}}
+                        }
+                    }
+                    // 代码块正常态：圆角代码区，只编辑围栏之间的正文；双击切到源码态。
+                    Rectangle{
+                        id:codeBox;objectName:"codeBox"+index
+                        visible:row.codeNormal&&!row.preview&&!row.summary
+                        x:area.x;y:row.page?2:4
+                        width:Math.max(1,area.width);height:codeArea.implicitHeight+16
+                        radius:8;color:win.dark?"#1e2427":"#f2f3ef"
+                        border.width:1;border.color:codeArea.activeFocus?win.accent:win.writerLine
+                        TextArea{
+                            id:codeArea;objectName:"code"+index;Accessible.name:"代码块 "+(index+1)
+                            x:8;y:8;width:Math.max(1,codeBox.width-16);height:implicitHeight
+                            padding:0
+                            property int blockIndex:index
+                            color:win.ink;font.family:"Consolas";font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                            background:null
+                            text:row.codeNormal?treeRoot.codeContent(modelData.text||""):""
+                            placeholderText:"输入代码；双击进入源码"
+                            onActiveFocusChanged:{
+                                if(activeFocus){treeRoot.current=index;treeRoot.input=codeArea;treeRoot.selected=[];treeRoot.codeRowFocus=modelData.id}
+                                else{if(treeRoot.codeRowFocus===modelData.id)treeRoot.codeRowFocus="";Qt.callLater(treeRoot.checkSourceFocus)}
+                            }
+                            onCursorRectangleChanged:if(activeFocus)Qt.callLater(treeRoot.reveal)
+                            onTextChanged:if(activeFocus&&row.codeNormal)treeRoot.codeTyping(index,text)
+                            Keys.onPressed:e=>{if(!inputMethodComposing)e.accepted=treeRoot.routeCodeNormal(e,index,codeArea)}
+                            TapHandler{acceptedButtons:Qt.LeftButton
+                                onSingleTapped:e=>{if(treeRoot.areaTapped(index,e.scenePosition.x,e.scenePosition.y))e.accepted=true}
+                                // 代码块正常态双击进入源码态。
+                                onDoubleTapped:{treeRoot.recentFocusRow=-1;treeRoot.recentFocusAt=0;treeRoot.doubleTap(index)}
+                            }
+                        }
+                    }
+                    // 推导块正常态：与代码块相同的圆角输入区，每行一条 LaTeX；Tab 缩进为居中原因；双击切到源码态。
+                    Rectangle{
+                        id:derivBox;objectName:"derivBox"+index
+                        visible:row.derivEditing&&!row.summary
+                        x:area.x;y:row.page?2:4
+                        width:Math.max(1,area.width);height:derivArea.implicitHeight+16
+                        radius:8;color:win.dark?"#1e2427":"#f2f3ef"
+                        border.width:1;border.color:derivArea.activeFocus?win.accent:win.writerLine
+                        TextArea{
+                            id:derivArea;objectName:"deriv"+index;Accessible.name:"推导块 "+(index+1)
+                            x:8;y:8;width:Math.max(1,derivBox.width-16);height:implicitHeight
+                            padding:0
+                            property int blockIndex:index
+                            color:win.ink;font.family:win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                            background:null
+                            text:row.derivBlock?treeRoot.derivContent(modelData.text||""):""
+                            placeholderText:"每行一条 LaTeX 公式"
+                            onActiveFocusChanged:{
+                                if(activeFocus){treeRoot.current=index;treeRoot.input=derivArea;treeRoot.selected=[];treeRoot.codeRowFocus=modelData.id}
+                                else{if(treeRoot.codeRowFocus===modelData.id)treeRoot.codeRowFocus="";Qt.callLater(treeRoot.checkSourceFocus)}
+                            }
+                            onCursorRectangleChanged:if(activeFocus)Qt.callLater(treeRoot.reveal)
+                            onTextChanged:if(activeFocus&&row.derivNormal)treeRoot.derivTyping(index,text)
+                            Keys.onPressed:e=>{if(!inputMethodComposing)e.accepted=treeRoot.routeDerivNormal(e,index,derivArea)}
+                            TapHandler{acceptedButtons:Qt.LeftButton
+                                onSingleTapped:e=>{if(treeRoot.areaTapped(index,e.scenePosition.x,e.scenePosition.y))e.accepted=true}
+                                onDoubleTapped:{treeRoot.recentFocusRow=-1;treeRoot.recentFocusAt=0;treeRoot.doubleTap(index)}
+                            }
+                        }
+                    }
+                    // 边打边渲染预览框（Electron 的 .wp-math-live）。
+                    Rectangle{
+                        id:livePanel;objectName:"mathLive"+index
+                        visible:row.liveMath
+                        x:area.x+2;y:area.height+4
+                        width:Math.max(1,area.width-4)
+                        height:liveDoc.height+16
+                        radius:7
+                        color:win.dark?"#1f1f1f":"#fafaf7"
+                        border.width:1;border.color:win.writerLine
+                        Content{
+                            id:liveDoc
+                            x:12;y:8;width:Math.max(1,parent.width-24)
+                            body:row.liveMath?String(area.text):""
+                            ink:win.writerInk;px:15
+                        }
                     }
                     Tool{visible:!!modelData.mode;anchors.right:parent.right;text:"推导";tint:win.accent;onClicked:treeRoot.derive(index)}
                     Text{
-                        visible:row.page&&area.activeFocus&&treeRoot.isCodeBlock(modelData.text)
+                        visible:row.page&&row.codeRow&&(area.activeFocus||codeArea.activeFocus)
                         anchors.right:parent.right;anchors.rightMargin:6;y:2;font.pixelSize:10;color:win.writerMuted;textFormat:Text.PlainText
-                        text:"代码块 · Tab 缩进 · Shift+Tab 反缩进 · Ctrl+Enter 退出"
+                        text:row.codeNormal?"代码块 · Tab 缩进 · Ctrl+Enter 退出 · 双击进入源码":"代码块源码 · Esc 或选中其他行退出"
                     }
                     Text{
-                        visible:row.page&&modelData.derivFence==="start"&&(area.activeFocus||hover.hovered)
+                        visible:row.page&&row.derivBlock&&(row.source||derivArea.activeFocus||(hover.hovered&&row.preview))
                         anchors.right:parent.right;anchors.rightMargin:6;y:2;font.pixelSize:10;color:win.writerMuted;textFormat:Text.PlainText
-                        text:"推导块 · 行可拖动 · Tab 切居中原因 · 末行回车退出"
+                        text:row.source?"推导块源码 · Esc 或选中其他行退出":"推导块 · Tab 缩进为原因 · Ctrl+Enter 退出 · 双击进入源码"
                     }
                     Rectangle{
                         visible:treeRoot.dest===index

@@ -28,7 +28,7 @@ Rectangle {
     }
     function deliver(position,copyOnly){
         if(!selection||markedPage!==info.page)return
-        let args={rect:selection,fit:true,copyOnly:copyOnly,scatter:win.advanced&&win.scatter}
+        let args={rect:selection,fit:true,copyOnly:copyOnly,scatter:win.advanced&&(win.scatter||win.graph)}
         if(position)args.position=position
         if(clipType==="create"){
             let text=rangeData?.text||store.extract(...selection)

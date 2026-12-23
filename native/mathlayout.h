@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRawFont>
@@ -54,10 +55,34 @@ class MathLayout final {
             }
             JS_FreeValue(ctx,value);
         }
-        cache.insert(key,new QJsonArray(parsed),qMax(1,int(parsed.at(3).toArray().size()))+int(s.size()/10));
+        cache.insert(key,new QJsonArray(parsed),qMax(1,parsed.size()==4?int(parsed.at(3).toArray().size()):1)+int(s.size()/10));
         return parsed;
     }
+    // Invalid expressions keep the fixed 420x54 slot but paint the raw source
+    // in red (#cc0000), mirroring KaTeX's .katex-error in the web editor.
 public:
+    static QImage errorImage(const QString &source){
+        QImage image(420,54,QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::TextAntialiasing);
+        QFont font("Cambria");
+        font.setPixelSize(26);
+        painter.setFont(font);
+        painter.setPen(QColor("#cc0000"));
+        QString text=source.simplified();
+        if(text.isEmpty()||text.size()>2000)text=QStringLiteral("请检查 LaTeX 表达式");
+        const QFontMetrics metrics(font);
+        painter.drawText(image.rect(),Qt::AlignCenter,metrics.elidedText(text,Qt::ElideRight,404));
+        painter.end();
+        return image;
+    }
+    // Parse failure reported by KaTeX itself: paint the raw source in red.
+    QImage drawError(const QString &s,bool display){
+        const auto data=layout(s,display);
+        if(data.size()!=1||data.at(0).toString()!="error")return {};
+        return errorImage(s);
+    }
     MathLayout(){
         rt=JS_NewRuntime();
         if(!rt)return;

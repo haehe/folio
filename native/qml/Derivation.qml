@@ -363,7 +363,7 @@ Popup{
             Tool{id:take;text:"应用";onClicked:proof.action(proof.panel==="factor"?"take":"reduce",factor.text)}
         }
         Image{
-            visible:proof.height>550&&!proof.diagnostics&&!!source.text
+            visible:proof.height>550&&!!source.text
             source:visible?win.math(source.text):"";mipmap:true;fillMode:Image.PreserveAspectFit
             Layout.fillWidth:true;Layout.preferredHeight:Math.min(74,implicitHeight*.63)
         }

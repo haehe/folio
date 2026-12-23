@@ -285,6 +285,15 @@ Graphics::Graphics():QQuickImageProvider(Image),typesetter(std::make_unique<Math
     icon("t-empty-zone",R"(<path d="M4 5h16v14H4zM12 9v6M9 12h6"/>)");
     icon("t-fit",R"(<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z"/>)");
     icon("t-pick-lines",R"(<path d="M4 5h16M4 12h16M4 19h16M6 3h2v2H6zM6 10h2v2H6zM6 17h2v2H6z"/>)");
+    icon("table",R"(<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16M15 4v16"/>)");
+    icon("pin",R"(<path d="M9 3h6l-1 5 3 3v2H7v-2l3-3zM12 13v8"/>)");
+    icon("sheets",R"(<path d="M4 8h16v12H4zM4 8V5h10v3M8 12h8M8 16h5"/>)");
+    icon("window",R"(<rect x="3" y="5" width="13" height="11" rx="2"/><path d="M8 19h11a2 2 0 0 0 2-2V9"/>)");
+    icon("tray",R"(<path d="M4 5h16v9h-5l-2 3h-2l-2-3H4zM8 9h8"/>)");
+    icon("segment",R"(<path d="M4 7h16M4 12h16M4 17h10"/>)");
+    icon("compact",R"(<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>)");
+    icon("preview",R"(<path d="M4 5h16v9H4zM4 18h10M18 18h2"/>)");
+    icon("drag",R"(<circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/>)");;
 }
 Graphics::~Graphics()=default;
 bool Graphics::originalMath(QString latex){
@@ -379,22 +388,23 @@ QImage Graphics::requestImage(const QString &key,QSize *size,const QSize &){
             depth+=(input[i]=='{')-(input[i]=='}');
             if(depth<0||depth>40)invalid=true;
         }
+        QImage result;
         if(!invalid && !depth){
-            auto precise=typesetter->draw(input,color,name=="math");
-            if(precise.isNull())precise=typesetter->drawComplex(input,color,name=="math");
-            if(!precise.isNull()){
-                *size=precise.size();
-                QMutexLocker lock(&cacheMutex);
-                imageCache.insert(key,new QImage(precise),1);
-                return precise;
+            result=typesetter->draw(input,color,name=="math");
+            if(result.isNull()){
+                // KaTeX parse errors surface as red source text (like .katex-error);
+                // only structurally valid expressions fall back to MathJax SVG.
+                result=typesetter->drawError(input,name=="math");
+                if(result.isNull())result=typesetter->drawComplex(input,color,name=="math");
             }
         }
+        if(result.isNull())result=MathLayout::errorImage(input);
+        *size=result.size();
+        QMutexLocker lock(&cacheMutex);
+        imageCache.insert(key,new QImage(result),1);
+        return result;
     }catch(...){}
-    QImage fallback(420,54,QImage::Format_ARGB32_Premultiplied);
-    fallback.fill(Qt::transparent);
-    QPainter p(&fallback); p.setPen(color);
-    QFont f; f.setPixelSize(30);p.setFont(f);
-    p.drawText(fallback.rect(),Qt::AlignCenter,"请检查 LaTeX 表达式");
+    QImage fallback=MathLayout::errorImage(input);
     *size=fallback.size();
     return fallback;
 }

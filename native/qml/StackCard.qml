@@ -7,24 +7,29 @@ Paper {
     property var members: desk.groupMap[groupKey] || []
     property var part: members.length ? members[0] : ({ id:"", sid:"", title:"", body:"", tags:[], color:"mint", kind:"text", placementTitle:"", checkedLines:[], aliases:[] })
     property int rank:["position-quote","position-question","position-vector","position-rotation"].indexOf(part.sid)
+    // 关系图节点模式：圆点 + 纯文本标题（可拖动、选中、聚光），不显示卡片内容与纸面。
+    readonly property bool graphMode:!!win.graph
+    readonly property real graphDot:4.5+Math.min(5.5,Math.sqrt(desk.graphDegrees[part.id]||0)*2.3)
+    readonly property bool graphHot:chosen||hoveredAny
     property real homeX:0
     property real homeY:0
     property bool chosen:members.some(p=>p.id===desk.selected||desk.multi.includes(p.id)||desk.wire?.hit===p.id)
     property bool held:desk.dragging===tile
     property bool gap:desk.candidate?.tile===tile && desk.candidate.mid
     readonly property bool isCoreNode: members.some(p => (p.usage||0) >= 2 || p.kind === "conclusion" || p.kind === "definition" || p.reference)
-    chamfer: isCoreNode
+    flat:graphMode
+    chamfer: !graphMode && isCoreNode
     chamferSize: isCoreNode ? 22 : 0
     objectName:part.id
     property bool dimmed:desk.light.length>0&&!members.some(p=>desk.light.includes(p.sid))
     opacity:dimmed&&!grab.containsMouse?.25:1
     Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:135}}
-    width:win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank]
-    height:stack.height+2
+    width:graphMode?(2+18+5+nodeTitle.width+4):(win.advanced?272:rank<0?Math.min(part.kind==="excerpt"?430:450,page.width*.85):page.width*(desk.small?[.75,.64,.9,.85]:[.524,.316,.722,.652])[rank])
+    height:graphMode?26:stack.height+2
     readonly property color hue:(prefs.palette&&win.extensions.themes?.[0]?.colors[part.color])||({mint:"#e5ebdc",sand:"#f3ead3",lavender:"#ece6f2",blue:"#e0ecf1",rose:"#f2e0de",peach:"#f4e6da"})[part.color]||"#e5ebdc"
-    color:win.advanced&&!win.dark?tile.hue:win.card
+    color:graphMode?"transparent":(win.advanced&&!win.dark?tile.hue:win.card)
     border.color: accentBorder.a>0 ? accentBorder : (win.dark?"#373737":"#dedfd8")
-    border.width: accentBorder.a>0 ? 1.6 : 1
+    border.width: graphMode?0:(accentBorder.a>0 ? 1.6 : 1)
     accentBorder: (tile.chosen || tile.hot) && !tile.held ? win.accent : "transparent"
     property int hoveredPortCount: 0
     readonly property bool hoveredAny: grab.containsMouse || outerHover.hovered || toolsHover.hovered || hoveredPortCount>0
@@ -103,7 +108,7 @@ Paper {
         }
     }
     function moveTo(px,py){
-        if(win.advanced)desk.commit("move",{id:part.id,x:px,y:py,scatter:win.scatter})
+        if(win.advanced)desk.commit("move",{id:part.id,x:px,y:py,scatter:win.scatter||win.graph})
         else desk.commit("move",{id:part.id,x:Math.max(4,Math.min(px,page.width-width-4)),y:Math.max(4,py),scatter:false})
     }
     function attach(){
@@ -172,7 +177,7 @@ Paper {
             if(win.advanced){
                 desk.shift(point.x-start.x,dy)
                 desk.preview(point)
-                if(desk.moving.length===1&&win.magnet&&!desk.rowHit&&!desk.dropFrame){
+                if(desk.moving.length===1&&win.magnet&&!win.graph&&!desk.rowHit&&!desk.dropFrame){
                     desk.candidate=G.slot(tile,desk.tiles(),dy,grip.y,desk.candidate)
                     desk.updatePreMerge(tile,desk.candidate,dy,grip.y)
                 }else{
@@ -204,8 +209,41 @@ Paper {
         }
         onDoubleClicked:m=>{plain=false;inspector.close();win.edit(tile.targetAt(m.y))}
     }
+    // 关系图节点外观：度数为 0 的小圆点，连接越多圆点越大；标题纯文本（不受名字中的 [[引用]] 影响格式）。
+    Row{
+        id:graphRow
+        visible:tile.graphMode
+        x:2;y:Math.round((tile.height-height)/2)
+        spacing:5
+        Item{
+            width:18;height:18
+            Rectangle{
+                anchors.centerIn:parent
+                width:tile.graphDot;height:tile.graphDot;radius:width/2
+                color:tile.graphHot?win.accent:(win.dark?"#e6e6e6":"#4c504a")
+                Behavior on width{enabled:!win.reduced;NumberAnimation{duration:130}}
+            }
+            Rectangle{
+                visible:tile.graphHot
+                anchors.centerIn:parent
+                width:tile.graphDot+8;height:width;radius:width/2;color:"transparent"
+                border.width:1.3;border.color:win.accent
+            }
+        }
+        Text{
+            id:nodeTitle
+            objectName:"nodeTitle-"+tile.part.id
+            anchors.verticalCenter:parent.verticalCenter
+            width:Math.min(220,implicitWidth)
+            text:tile.members.length>1?(tile.part.placementTitle+" +"+(tile.members.length-1)):tile.part.placementTitle
+            font.pixelSize:Math.round(12.5*win.fontScale);font.weight:tile.graphHot?Font.DemiBold:Font.Normal
+            color:tile.graphHot?win.accent:win.ink
+            textFormat:Text.PlainText
+            elide:Text.ElideRight;maximumLineCount:1
+        }
+    }
     Column {
-        id:stack;x:1;y:1;width:parent.width-2
+        id:stack;visible:!tile.graphMode;x:1;y:1;width:parent.width-2
         Repeater {
             id:sections;model:tile.members
             Item {
@@ -229,24 +267,35 @@ Paper {
                 property int vertical:section.hideBody?11:(desk.small?13:question?17:row.kind==="image"?16:quote?22:18)
                 transform:[Scale{xScale:section.sx},Translate{x:section.dx;y:section.dy}]
                 function logicalLines(s){
-                    // 将多行围栏块（$$…$$、"""…"""、:::…::: 与 ：：：…：：：）作为单一逻辑块保持完整，
+                    // 将多行围栏块（$$…$$、"""…"""、:::…::: 与 ：：：…：：：）以及 GFM 表格作为单一逻辑块保持完整，
                     // 不拆散内部行；n 保留原始 0-based 起始行号。
                     let rows=[],mode=null
                     const codeOpen=l=>/^\s*"""\s*$/.test(l)
                     const derivOpen=l=>/^\s*(?::::|：：：)\s*$/.test(l)
-                    s.split("\n").forEach((line,i)=>{
+                    const tableRow=l=>/^\s*\|.*\|\s*$/.test(l)
+                    const tableDelim=l=>/^\s*\|\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|\s*$/.test(l)
+                    const source=s.split("\n")
+                    for(let i=0;i<source.length;++i){
+                        const line=source[i]
                         if(mode){
                             rows[rows.length-1].text+="\n"+line
                             if(mode==="code"&&codeOpen(line))mode=null
                             else if(mode==="deriv"&&derivOpen(line))mode=null
                             else if(mode==="math"&&(line.match(/\$\$/g)||[]).length%2)mode=null
-                            return
+                            continue
+                        }
+                        if(tableRow(line)&&i+1<source.length&&tableDelim(source[i+1])){
+                            const start=i
+                            let text=line
+                            while(i+1<source.length&&tableRow(source[i+1]))text+="\n"+source[++i]
+                            rows.push({n:start,text:text})
+                            continue
                         }
                         rows.push({n:i,text:line})
                         if(codeOpen(line))mode="code"
                         else if(derivOpen(line))mode="deriv"
                         else if((line.match(/\$\$/g)||[]).length%2)mode="math"
-                    })
+                    }
                     return rows.filter(r=>r.text.trim()&&!/^\s*[-*+]\s*$/.test(r.text))
                 }
                 function displayCardLine(text){
@@ -310,10 +359,17 @@ Paper {
                         Glyph {symbol:"glass";width:14;tint:win.muted}
                         TapHandler{onTapped:tile.jumpTo(section.row)}
                     }
-                    Content {
-                        width:Math.max(40,parent.width-(!index?Math.max(0,42+(desk.knowledge?32:0)+(section.row.formula?32:0)-section.pad):0));body:(section.row.reference?"引用 · ":"")+section.row.placementTitle;strong:true
-                        px:win.advanced?16:desk.fs+(section.question||section.row.kind==="image"?1:desk.small?2:4)
+                    Text {
+                        id:cardTitle
+                        objectName:"cardTitle-"+section.row.id
+                        width:Math.max(40,parent.width-(!index?Math.max(0,42+(desk.knowledge?32:0)+(section.row.formula?32:0)-section.pad):0))
+                        text:(section.row.reference?"引用 · ":"")+section.row.placementTitle
                         visible:!section.thumbnail&&(win.advanced||win.titlesOnly||section.row.reference||!section.quote&&section.row.sid!=="position-matrix")
+                        font.pixelSize:win.advanced?16:desk.fs+(section.question||section.row.kind==="image"?1:desk.small?2:4)
+                        font.weight:Font.DemiBold
+                        color:win.ink
+                        textFormat:Text.PlainText
+                        wrapMode:Text.Wrap
                     }
                     Text{
                         visible:!!section.thumbnail;text:section.row.placementTitle;elide:Text.ElideRight
@@ -378,7 +434,7 @@ Paper {
         }
     }
     Tool{
-        objectName:"details-"+tile.part.id;visible:testing&&win.advanced&&!tile.held;symbol:"dots";hint:"碎片详情"
+        objectName:"details-"+tile.part.id;visible:testing&&win.advanced&&!tile.held&&!tile.graphMode;symbol:"dots";hint:"碎片详情"
         x:tile.width-width-12;y:tile.height-height-14
         onClicked:win.inspect(tile.members.find(p=>p.id===desk.selected)||tile.part)
     }
@@ -404,7 +460,7 @@ Paper {
     }
     Row{
         id:actions
-        visible:!(win.advanced&&win.scatter)&&!tile.held&&(tile.members.some(p=>!!p.formula)||tile.chosen||tile.hoveredAny)
+        visible:!(win.advanced&&(win.scatter||win.graph))&&!tile.held&&(tile.members.some(p=>!!p.formula)||tile.chosen||tile.hoveredAny)
         x:parent.width-width-8;y:11
         HoverHandler{id:toolsHover}
         Repeater {
