@@ -285,6 +285,16 @@ ApplicationWindow {
             applyTarget()
         }
     }
+    function showPinPreview(text,ownerItem,pt){
+        if(!String(text||"").trim()||!ownerItem){hidePinPreview();return}
+        const loc=ownerItem.mapToItem(win.contentItem,pt.x,pt.y)
+        pinPreview.owner=ownerItem
+        pinPreview.bodyText=String(text)
+        pinPreview.anchorPoint=loc
+    }
+    function hidePinPreview(ownerItem){
+        if(!ownerItem||pinPreview.owner===ownerItem)pinPreview.owner=null
+    }
     function showAutoLinkHint(targetTitle,ownerItem,pt){
         if(!targetTitle||!ownerItem){hideAutoLinkHint();return}
         const loc=ownerItem.mapToItem(win.contentItem,pt.x,pt.y)
@@ -1005,11 +1015,18 @@ ApplicationWindow {
         navTrail=index<=0?[]:navTrail.slice(0,index+1)
         navJumping=true
         if(editor.visible&&!editor.finish()){navJumping=false;return}
-        openFragmentAt(entry.docId,entry.id,entry.line??-1,true)
+        const line=(entry.line!==undefined&&entry.line>=0)?entry.line:-1
+        openFragmentAt(entry.docId,entry.id,line,true)
+        if(line<0&&entry.sheetKey){
+            const sk=entry.sheetKey
+            Qt.callLater(()=>{if(editor.openSheetKey)editor.openSheetKey(sk)})
+        }
     }
-    function openLink(url){
+    function openLink(url,sourceLine){
         clearPreview()
         const sourceId=(editor.visible&&editor.pid)?editor.pid:(board.selected||"")
+        const srcLine=(sourceLine!==undefined&&sourceLine>=0)?sourceLine:-1
+        const srcSheet=(editor.visible&&editor.pid===sourceId&&editor.currentSheetKey)?editor.currentSheetKey():""
         const pinned=!testing?pinnedEditor():null
         // 钉住的碎片窗口在打开链接时保持不动（新碎片会打开在它左侧）。
         const keep=pinned&&editor.visible&&pinned.ed===editor
@@ -1021,7 +1038,11 @@ ApplicationWindow {
                 const source=dataSet.items.find(p=>p.id===sourceId)
                 const last=navTrail[navTrail.length-1]
                 const lastIsSource=source&&last&&last.docId===dataSet.id&&last.id===source.id
-                if(source&&!lastIsSource)navTrail=navTrail.concat([{docId:dataSet.id,id:source.id,title:source.title,line:-1}])
+                if(source){
+                    const srcEntry={docId:dataSet.id,id:source.id,title:source.title,line:srcLine,sheetKey:srcSheet}
+                    if(lastIsSource)navTrail=navTrail.slice(0,-1).concat([srcEntry])
+                    else navTrail=navTrail.concat([srcEntry])
+                }
             }
             const target={docId:frag.docId,id:frag.id,title:frag.title,line:frag.line}
             const last=navTrail[navTrail.length-1]
@@ -1550,6 +1571,24 @@ ApplicationWindow {
         Text{id:tipText;objectName:"conceptPreviewBody";maximumLineCount:6;elide:Text.ElideRight;x:15;y:tipTitle.y+tipTitle.height+7;width:parent.width-30;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
     }
     ImageAnnotator{id:imageAnnotator}
+    Paper {
+        id:pinPreview;objectName:"pinPreview";parent:Overlay.overlay;z:1003
+        property Item owner:null
+        property string bodyText:""
+        property point anchorPoint
+        x:Math.max(8,Math.min(win.width-width-8,anchorPoint.x-width/2))
+        y:Math.max(8,Math.min(win.height-height-8,anchorPoint.y>height+28?anchorPoint.y-height-18:anchorPoint.y+22))
+        enabled:false;visible:!!owner&&owner.visible&&!!bodyText
+        width:Math.min(win.width-24,420)
+        height:pinPreviewContent.height+24
+        radius:10;color:win.surface;border.width:1;border.color:win.accent;lift:true
+        Content{
+            id:pinPreviewContent
+            x:14;y:12;width:Math.max(120,parent.width-28)
+            body:pinPreview.visible?pinPreview.bodyText:""
+            px:14;pageText:true;ink:win.writerInk;allowPeek:false
+        }
+    }
     Paper {
         id:autoLinkHint;objectName:"autoLinkHint";parent:Overlay.overlay;z:1002
         property Item owner:null

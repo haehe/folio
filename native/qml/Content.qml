@@ -319,7 +319,7 @@ Column {
                     }
                     content.linkUnderMouse=true
                     Qt.callLater(content.releaseLink)
-                    win.openLink(link)
+                    win.openLink(link,content.lineNumber)
                 }
                 TapHandler{
                     acceptedButtons:Qt.RightButton
@@ -419,36 +419,43 @@ Column {
                         enabled:viewport.isImg&&!testing
                         onTapped:imgMenu.popup()
                     }
-                    // 图注笔记点预览（半透明白点，悬停显示内容）
+                    // 图注笔记点预览（高亮蓝色脉动圆点，悬停以富文本 Content 预览）
                     Repeater{
                         model:viewport.isImg?viewport.imgPinList:[]
                         Item{
                             property var pin:modelData
-                            x:Math.round(pin.x*picture.width-6)
-                            y:Math.round(pin.y*picture.height-6)
-                            width:12;height:12
+                            x:Math.round(pin.x*picture.width-9)
+                            y:Math.round(pin.y*picture.height-9)
+                            width:18;height:18
                             Rectangle{
                                 id:miniPulse
                                 anchors.centerIn:parent
-                                width:12;height:12;radius:6
-                                color:Qt.rgba(1,1,1,0.40)
+                                width:18;height:18;radius:9
+                                color:Qt.rgba(0.23,0.51,0.96,0.38)
+                                border.width:1;border.color:"#3b82f6"
                                 SequentialAnimation{
                                     running:viewport.visible&&!win.reduced
                                     loops:Animation.Infinite
-                                    NumberAnimation{target:miniPulse;property:"opacity";from:0.9;to:0.28;duration:1100;easing.type:Easing.InOutSine}
-                                    NumberAnimation{target:miniPulse;property:"opacity";from:0.28;to:0.9;duration:1100;easing.type:Easing.InOutSine}
+                                    ParallelAnimation{
+                                        NumberAnimation{target:miniPulse;property:"scale";from:0.9;to:1.35;duration:1100;easing.type:Easing.InOutSine}
+                                        NumberAnimation{target:miniPulse;property:"opacity";from:0.92;to:0.32;duration:1100;easing.type:Easing.InOutSine}
+                                    }
+                                    ParallelAnimation{
+                                        NumberAnimation{target:miniPulse;property:"scale";from:1.35;to:0.9;duration:1100;easing.type:Easing.InOutSine}
+                                        NumberAnimation{target:miniPulse;property:"opacity";from:0.32;to:0.92;duration:1100;easing.type:Easing.InOutSine}
+                                    }
                                 }
                             }
                             Rectangle{
                                 anchors.centerIn:parent
-                                width:6;height:6;radius:3
-                                color:Qt.rgba(1,1,1,0.92)
-                                border.width:1;border.color:Qt.rgba(0,0,0,0.45)
+                                width:9;height:9;radius:5
+                                color:"#3b82f6"
+                                border.width:1.6;border.color:"white"
                             }
                             HoverHandler{
                                 onHoveredChanged:{
-                                    if(hovered&&String(pin.text||"").trim())win.showAutoLinkHint("图注："+pin.text,picture,Qt.point(pin.x*picture.width,pin.y*picture.height))
-                                    else win.hideAutoLinkHint(picture)
+                                    if(hovered&&String(pin.text||"").trim())win.showPinPreview(pin.text,picture,Qt.point(pin.x*picture.width,pin.y*picture.height))
+                                    else win.hidePinPreview(picture)
                                 }
                             }
                         }

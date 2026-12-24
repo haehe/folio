@@ -175,6 +175,7 @@ FocusScope {
     // 表格单元格逐一修改后，把新的 Markdown 表格写回当前大纲行（沿用 typing 的撤销分组与自动保存）。
     function tableChanged(i,newText){
         if(i<0||!items[i]||items[i].text===newText)return
+        current=i
         typing(i,newText)
     }
     function firstVisible(){
@@ -805,7 +806,7 @@ FocusScope {
         }
         items[i].text=value
         proposal=-1;writer.sync(items)
-        Qt.callLater(reveal)
+        if(!isTableBlock(value))Qt.callLater(reveal)
     }
     // 代码块正常态输入：把正文重新包回围栏，沿用 typing 的撤销分组与同步。
     // 同时把最新的围栏全文写回该行的源码编辑区（它不在焦点，不会触发二次输入），
@@ -886,7 +887,17 @@ FocusScope {
         }
         for(let r of ranges||[])list=author.run("indentSubtree",[list,r.start,back])
         if(!list||JSON.stringify(items)===JSON.stringify(list))return
-        folds=folds.filter(id=>!list.slice(0,at).some(t=>t.id===id&&t.depth<list[at].depth))
+        // 仅展开当前行的直接祖先链，避免 Tab 时把其他无关折叠块全部展开。
+        const ancestors=Object.create(null)
+        let need=list[at]?.depth||0
+        for(let j=at-1;j>=0&&need>0;j--){
+            const d=list[j]?.depth||0
+            if(d<need){
+                ancestors[list[j].id]=true
+                need=d
+            }
+        }
+        folds=folds.filter(id=>!ancestors[id])
         change(list,at,pos)
         if(!back&&!items[at].text){
             for(let j=at-1;j>=0;j--)if(items[j].depth<items[at].depth){
@@ -1452,6 +1463,10 @@ FocusScope {
                         onResized:value=>treeRoot.saveTableWidths(index,value)
                         onExitBelow:treeRoot.exitTable(index)
                         onNavigateOut:dir=>treeRoot.navigateFromTable(index,dir)
+                        onCellFieldChanged:f=>{
+                            if(f){treeRoot.current=index;treeRoot.input=f}
+                            else if(treeRoot.input&&!treeRoot.input.activeFocus){treeRoot.input=null}
+                        }
                     }
                     // 推导块实时渲染底板（正常输入态，输入框下方）；必须排在 derivPreview 之前，避免盖住渲染内容。
                     Rectangle{

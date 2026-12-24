@@ -229,19 +229,19 @@ Window {
                     property var pin: modelData
                     readonly property bool isEditing: annotator.editingPinId === pin.id
                     readonly property bool isHovered: pinMouse.containsMouse || annotator.hoveredPinId === pin.id
-                    x: Math.round(pin.x * img.width - 11)
-                    y: Math.round(pin.y * img.height - 11)
-                    width: 22; height: 22
+                    x: Math.round(pin.x * img.width - 13)
+                    y: Math.round(pin.y * img.height - 13)
+                    width: 26; height: 26
                     z: isEditing ? 30 : isHovered ? 20 : 5
 
-                    // 外圈柔和脉动光晕
+                    // 外圈柔和脉动光晕（亮底和暗底都清晰显眼）
                     Rectangle {
                         id: pulseRing
                         anchors.centerIn: parent
-                        width: 22; height: 22; radius: 11
-                        color: Qt.rgba(1, 1, 1, 0.34)
+                        width: 26; height: 26; radius: 13
+                        color: Qt.rgba(0.23, 0.51, 0.96, 0.35)
                         border.width: 1.5
-                        border.color: isEditing ? "#3b82f6" : Qt.rgba(1, 1, 1, 0.85)
+                        border.color: "#3b82f6"
                         SequentialAnimation {
                             running: annotator.visible && !win.reduced && !pinItem.isEditing
                             loops: Animation.Infinite
@@ -256,13 +256,13 @@ Window {
                         }
                     }
 
-                    // 中心半透明白点（加细深色描边，亮底图也清晰可见）
+                    // 中心高亮蓝点 + 白色描边
                     Rectangle {
                         anchors.centerIn: parent
-                        width: 10; height: 10; radius: 5
-                        color: isEditing ? "#3b82f6" : Qt.rgba(1, 1, 1, 0.92)
-                        border.width: 1.2
-                        border.color: Qt.rgba(0, 0, 0, 0.50)
+                        width: 12; height: 12; radius: 6
+                        color: isEditing ? "#2563eb" : "#3b82f6"
+                        border.width: 2
+                        border.color: "white"
                     }
 
                     MouseArea {
@@ -275,25 +275,26 @@ Window {
                         onClicked: annotator.editPin(pinItem.pin)
                     }
 
-                    // 悬停查看笔记气泡
-                    Rectangle {
+                    // 悬停查看笔记气泡（与正文一致的 Content 富文本/公式/双链格式）
+                    Paper {
                         visible: pinItem.isHovered && !pinItem.isEditing && !!String(pinItem.pin.text || "").trim()
-                        x: Math.max(-pinItem.x + 6, Math.min(img.width - pinItem.x - width - 6, 11 - width / 2))
-                        y: pinItem.y < 90 ? 28 : -height - 8
-                        width: Math.min(260, Math.max(96, hoverText.implicitWidth + 20))
-                        height: hoverText.implicitHeight + 14
-                        radius: 8
-                        color: Qt.rgba(0.10, 0.11, 0.13, 0.92)
-                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.25)
-                        Text {
-                            id: hoverText
-                            x: 10; y: 7
-                            width: Math.min(240, Math.max(76, implicitWidth))
-                            text: String(pinItem.pin.text || "")
-                            color: "white"
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                            textFormat: Text.PlainText
+                        x: Math.max(-pinItem.x + 8, Math.min(img.width - pinItem.x - width - 8, 13 - width / 2))
+                        y: pinItem.y < 140 ? 32 : -height - 10
+                        width: Math.min(390, Math.max(220, img.width - 24))
+                        height: hoverContent.height + 24
+                        radius: 10
+                        color: win.surface
+                        border.width: 1; border.color: win.accent
+                        lift: true
+                        Content {
+                            id: hoverContent
+                            x: 14; y: 12
+                            width: Math.max(120, parent.width - 28)
+                            body: visible ? String(pinItem.pin.text || "") : ""
+                            px: 14
+                            pageText: true
+                            ink: win.writerInk
+                            allowPeek: false
                         }
                     }
                 }

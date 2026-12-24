@@ -26,6 +26,7 @@ Item {
     signal resized(var value)
     signal exitBelow()
     signal navigateOut(int dir)
+    signal cellFieldChanged(var field)
 
     readonly property real barH:24
     function colFloor(){
@@ -175,6 +176,7 @@ Item {
     function endEdit(){
         if(activeRow<0&&activeCol<0)return
         activeRow=-1;activeCol=-1;rev++
+        cellFieldChanged(null)
     }
     function moveCell(dir){
         if(!active)return
@@ -347,8 +349,15 @@ Item {
                             selectByMouse:true;selectionColor:win.accent;selectedTextColor:win.dark?"#080808":"white"
                             padding:0
                             onTextChanged:if(visible)tableRoot.setCell(cellRect.r,cellRect.c,tableRoot.brEncode(text))
-                            onActiveFocusChanged:if(!activeFocus&&tableRoot.activeRow===cellRect.r&&tableRoot.activeCol===cellRect.c&&tableRoot.active)tableRoot.endEdit()
+                            onActiveFocusChanged:{
+                                if(activeFocus)tableRoot.cellFieldChanged(cellEdit)
+                                else if(tableRoot.activeRow===cellRect.r&&tableRoot.activeCol===cellRect.c&&tableRoot.active){
+                                    tableRoot.cellFieldChanged(null)
+                                    tableRoot.endEdit()
+                                }
+                            }
                             Keys.onPressed:e=>{
+                                if(typeof writer!=="undefined"&&writer&&writer.keys(e)){e.accepted=true;return}
                                 if((e.key===Qt.Key_Return||e.key===Qt.Key_Enter)&&(e.modifiers&Qt.ControlModifier)){
                                     tableRoot.endEdit();tableRoot.exitBelow();e.accepted=true
                                 }else if(e.key===Qt.Key_Tab||e.key===Qt.Key_Backtab){
