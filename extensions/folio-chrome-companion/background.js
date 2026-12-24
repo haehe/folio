@@ -1,9 +1,84 @@
 const DEFAULT_CONFIG = { port: 17369, token: '' };
+const PORT_RANGE_START = 17369;
+const PORT_RANGE_END = 17388;
 const DEFAULT_ORB_STATE = { side: 'left', topRatio: 1, hidden: false };
 const MENU_ID = 'folio-save-selection';
 const captureSessions = new Map();
 let lastFeedback = '';
 let ensureContextMenuPromise = null;
+
+async function saveCaptureSession(session) {
+  if (!session?.id) return;
+  captureSessions.set(session.id, session);
+  try {
+    if (chrome?.storage?.session) {
+      await chrome.storage.session.set({ [`cap_${session.id}`]: session });
+    }
+  } catch { /* ignore */ }
+}
+
+async function loadCaptureSession(captureId) {
+  const id = String(captureId || '');
+  if (!id) return null;
+  if (captureSessions.has(id)) return captureSessions.get(id);
+  try {
+    if (chrome?.storage?.session) {
+      const stored = await chrome.storage.session.get(`cap_${id}`);
+      const session = stored?.[`cap_${id}`] || null;
+      if (session) captureSessions.set(id, session);
+      return session;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+async function removeCaptureSession(captureId) {
+  const id = String(captureId || '');
+  captureSessions.delete(id);
+  try {
+    if (chrome?.storage?.session) {
+      await chrome.storage.session.remove(`cap_${id}`);
+    }
+  } catch { /* ignore */ }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeHealthPort(port, timeoutMs = 1500) {
+  try {
+    const res = await fetchWithTimeout(`http://127.0.0.1:${port}/v1/health`, { method: 'GET' }, timeoutMs);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data && (data.app === 'shixu-folio' || data.ok === true)) {
+      return { port, health: data };
+    }
+  } catch { /* ignore unreachable port */ }
+  return null;
+}
+
+async function discoverPort(preferredPort) {
+  const pref = normalizePort(preferredPort, DEFAULT_CONFIG.port);
+  const direct = await probeHealthPort(pref, 1200);
+  if (direct) return direct;
+  const ports = [];
+  for (let p = PORT_RANGE_START; p <= PORT_RANGE_END; p++) {
+    if (p !== pref) ports.push(p);
+  }
+  const results = await Promise.all(ports.map((p) => probeHealthPort(p, 1500)));
+  const found = results.find(Boolean) || null;
+  if (found) {
+    await chrome.storage.local.set({ port: found.port });
+  }
+  return found;
+}
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -89,20 +164,38 @@ async function bridgeFetch(path, options = {}) {
     ...(options.headers || {}),
   };
   if (path !== '/v1/health' && config.token) headers['X-Folio-Token'] = config.token;
-  const response = await fetch(`http://127.0.0.1:${config.port}${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const text = await response.text();
-  let data = null;
+
+  const attempt = async (port) => {
+    const response = await fetchWithTimeout(
+      `http://127.0.0.1:${port}${path}`,
+      {
+        method: options.method || 'GET',
+        headers,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+      },
+      6000,
+    );
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { ok: false, error: text || 'Invalid JSON' };
+    }
+    if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+    return data;
+  };
+
   try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = { ok: false, error: text || 'Invalid JSON' };
+    return await attempt(config.port);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    const isNetwork = err?.name === 'AbortError' || err instanceof TypeError || /Failed to fetch|NetworkError|abort/i.test(msg);
+    if (!isNetwork) throw err;
+    const discovered = await discoverPort(config.port);
+    if (!discovered) throw new Error('未检测到运行中的拾序/Tessera 桌面端（端口 17369–17388）');
+    return await attempt(discovered.port);
   }
-  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
-  return data;
 }
 
 function consumeRuntimeLastError() {
@@ -202,7 +295,12 @@ function captureModeLabel(mode) {
   return mode === 'chart' ? '图表 · 原彩高清' : '公式 · 自动适应+OCR';
 }
 
-function deliveryMessage({ kind, cropMode, delivery }) {
+function deliveryMessage({ kind, cropMode, delivery, ocrAvailable }) {
+  if (kind === 'image' && cropMode !== 'chart' && ocrAvailable === false) {
+    return delivery === 'stream'
+      ? '公式截图已磁吸到草稿柱（未安装本地 OCR 模型，已保留高清截图）'
+      : '公式截图已复制到剪贴板（未安装本地 OCR 模型，已保留高清截图）';
+  }
   if (delivery === 'stream') {
     return kind === 'image' && cropMode !== 'chart' ? '公式已磁吸到草稿柱 · 后台识别中' : '已磁吸到拾序草稿柱';
   }
@@ -248,7 +346,7 @@ async function startCapture(mode, tabId) {
     title: tab.title || '',
     page: parsePageFromUrl(tab.url || ''),
   };
-  captureSessions.set(captureId, session);
+  await saveCaptureSession(session);
   try {
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
@@ -263,14 +361,14 @@ async function startCapture(mode, tabId) {
       index: (tab.index || 0) + 1,
       active: true,
     });
-    captureSessions.set(captureId, { ...session, captureTabId: captureTab.id || null });
+    await saveCaptureSession({ ...session, captureTabId: captureTab.id || null });
     lastFeedback = `当前页不支持页内注入，已打开${captureModeLabel(session.mode)}框选页`;
     return { captureId, fallback: true, message: lastFeedback };
   }
 }
 
 async function submitCapture(payload) {
-  const session = captureSessions.get(payload?.captureId);
+  const session = await loadCaptureSession(payload?.captureId);
   if (!session) throw new Error('截图会话已失效，请重新框选');
   const state = await bridgeFetch('/v1/state').catch(() => ({ streamEnabled: false }));
   const result = await bridgeFetch('/v1/clips', {
@@ -287,21 +385,26 @@ async function submitCapture(payload) {
       mode: state?.streamEnabled ? 'stream' : 'card',
     },
   });
-  lastFeedback = deliveryMessage({ kind: 'image', cropMode: session.mode, delivery: result?.delivery });
+  lastFeedback = deliveryMessage({
+    kind: 'image',
+    cropMode: session.mode,
+    delivery: result?.delivery,
+    ocrAvailable: result?.ocrAvailable,
+  });
   if (session.tabId) await chrome.tabs.update(session.tabId, { active: true });
   const tabToClose = session.captureTabId;
   if (tabToClose) await chrome.tabs.remove(tabToClose).catch(() => undefined);
-  captureSessions.delete(session.id);
-  return { ok: true, message: lastFeedback, delivery: result?.delivery || 'clipboard' };
+  await removeCaptureSession(session.id);
+  return { ok: true, message: lastFeedback, delivery: result?.delivery || 'clipboard', ocrAvailable: result?.ocrAvailable };
 }
 
 async function cancelCapture(captureId) {
-  const session = captureSessions.get(captureId);
+  const session = await loadCaptureSession(captureId);
   if (!session) return { ok: true };
   if (session.tabId) await chrome.tabs.update(session.tabId, { active: true }).catch(() => undefined);
   const tabToClose = session.captureTabId;
   if (tabToClose) await chrome.tabs.remove(tabToClose).catch(() => undefined);
-  captureSessions.delete(captureId);
+  await removeCaptureSession(captureId);
   return { ok: true };
 }
 
@@ -311,22 +414,26 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled && chrome.conte
 
   chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (info.menuItemId !== MENU_ID || !info.selectionText) return;
-    void bridgeFetch('/v1/clips', {
-      method: 'POST',
-      body: {
-        kind: 'text',
-        text: info.selectionText,
-        markdown: info.selectionText,
-        sourceUrl: tab?.url || '',
-        title: tab?.title || '',
-        provider: providerOfUrl(tab?.url || ''),
-        mode: 'card',
-      },
-    })
-      .then((result) => {
-        lastFeedback = deliveryMessage({ kind: 'text', delivery: result?.delivery });
-      })
-      .catch(() => undefined);
+    void (async () => {
+      let markdown = info.selectionText;
+      if (Number.isInteger(tab?.id)) {
+        const resp = await chrome.tabs.sendMessage(tab.id, { type: 'folio:get-selection-markdown' }).catch(() => null);
+        if (resp?.markdown && resp.markdown.trim()) markdown = resp.markdown;
+      }
+      const result = await bridgeFetch('/v1/clips', {
+        method: 'POST',
+        body: {
+          kind: 'text',
+          text: info.selectionText,
+          markdown,
+          sourceUrl: tab?.url || '',
+          title: tab?.title || '',
+          provider: providerOfUrl(tab?.url || ''),
+          mode: 'card',
+        },
+      });
+      lastFeedback = deliveryMessage({ kind: 'text', delivery: result?.delivery });
+    })().catch(() => undefined);
   });
 
   chrome.commands?.onCommand.addListener((command) => {
@@ -366,7 +473,13 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled && chrome.conte
           return;
         }
         if (message?.type === 'folio:get-capture-session') {
-          sendResponse({ ok: true, data: captureSessions.get(String(message.captureId || '')) || null });
+          sendResponse({ ok: true, data: await loadCaptureSession(String(message.captureId || '')) });
+          return;
+        }
+        if (message?.type === 'folio:discover-port') {
+          const cfg = await getConfig();
+          const found = await discoverPort(cfg.port);
+          sendResponse({ ok: true, data: found });
           return;
         }
         if (message?.type === 'folio:submit-capture') {

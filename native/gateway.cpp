@@ -94,7 +94,7 @@ Response Gateway::handle(const LocalRequest &req){
     if(req.method==Method::Options)return Response(Code(204));
     if(!post && req.method!=Method::Get)return error(405,"Method not allowed");
     if(!post && path=="/v1/health")return Json{{"ok",true},{"app","shixu-folio"},{"version","0.7.0-native"},
-        {"channel","local-test"},{"port",bound},{"pendingCount",asks.size()}};
+        {"channel","local-test"},{"port",bound},{"pendingCount",asks.size()},{"ocrAvailable",session.ocrAvailable()}};
     if(secret.isEmpty()||(req.token!=secret && req.authorization!="Bearer "+secret))
         return error(401,"Unauthorized");
     if(!post&&path=="/v1/queue/next"){
@@ -113,7 +113,9 @@ Response Gateway::handle(const LocalRequest &req){
     }
     // Independent study, document and derivation editors may hold a draft
     // even when the main window no longer reports an open text editor.
-    if(post && (editing||session.committing||session.book->editing()))return error(409,"Finish editing first");
+    // Clips gracefully fall back to clipboard when the user is actively editing.
+    const bool busyEditing=editing||session.committing||session.book->editing();
+    if(post && path!="/v1/clips" && busyEditing)return error(409,"Finish editing first");
     if(req.body.size()>(path=="/v1/clips"?16*1024*1024:512*1024))return error(413,"Too large");
     auto input=QJsonDocument::fromJson(req.body);
     if(post&&!input.isObject())return error(400,"Expected JSON object");
@@ -182,7 +184,7 @@ Response Gateway::handle(const LocalRequest &req){
             text="> "+meta.join(" · ")+"\n\n"+text;
         }
         if(lib.docs[doc].conceptPage())return error(409,"Select a notebook first");
-        bool stream=state()["streamEnabled"].toBool();
+        bool stream=state()["streamEnabled"].toBool()&&!busyEditing;
         if(stream){
             QString focus,ocr;
             bool ok=session.commit([&](Library &w){
@@ -229,7 +231,7 @@ Response Gateway::handle(const LocalRequest &req){
             try {session.copyCrop(session.addImage(bitmap),body["cropMode"]=="chart"?Json{}:source);}
             catch(const std::exception &){return error(409,"Cannot store clip");}
         }else session.copyText(text);
-        return Json{{"ok",true},{"id",uid("clip_")},{"delivery",stream?"stream":"clipboard"}};
+        return Json{{"ok",true},{"id",uid("clip_")},{"delivery",stream?"stream":"clipboard"},{"ocrAvailable",session.ocrAvailable()}};
     }
     auto q=QUrlQuery(req.url).queryItemValue("q",QUrl::FullyDecoded);
     QString title=body["title"].toString().trimmed(),text=body["body"].toString();

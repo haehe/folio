@@ -9,6 +9,7 @@ Column {
     property int lineNumber:-1
     property bool linkUnderMouse:false
     property var autoLinks:[]
+    property int rowIndex:-1
     property string dismissingAutoLink:""
     Timer{
         id:dismissRedTimer;interval:220;repeat:false;property string phrase:""
@@ -21,6 +22,7 @@ Column {
     }
     signal acceptAutoLink(string phrase, string targetTitle)
     signal dismissAutoLink(string phrase)
+    signal openAnnotator(string asset)
     // The link may replace its whole page before this pointer event has finished.
     function releaseLink(){linkUnderMouse=false}
     function attachment(t){
@@ -71,9 +73,7 @@ Column {
                     const target=String(item?.targetTitle||"").trim()
                     if(!phrase||!target)continue
                     const isRed=phrase.toLowerCase()===content.dismissingAutoLink
-                    const hlStyle=isRed
-                        ?"background-color:#dc2626;color:#ffffff;"
-                        :(win.dark?"background-color:#6b3e16;color:#fed7aa;":"background-color:#ffedd5;color:#9a3412;")
+                    const hlBg=isRed?"#dc2626":(win.dark?"#6b3e16":"#ffedd5")
                     const hlFg=isRed?"#ffffff":(win.dark?"#fed7aa":"#9a3412")
                     const ep=escapeText(phrase)
                     const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
@@ -82,8 +82,8 @@ Column {
                         ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(ep)+")(?![A-Za-z0-9_])","gi")
                         :new RegExp("("+escRe(ep)+")","gi")
                     const rep=isAscii
-                        ?("$1<a href='"+href+"' style='text-decoration:none;"+hlStyle+"'><span style='"+hlStyle+"'><font color='"+hlFg+"'>$2</font></span></a>")
-                        :("<a href='"+href+"' style='text-decoration:none;"+hlStyle+"'><span style='"+hlStyle+"'><font color='"+hlFg+"'>$1</font></span></a>")
+                        ?("$1<a href='"+href+"' style='text-decoration:none;background-color:"+hlBg+";color:"+hlFg+";'>$2</a>")
+                        :("<a href='"+href+"' style='text-decoration:none;background-color:"+hlBg+";color:"+hlFg+";'>$1</a>")
                     res=res.split(/(<[^>]+>)/g).map((seg,idx)=>{
                         if(idx%2===1)return seg
                         return seg.replace(re,rep)
@@ -112,7 +112,7 @@ Column {
                 let href="folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")
                 if(/#L\d+$/i.test(key[0])){
                     let inner=renderLineLinkInner(key.slice(1).join("|"))
-                    const lineColor=win.dark?"#f5b06e":"#d97724"
+                    const lineColor=win.dark?"#7aa2f7":"#3b82f6"
                     return "<a href='"+href+"' style='text-decoration:underline;color:"+lineColor+";'><font color='"+lineColor+"'><u>"+inner+"</u></font></a>"
                 }
                 return "<a href='"+href+"'>"+escapeText(key.pop())+"</a>"
@@ -304,8 +304,10 @@ Column {
                 lineHeightMode: Text.FixedHeight
                 textFormat: (modelData.type===0&&(String(modelData.value||"").includes("??")||(content.autoLinks&&content.autoLinks.length>0)))?Text.RichText:Text.StyledText
                 wrapMode: Text.Wrap
+                property string hoveredAutoLink:""
                 onLinkActivated: link=>{
                     if(String(link||"").startsWith("autolink:")){
+                        paragraph.hoveredAutoLink=""
                         win.hideAutoLinkHint(paragraph)
                         content.linkUnderMouse=true
                         Qt.callLater(content.releaseLink)
@@ -323,10 +325,11 @@ Column {
                     acceptedButtons:Qt.RightButton
                     enabled:paragraph.text.includes("autolink:")
                     onTapped:ev=>{
-                        const tok=paragraph.linkAt(ev.position.x,ev.position.y)
+                        const tok=paragraph.linkAt(ev.position.x,ev.position.y)||paragraph.hoveredAutoLink
                         if(tok&&tok.startsWith("autolink:")){
                             const phrase=decodeURIComponent(tok.slice(9).split("|")[0]||"")
                             if(phrase){
+                                paragraph.hoveredAutoLink=""
                                 win.hideAutoLinkHint(paragraph)
                                 content.dismissingAutoLink=phrase.toLowerCase()
                                 dismissRedTimer.phrase=phrase
@@ -338,18 +341,21 @@ Column {
                 HoverHandler {
                     id:pointer
                     enabled:paragraph.text.includes("href=")
-                    onHoveredChanged:if(!hovered){win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
+                    onHoveredChanged:if(!hovered){paragraph.hoveredAutoLink="";win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
                     onPointChanged:if(hovered){
                         const p=point.position
                         const token=paragraph.linkAt(p.x,p.y)
                         if(token&&token.startsWith("autolink:")){
+                            paragraph.hoveredAutoLink=token
                             win.clearPreview(paragraph)
                             const target=decodeURIComponent(token.slice(9).split("|").slice(1).join("|")||"")
                             win.showAutoLinkHint(target,paragraph,p)
                         }else if(token){
+                            paragraph.hoveredAutoLink=""
                             win.hideAutoLinkHint(paragraph)
                             win.previewLink(token,paragraph,p)
                         }else{
+                            paragraph.hoveredAutoLink=""
                             win.clearPreview(paragraph)
                             win.hideAutoLinkHint(paragraph)
                         }
@@ -357,12 +363,14 @@ Column {
                 }
                 onLinkHovered: link=>{
                     if(String(link||"").startsWith("autolink:")){
+                        paragraph.hoveredAutoLink=String(link)
                         content.linkUnderMouse=true
                         win.clearPreview(paragraph)
                         const target=decodeURIComponent(String(link).slice(9).split("|").slice(1).join("|")||"")
                         win.showAutoLinkHint(target,paragraph,pointer.point.position)
                         return
                     }
+                    paragraph.hoveredAutoLink=""
                     win.hideAutoLinkHint(paragraph)
                     content.linkUnderMouse=!!link;win.previewLink(link,paragraph,pointer.point.position)
                 }
@@ -372,6 +380,9 @@ Column {
             Flickable{
                 id:viewport
                 readonly property bool equation:modelData.type===1
+                readonly property bool isImg:modelData.type===2
+                readonly property bool imgExpanded:isImg&&win.isImageExpanded(modelData.value)
+                readonly property var imgPinList:isImg?win.imagePins(content.hostPart?.id||"",modelData.value):[]
                 readonly property bool scrollable:equation&&(content.pageText||content.reading)
                 readonly property bool overflow:picture.width>width+.5
                 readonly property var entry:content.attachment(modelData)
@@ -381,16 +392,17 @@ Column {
                 height:picture.height+(overflow?13:0)+(content.pageText&&equation?14:0)
                 contentWidth:Math.max(width,picture.width);contentHeight:height
                 clip:true;interactive:overflow;flickableDirection:Flickable.HorizontalFlick;boundsBehavior:Flickable.StopAtBounds
-                Rectangle {anchors.fill:picture;visible:modelData.type===2;color:"white"}
+                HoverHandler{id:imgHover;enabled:viewport.isImg}
+                Rectangle {anchors.fill:picture;visible:viewport.isImg;color:"white"}
                 Image{
                     id:picture
                     Accessible.role:Accessible.Graphic
                     Accessible.name:viewport.equation?"公式 "+modelData.value:"插图 "+modelData.value
                     x:content.pageText?0:Math.max(0,(viewport.width-width)/2)
                     y:content.pageText&&viewport.equation?4:0
-                    source:viewport.equation?win.math(modelData.value,false,content.ink):modelData.type===2?store.asset(modelData.value):""
-                    // 大纲书写页的单行插图限制高度（约 210px），避免一张大图独占整页；阅读/卡片仍按栏宽铺满。
-                    width:!viewport.equation?(content.pageText&&implicitHeight>0?Math.min(viewport.width,Math.round(210*implicitWidth/Math.max(1,implicitHeight))):viewport.width):viewport.scrollable?implicitWidth*(content.pageText?.68:.56)*win.fontScale:Math.min(viewport.width,implicitWidth*content.px/32)
+                    source:viewport.equation?win.math(modelData.value,false,content.ink):viewport.isImg?store.asset(modelData.value):""
+                    // 缩略模式限制约 210px 高；展开模式默认与正文栏宽对齐。
+                    width:!viewport.equation?((content.pageText&&!viewport.imgExpanded&&implicitHeight>0)?Math.min(viewport.width,Math.round(210*implicitWidth/Math.max(1,implicitHeight))):viewport.width):viewport.scrollable?implicitWidth*(content.pageText?.68:.56)*win.fontScale:Math.min(viewport.width,implicitWidth*content.px/32)
                     height:implicitWidth?width*implicitHeight/implicitWidth:0
                     mipmap:true;fillMode:Image.PreserveAspectFit
                     TapHandler{
@@ -402,7 +414,80 @@ Column {
                             if(content.hostPart&&!content.pageText&&!content.reading)win.edit(content.hostPart)
                         }
                     }
+                    TapHandler{
+                        acceptedButtons:Qt.RightButton
+                        enabled:viewport.isImg&&!testing
+                        onTapped:imgMenu.popup()
+                    }
+                    // 图注笔记点预览（半透明白点，悬停显示内容）
+                    Repeater{
+                        model:viewport.isImg?viewport.imgPinList:[]
+                        Item{
+                            property var pin:modelData
+                            x:Math.round(pin.x*picture.width-6)
+                            y:Math.round(pin.y*picture.height-6)
+                            width:12;height:12
+                            Rectangle{
+                                id:miniPulse
+                                anchors.centerIn:parent
+                                width:12;height:12;radius:6
+                                color:Qt.rgba(1,1,1,0.40)
+                                SequentialAnimation{
+                                    running:viewport.visible&&!win.reduced
+                                    loops:Animation.Infinite
+                                    NumberAnimation{target:miniPulse;property:"opacity";from:0.9;to:0.28;duration:1100;easing.type:Easing.InOutSine}
+                                    NumberAnimation{target:miniPulse;property:"opacity";from:0.28;to:0.9;duration:1100;easing.type:Easing.InOutSine}
+                                }
+                            }
+                            Rectangle{
+                                anchors.centerIn:parent
+                                width:6;height:6;radius:3
+                                color:Qt.rgba(1,1,1,0.92)
+                                border.width:1;border.color:Qt.rgba(0,0,0,0.45)
+                            }
+                            HoverHandler{
+                                onHoveredChanged:{
+                                    if(hovered&&String(pin.text||"").trim())win.showAutoLinkHint("图注："+pin.text,picture,Qt.point(pin.x*picture.width,pin.y*picture.height))
+                                    else win.hideAutoLinkHint(picture)
+                                }
+                            }
+                        }
+                    }
                     Component.onDestruction:if(win.ready&&comparison&&comparison.owner===picture)comparison.close()
+                }
+                // 图片右上角悬停控制条：展开/缩略 + 图注
+                Row{
+                    visible:viewport.isImg&&!testing&&(imgHover.hovered||viewport.imgPinList.length>0)
+                    anchors.right:picture.right;anchors.top:picture.top
+                    anchors.margins:6;spacing:4;z:10
+                    opacity:imgHover.hovered?0.95:0.72
+                    Rectangle{
+                        visible:content.pageText
+                        height:22;width:expandLbl.implicitWidth+12;radius:5
+                        color:Qt.rgba(0.10,0.12,0.14,0.78)
+                        Text{id:expandLbl;anchors.centerIn:parent;text:viewport.imgExpanded?"缩略":"展开";font.pixelSize:10;color:"white";textFormat:Text.PlainText}
+                        MouseArea{anchors.fill:parent;cursorShape:Qt.PointingHandCursor;onClicked:win.toggleImageExpanded(modelData.value)}
+                    }
+                    Rectangle{
+                        visible:!!content.hostPart
+                        height:22;width:pinLbl.implicitWidth+12;radius:5
+                        color:Qt.rgba(0.10,0.12,0.14,0.78)
+                        Text{id:pinLbl;anchors.centerIn:parent;text:viewport.imgPinList.length?("图注 "+viewport.imgPinList.length):"图注";font.pixelSize:10;color:"white";textFormat:Text.PlainText}
+                        MouseArea{anchors.fill:parent;cursorShape:Qt.PointingHandCursor;onClicked:content.openAnnotator(modelData.value)}
+                    }
+                }
+                FolioMenu{
+                    id:imgMenu;width:188
+                    FolioOption{
+                        visible:content.pageText;height:visible?implicitHeight:0
+                        text:viewport.imgExpanded?"切换为缩略显示":"展开图片（宽对齐）"
+                        onTriggered:win.toggleImageExpanded(modelData.value)
+                    }
+                    FolioOption{
+                        visible:!!content.hostPart;height:visible?implicitHeight:0
+                        text:"转为图注模式…"
+                        onTriggered:content.openAnnotator(modelData.value)
+                    }
                 }
                 WheelHandler{
                     target:null

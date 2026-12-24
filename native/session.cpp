@@ -44,7 +44,7 @@ void Session::copyCrop(const QString &asset,Json source){
         clips[asset]=std::move(source);
         const auto ready=clipResults.value(asset);
         if(autoPromote&&ready["ocrStatus"]=="ready"){
-            copyText("$$ "+ready["candidateLatex"].toString()+" $$");
+            copyText("$"+ready["candidateLatex"].toString().trimmed()+"$");
             return;
         }
     }

@@ -146,6 +146,49 @@ ApplicationWindow {
     property bool favoritesOpen:false
     onFavoritesOpenChanged:if(favoritesOpen){navTrail=[];catalog=false}
     property int favRevision:0
+    property int imgExpandRevision:0
+    property int imgPinRevision:0
+    function imgExpandMap(){
+        const rev=imgExpandRevision
+        if(testing)return Object.create(null)
+        try{
+            const raw=views.value("img-expand-v1","")
+            const obj=raw?JSON.parse(raw):null
+            return obj&&typeof obj==="object"?obj:Object.create(null)
+        }catch(e){return Object.create(null)}
+    }
+    function isImageExpanded(asset){
+        if(testing||!asset)return false
+        return !!imgExpandMap()[String(asset)]
+    }
+    function toggleImageExpanded(asset){
+        if(testing||!asset)return false
+        const m=Object.assign({},imgExpandMap())
+        const k=String(asset)
+        m[k]=!m[k]
+        views.setValue("img-expand-v1",JSON.stringify(m))
+        imgExpandRevision++
+        return m[k]
+    }
+    function imagePinKey(partId,asset){return "img-pins-"+String(partId||"")+"-"+String(asset||"")}
+    function imagePins(partId,asset){
+        const rev=imgPinRevision
+        if(testing||!partId||!asset)return []
+        try{
+            const raw=views.value(imagePinKey(partId,asset),"")
+            const arr=raw?JSON.parse(raw):[]
+            return Array.isArray(arr)?arr:[]
+        }catch(e){return []}
+    }
+    function saveImagePins(partId,asset,pins){
+        if(testing||!partId||!asset)return
+        views.setValue(imagePinKey(partId,asset),JSON.stringify(Array.isArray(pins)?pins:[]))
+        imgPinRevision++
+    }
+    function openImageAnnotator(partId,rowIndex,asset,titleText,initialPins,syncCb){
+        if(!asset)return
+        imageAnnotator.openFor(partId,rowIndex,asset,titleText,initialPins,syncCb)
+    }
     function todayDateStr(){
         const d=new Date()
         return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")
@@ -1506,6 +1549,7 @@ ApplicationWindow {
         Text{id:tipTitle;objectName:"conceptPreviewTitle";font.bold:true;elide:Text.ElideRight;x:15;y:13;width:parent.width-30;color:win.link;textFormat:Text.PlainText}
         Text{id:tipText;objectName:"conceptPreviewBody";maximumLineCount:6;elide:Text.ElideRight;x:15;y:tipTitle.y+tipTitle.height+7;width:parent.width-30;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
     }
+    ImageAnnotator{id:imageAnnotator}
     Paper {
         id:autoLinkHint;objectName:"autoLinkHint";parent:Overlay.overlay;z:1002
         property Item owner:null
@@ -1519,7 +1563,7 @@ ApplicationWindow {
         Text{
             id:alHintText
             anchors.centerIn:parent
-            text:"疑似双链 → 「"+autoLinkHint.targetTitle+"」 · 左键建立 / 右键忽略"
+            text:autoLinkHint.targetTitle.startsWith("图注：")?autoLinkHint.targetTitle:("疑似双链 → 「"+autoLinkHint.targetTitle+"」 · 左键建立 / 右键忽略")
             font.pixelSize:11
             color:win.dark?"#fed7aa":"#9a3412"
             textFormat:Text.PlainText

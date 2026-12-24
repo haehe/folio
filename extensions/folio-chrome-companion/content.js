@@ -712,6 +712,94 @@ function createFloatingOrbController(options) {
   }
 }
 
+function unwrapLatexBoxed(tex) {
+  let s = String(tex || '').trim()
+  while (/\\boxed\s*\{/.test(s)) {
+    const idx = s.search(/\\boxed\s*\{/)
+    if (idx < 0) break
+    const braceStart = s.indexOf('{', idx)
+    if (braceStart < 0) break
+    let depth = 0
+    let end = -1
+    for (let i = braceStart; i < s.length; i++) {
+      if (s[i] === '{' && s[i - 1] !== '\\') depth++
+      else if (s[i] === '}' && s[i - 1] !== '\\') {
+        depth--
+        if (depth === 0) { end = i; break }
+      }
+    }
+    if (end < 0) break
+    s = s.slice(0, idx) + s.slice(braceStart + 1, end) + s.slice(end + 1)
+  }
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+function formatInlineLatex(tex) {
+  const cleaned = unwrapLatexBoxed(tex)
+  return cleaned ? `$${cleaned}$` : ''
+}
+
+function extractSelectionMarkdown(selection) {
+  if (!selection || !selection.rangeCount || selection.isCollapsed) return ''
+  try {
+    const fragment = selection.getRangeAt(0).cloneContents()
+    const wrap = document.createElement('div')
+    wrap.appendChild(fragment)
+
+    const replaceWith = (el, text) => {
+      if (!el || !el.parentNode) return
+      el.parentNode.replaceChild(document.createTextNode(text), el)
+    }
+
+    // 1. KaTeX 公式（含 DeepSeek / ChatGPT / Gemini / Notion 等）
+    wrap.querySelectorAll('.katex-display, .katex').forEach((el) => {
+      if (el.closest('.katex-display') && el.classList.contains('katex')) return
+      const ann = el.querySelector('annotation[encoding="application/x-tex"], annotation')
+      const tex = ann?.textContent || el.getAttribute('data-tex') || el.getAttribute('data-latex') || ''
+      if (tex.trim()) replaceWith(el, formatInlineLatex(tex))
+    })
+
+    // 2. MathJax / data-math / data-latex 节点
+    wrap.querySelectorAll('mjx-container, .MathJax, script[type^="math/tex"], [data-math], [data-latex]').forEach((el) => {
+      if (!el.isConnected && !el.parentNode) return
+      const ann = el.querySelector?.('annotation[encoding="application/x-tex"], annotation')
+      const tex = el.getAttribute('data-math') || el.getAttribute('data-latex') || (el.tagName === 'SCRIPT' ? el.textContent : '') || ann?.textContent || ''
+      if (tex.trim()) replaceWith(el, formatInlineLatex(tex))
+    })
+
+    // 3. Wikipedia 等公式图片
+    wrap.querySelectorAll('img.mwe-math-fallback-image-inline, img.mwe-math-fallback-image-display, img[data-latex]').forEach((img) => {
+      const tex = img.getAttribute('data-latex') || img.getAttribute('alt') || ''
+      if (tex.trim()) replaceWith(img, formatInlineLatex(tex))
+    })
+
+    // 4. 代码块与行内代码
+    wrap.querySelectorAll('pre > code, pre').forEach((el) => {
+      if (!el.parentNode) return
+      if (el.tagName === 'CODE' && el.parentElement?.tagName === 'PRE') return
+      const code = (el.textContent || '').replace(/\n$/, '')
+      replaceWith(el, `\n\`\`\`\n${code}\n\`\`\`\n`)
+    })
+    wrap.querySelectorAll('code').forEach((el) => {
+      if (!el.parentNode) return
+      replaceWith(el, `\`${el.textContent || ''}\``)
+    })
+
+    // 5. 段落换行
+    wrap.querySelectorAll('br').forEach((br) => replaceWith(br, '\n'))
+    wrap.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6, tr').forEach((el) => {
+      if (!el.parentNode) return
+      if (el.tagName === 'LI') el.insertBefore(document.createTextNode('- '), el.firstChild)
+      el.appendChild(document.createTextNode('\n'))
+    })
+
+    const out = (wrap.textContent || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+    return out || selection.toString().trim()
+  } catch {
+    return selection.toString().trim()
+  }
+}
+
 function renderSelectionPill(selection, rect) {
   if (!selection || !rect) {
     if (selectionPill) selectionPill.style.display = 'none'
@@ -723,21 +811,23 @@ function renderSelectionPill(selection, rect) {
     const button = document.createElement('button')
     button.textContent = '存入拾序'
     button.onclick = async () => {
-      const text = selection.toString().trim()
+      const curSel = window.getSelection()
+      const text = curSel?.toString().trim() || ''
       if (!text) return
+      const markdown = extractSelectionMarkdown(curSel) || text
       const result = await bridge('/v1/clips', {
         method: 'POST',
         body: {
           kind: 'text',
           text,
-          markdown: text,
+          markdown,
           title: document.title,
           sourceUrl: location.href,
           provider: location.hostname,
           mode: 'card',
         },
       })
-      button.textContent = deliveryMessage('text', result?.delivery)
+      button.textContent = deliveryMessage('text', result?.delivery, '', result?.ocrAvailable)
       window.clearTimeout(selectionTimer)
       selectionTimer = window.setTimeout(() => renderSelectionPill(null, null), 1200)
     }
@@ -781,6 +871,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
     if (message?.type === 'folio:orb-state-updated') {
       orbController?.applyExternalState(message.state || null)
       sendResponse({ ok: true })
+      return false
+    }
+
+    if (message?.type === 'folio:get-selection-markdown') {
+      const sel = window.getSelection()
+      sendResponse({ markdown: extractSelectionMarkdown(sel) })
       return false
     }
 

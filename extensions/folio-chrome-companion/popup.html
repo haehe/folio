@@ -19,11 +19,15 @@
   <body>
     <div class="shell">
       <h1>拾序 · Folio 伴读助手</h1>
+      <div id="conn-badge" class="feedback">检测连接中…</div>
       <label>Port<input id="port" value="17369" /></label>
       <label>Token<input id="token" placeholder="folio_ext_..." /></label>
       <label><input id="show-orb" type="checkbox" checked />显示网页悬浮球</label>
       <div class="row">
         <button id="save">保存</button>
+        <button id="detect-port" class="ghost">自动检测端口</button>
+      </div>
+      <div class="row">
         <button id="open-sidepanel" class="ghost">打开侧边栏（可选）</button>
       </div>
       <div class="row">

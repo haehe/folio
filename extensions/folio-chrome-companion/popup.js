@@ -32,6 +32,22 @@ async function activeTab() {
   return tabs[0] || null;
 }
 
+async function checkConnectionBadge() {
+  const badge = document.getElementById('conn-badge');
+  if (!badge) return;
+  try {
+    const res = await sendMessage({ type: 'folio:bridge-request', path: '/v1/health' });
+    const ocrText = res?.ocrAvailable ? 'OCR 就绪' : '无本地 OCR 模型（保留高清截图）';
+    badge.textContent = `已连接 127.0.0.1:${res?.port || '?'} · ${ocrText}`;
+    badge.style.color = '#15803d';
+    badge.style.background = '#dcfce7';
+  } catch (err) {
+    badge.textContent = `未连接：${err?.message || '请启动桌面端'}`;
+    badge.style.color = '#b91c1c';
+    badge.style.background = '#fee2e2';
+  }
+}
+
 async function refresh() {
   const config = await sendMessage({ type: 'folio:get-config' });
   const orbState = await sendMessage({ type: 'folio:get-orb-state' }).catch(() => ({ hidden: false }))
@@ -40,6 +56,7 @@ async function refresh() {
   document.getElementById('show-orb').checked = orbState?.hidden !== true;
   const feedback = await sendMessage({ type: 'folio:get-feedback' }).catch(() => ({ message: '' }));
   document.getElementById('feedback').textContent = feedback?.message || '悬浮球会常驻网页左下角，无需依赖 Chrome 侧边栏。';
+  await checkConnectionBadge();
 }
 
 if (typeof document !== 'undefined') {
@@ -53,6 +70,17 @@ if (typeof document !== 'undefined') {
       },
     });
     await refresh();
+  });
+
+  document.getElementById('detect-port')?.addEventListener('click', async () => {
+    const found = await sendMessage({ type: 'folio:discover-port' }).catch(() => null);
+    if (found?.port) {
+      document.getElementById('port').value = String(found.port);
+      document.getElementById('feedback').textContent = `已自动匹配端口 ${found.port}`;
+    } else {
+      document.getElementById('feedback').textContent = '未在 17369–17388 找到运行中的拾序/Tessera';
+    }
+    await checkConnectionBadge();
   });
 
   document.getElementById('open-sidepanel').addEventListener('click', async () => {

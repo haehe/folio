@@ -939,6 +939,52 @@ FocusScope {
         if(idx<0||idx>=items.length)return -1
         return items.slice(0,idx).reduce((a,r)=>a+String(r.text||"").split("\n").length,0)
     }
+    function extractImageAsset(text){
+        const m=String(text||"").match(/!\[[^\]]*\]\(\s*<?((?:\.\.\/)?assets\/[^)>]+)>?\s*\)/)
+        return m?m[1]:""
+    }
+    function openImageAnnotatorForRow(idx,asset){
+        if(idx<0||idx>=items.length||!hasEditor)return
+        const partId=editPopup.pid
+        const row=items[idx]
+        const baseDepth=row.depth||0
+        const saved=win.imagePins(partId,asset).slice()
+        // 同步图片下方直接子行的文本（若用户在正文直接改过字）。
+        let end=idx+1
+        const childTexts=[]
+        while(end<items.length&&(items[end].depth||0)>baseDepth){
+            if((items[end].depth||0)===baseDepth+1){
+                const ct=String(items[end].text||"").trim()
+                if(ct)childTexts.push(ct)
+            }
+            end++
+        }
+        const merged=saved.slice()
+        for(let k=0;k<merged.length&&k<childTexts.length;k++){
+            if(merged[k].text!==childTexts[k])merged[k]=Object.assign({},merged[k],{text:childTexts[k]})
+        }
+        const titleText=editPopup.sourcePart?.title||editPopup.titleField?.text||"图片"
+        win.openImageAnnotator(partId,idx,asset,titleText,merged,pins=>{
+            treeRoot.syncImagePinChildren(idx,asset,pins)
+        })
+    }
+    function syncImagePinChildren(hintIdx,asset,pins){
+        let idx=hintIdx
+        if(idx<0||idx>=items.length||extractImageAsset(items[idx].text)!==asset){
+            idx=items.findIndex(r=>extractImageAsset(r?.text||"")===asset)
+        }
+        if(idx<0)return
+        const baseDepth=items[idx].depth||0
+        let end=idx+1
+        while(end<items.length&&(items[end].depth||0)>baseDepth)end++
+        const nextList=items.slice(0,idx+1)
+        const newChildren=(pins||[]).filter(p=>p&&String(p.text||"").trim()).map(p=>{
+            const row=author.run("newRow",[])
+            return Object.assign({},row,{depth:baseDepth+1,text:String(p.text).trim(),marker:"- "})
+        })
+        const tail=items.slice(end)
+        change(nextList.concat(newChildren,tail),idx,0,true)
+    }
     function openRowQuickMenu(idx,anchor){
         if(idx<0||idx>=items.length||!hasEditor)return
         const sl=rowSourceLine(idx)
@@ -964,7 +1010,16 @@ FocusScope {
         }
         menuRowIndex=idx
         menuRowCtx=ctx
-        menuItemsModel=win.rowCompanionMenuItems(ctx)
+        const baseItems=win.rowCompanionMenuItems(ctx)||[]
+        const imgAsset=extractImageAsset(items[idx]?.text||"")
+        if(imgAsset){
+            baseItems.unshift({
+                symbol:"addImage",
+                label:"转为图注模式…",
+                run:()=>treeRoot.openImageAnnotatorForRow(idx,imgAsset)
+            })
+        }
+        menuItemsModel=baseItems
         if(anchor&&Overlay.overlay){
             const pt=anchor.mapToItem(Overlay.overlay,anchor.width/2,anchor.height)
             rowQuickMenu.parent=Overlay.overlay
@@ -1377,11 +1432,13 @@ FocusScope {
                         id:display;objectName:"blockView"+index;visible:row.preview&&!row.derivBlock&&!row.tableRow
                         x:area.x+2;y:2;width:Math.max(1,area.width-8);pageText:row.page
                         hostPart:row.page&&treeRoot.hasEditor?editPopup.sourcePart:null
+                        rowIndex:index
                         lineNumber:row.sourceLine
                         body:row.preview?area.text:"";ink:win.writerInk;px:15
                         autoLinks:treeRoot.rowAutoLinks[modelData.id]||[]
                         onAcceptAutoLink:(ph,tg)=>treeRoot.applyAutoLink(index,ph,tg)
                         onDismissAutoLink:ph=>treeRoot.dismissRowAutoLink(index,ph)
+                        onOpenAnnotator:asset=>treeRoot.openImageAnnotatorForRow(index,asset)
                     }
                     // 书写页可交互表格：逐一编辑单元格内容 + 拖动列边界调整列宽（Word 式）。
                     TableBlock{
