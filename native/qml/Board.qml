@@ -24,6 +24,7 @@ Rectangle {
         }
         FolioOption{symbol:"pencil";text:"编辑    F2";onTriggered:win.edit(contextMenu.part)}
         FolioOption{symbol:"link";text:"添加关联…";onTriggered:{desk.linking=contextMenu.part.id;desk.forceActiveFocus();win.notify("点击另一张碎片建立关联，Esc 取消")}}
+        FolioOption{visible:!testing;height:visible?implicitHeight:0;symbol:win.isFavorited("fragment",contextMenu.part?.id||"","",-1)?"filledStar":"star";text:win.isFavorited("fragment",contextMenu.part?.id||"","",-1)?"取消收藏碎片":"收藏碎片";onTriggered:{const p=contextMenu.part;if(p)win.toggleFavorite({kind:"fragment",docId:win.dataSet.id,docTitle:win.dataSet.title,partId:p.id,title:p.title||p.placementTitle||"",snippet:String(p.body||"").replace(/\s+/g," ").slice(0,140)})}}
         FolioOption{symbol:"concept";text:"行级关联与连线…";onTriggered:relations.begin(contextMenu.part)}
         FolioOption{visible:win.advanced&&win.scatter;height:visible?implicitHeight:0;text:"移出分类区";enabled:!!contextMenu.part?.frameTitle;onTriggered:desk.commit("frame",{command:"release",members:[contextMenu.part.id]})}
         FolioOption{symbol:"splice";text:"拆离组合";enabled:!!contextMenu.part?.groupId;onTriggered:desk.commit("split",{id:contextMenu.part.id})}

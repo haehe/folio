@@ -1068,7 +1068,51 @@ bool Session::apply(QString action,QVariantMap args){
                 const auto autoTitle=compareAutoTitle(w,targets);
                 if(!autoTitle.isEmpty())title=autoTitle;
             }
+            const QString oldTitle=w.parts.value(owner).title.trimmed();
+            const QString ownerSid=w.parts.value(owner).segment;
             w.update(doc,owner,title,body);
+            const QString newTitle=w.parts.value(owner).title.trimmed();
+            if(id==owner&&!oldTitle.isEmpty()&&!newTitle.isEmpty()&&oldTitle!=newTitle){
+                const QRegularExpression wikiRe(R"(\[\[([^|#\]\n]+)((?:#[^|\]\n]*)?(?:\|[^\]\n]*)?)\]\])");
+                auto rewriteLinks=[&](const QString &src){
+                    if(!src.contains("[["))return src;
+                    QString out;
+                    int last=0;
+                    auto it=wikiRe.globalMatch(src);
+                    while(it.hasNext()){
+                        auto m=it.next();
+                        out+=src.mid(last,m.capturedStart()-last);
+                        if(m.captured(1).trimmed().compare(oldTitle,Qt::CaseInsensitive)==0)
+                            out+="[["+newTitle+m.captured(2)+"]]";
+                        else
+                            out+=m.captured(0);
+                        last=m.capturedEnd();
+                    }
+                    out+=src.mid(last);
+                    return out;
+                };
+                for(const auto &dId:w.order){
+                    if(!w.docs.contains(dId))continue;
+                    const auto docOrder=w.docs.value(dId).order;
+                    for(const auto &pId:docOrder){
+                        if(pId==owner)continue;
+                        const auto part=w.parts.value(pId);
+                        if(part.id.isEmpty()||w.owners.value(part.segment)!=pId)continue;
+                        QString nextTitle=rewriteLinks(part.title);
+                        const QString nextBody=rewriteLinks(part.body);
+                        const auto segMeta=w.meta("segments",part.segment);
+                        if(segMeta["kind"].toString()=="compare"){
+                            const auto ct=segMeta["compareTargets"].toArray();
+                            if(ct.contains(ownerSid)){
+                                const auto autoTitle=compareAutoTitle(w,ct);
+                                if(!autoTitle.isEmpty())nextTitle=autoTitle;
+                            }
+                        }
+                        if(nextTitle!=part.title||nextBody!=part.body)
+                            w.update(dId,pId,nextTitle,nextBody);
+                    }
+                }
+            }
             if(a.contains("derivations"))w.setDerivations(id,a["derivations"].toArray());
             if(a.contains("tags"))w.parts[owner].setTags(args["tags"].toStringList());
             if(QCoreApplication::applicationName()!="FolioNative")w.touchConcepts(owner);

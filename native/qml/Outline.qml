@@ -243,9 +243,9 @@ FocusScope {
                 }
                 autoLinkJob={rowId:item.rowId,text:item.text,scan:scan}
             }
-            const done=win.stepAutoLinkScan(autoLinkJob.scan,25)
+            const done=win.stepAutoLinkScan(autoLinkJob.scan,20)
             if(!done){
-                autoLinkTimer.interval=16
+                autoLinkTimer.interval=20
                 autoLinkTimer.restart()
                 return
             }
@@ -273,6 +273,22 @@ FocusScope {
                 writer.setSelectionLink(t.field,t.start,t.end,t.query)
         }
     }
+    function scanVisibleRowsAutoLinks(){
+        if(testing||!prefs.autoLinkSuggest||!items||!items.length)return
+        autoLinkTimer.stop()
+        autoLinkJob=null
+        const pid=hasEditor?editPopup.pid:""
+        const q=[]
+        for(let i=0;i<items.length&&q.length<60;i++){
+            if(hidden(i))continue
+            const row=items[i]
+            if(!row||!row.id||!String(row.text||"").trim())continue
+            if(isBlockText(row.text)||isTableBlock(row.text))continue
+            q.push({rowId:row.id,text:String(row.text),partId:String(pid||"")})
+        }
+        autoLinkQueue=q
+        if(q.length){autoLinkTimer.interval=220;autoLinkTimer.restart()}
+    }
     function applyAutoLink(idx,phrase,targetTitle){
         if(idx<0||idx>=items.length)return
         const row=items[idx],text=String(row.text||"")
@@ -298,7 +314,7 @@ FocusScope {
         if(replaced){
             const list=items.slice()
             list[idx]=Object.assign({},row,{text:nextText})
-            change(list,idx,0)
+            change(list,idx,0,true)
         }
         const copy=Object.assign({},rowAutoLinks)
         copy[row.id]=(copy[row.id]||[]).filter(x=>x.phrase.toLowerCase()!==phrase.toLowerCase())
@@ -319,6 +335,7 @@ FocusScope {
         input=null;selected=[];codeRowFocus="";sourceId=""
         if(writer.pageMode&&typeof sheet!=="undefined"&&sheet&&sheet.rest)sheet.rest()
         Qt.callLater(reveal)
+        if(!testing&&prefs.autoLinkSuggest)Qt.callLater(scanVisibleRowsAutoLinks)
     }
     // 一键转为平铺：展开全部层级，并把焦点放回原来所在 sheet 的父级行。
     function unfoldAllAndFocus(title){
@@ -692,6 +709,7 @@ FocusScope {
         }
         if(!preview)focusAt(at)
         else{current=at;input=isBlockText(items[at]?.text||"")?null:(blocks.itemAt(at)?.editor||null)}
+        if(!testing&&prefs.autoLinkSuggest)Qt.callLater(scanVisibleRowsAutoLinks)
     }
     function offset(){
         const before=items.slice(0,current).reduce((n,r)=>n+r.depth*2+r.text.length+r.marker.length+1,0)
@@ -750,13 +768,14 @@ FocusScope {
         items=st[0];writer.sync(items);focusAt(st[1],st[2])
         if(writer&&writer.persistState)writer.persistState()
     }
-    function change(next,n,pos){
+    function change(next,n,pos,noFocus){
         if(!next)return
         checkpoint();proposal=-1;selected=[]
         items=JSON.parse(JSON.stringify(next.length?next:[author.run("newRow",[])]))
         if(sourceId&&!items.some(r=>r.id===sourceId))sourceId=""
         if(codeRowFocus&&!items.some(r=>r.id===codeRowFocus))codeRowFocus=""
-        writer.sync(items);focusAt(n,pos)
+        writer.sync(items)
+        if(!noFocus)focusAt(n,pos)
     }
     function typing(i,value){
         if(i<0||!items[i]||items[i].text===value)return

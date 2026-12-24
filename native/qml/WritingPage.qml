@@ -178,6 +178,21 @@ Item {
             onClicked:editPopup.pickingLines=!editPopup.pickingLines
         }
         Action{
+            objectName:"favFragmentBtn"
+            visible:editPopup.pageOpen&&!testing&&!!editPopup.pid
+            symbol:win.isFavorited("fragment",editPopup.pid,"",-1)?"filledStar":"star"
+            hint:win.isFavorited("fragment",editPopup.pid,"",-1)?"取消收藏此碎片":"收藏此碎片"
+            tint:win.isFavorited("fragment",editPopup.pid,"",-1)?"#eab308":win.writerMuted
+            onClicked:win.toggleFavorite({
+                kind:"fragment",
+                docId:win.dataSet.id,
+                docTitle:win.dataSet.title,
+                partId:editPopup.pid,
+                title:editPopup.sourcePart?.title||title.text||"未命名碎片",
+                snippet:String(editPopup.bodyText()||"").replace(/\s+/g," ").slice(0,140)
+            })
+        }
+        Action{
             objectName:"pinWindow"
             visible:editPopup.pageOpen&&!testing
             symbol:"pin"
@@ -356,8 +371,31 @@ Item {
                         border.color:(current||isDropTarget)?win.accent:win.line
                         Accessible.role:Accessible.PageTab;Accessible.name:modelData.title;Accessible.checked:current
                         Text{id:sheetTabLabel;anchors.centerIn:parent;width:Math.min(180,implicitWidth);elide:Text.ElideRight;textFormat:Text.PlainText
-                            text:modelData.title;font.pixelSize:12;font.bold:sheetTab.current
+                            text:(win.isFavorited("sheet",editPopup.pid,modelData.key,-1)?"★ ":"")+modelData.title;font.pixelSize:12;font.bold:sheetTab.current
                             color:sheetTab.current?win.accent:win.ink}
+                        FolioMenu{
+                            id:sheetTabMenu;width:168
+                            FolioOption{
+                                symbol:win.isFavorited("sheet",editPopup.pid,modelData.key,-1)?"filledStar":"star"
+                                text:win.isFavorited("sheet",editPopup.pid,modelData.key,-1)?"取消收藏此 Sheet":"收藏此 Sheet"
+                                onTriggered:win.toggleFavorite({
+                                    kind:"sheet",
+                                    docId:win.dataSet.id,
+                                    docTitle:win.dataSet.title,
+                                    partId:editPopup.pid,
+                                    title:editPopup.sourcePart?.title||title.text||"未命名碎片",
+                                    sheetKey:modelData.key,
+                                    sheetTitle:modelData.title,
+                                    snippet:""
+                                })
+                            }
+                            FolioOption{symbol:"pencil";text:"重命名 Sheet";onTriggered:pageRoot.beginRenameSheet(modelData.key)}
+                        }
+                        TapHandler{
+                            acceptedButtons:Qt.RightButton
+                            enabled:!testing&&!!editPopup.pid
+                            onTapped:sheetTabMenu.popup()
+                        }
                         MouseArea{
                             id:tabDragArea
                             anchors.fill:parent;preventStealing:true
@@ -403,7 +441,56 @@ Item {
                     }
                 }
                 Tool{objectName:"addSheet";symbol:"plus";text:"Sheet";size:11;height:28;inset:8;tint:win.accent;hint:"新建一个 Sheet";onClicked:writing.addSheet()}
+                Tool{
+                    objectName:"favActiveSheetBtn"
+                    visible:!testing&&!!editPopup.pid&&!!writing.sheetKey
+                    symbol:win.isFavorited("sheet",editPopup.pid,writing.sheetKey,-1)?"filledStar":"star"
+                    text:"收藏";size:11;height:28;inset:8
+                    tint:win.isFavorited("sheet",editPopup.pid,writing.sheetKey,-1)?"#eab308":win.writerMuted
+                    hint:win.isFavorited("sheet",editPopup.pid,writing.sheetKey,-1)?"取消收藏当前 Sheet":"收藏当前 Sheet"
+                    onClicked:win.toggleFavorite({
+                        kind:"sheet",
+                        docId:win.dataSet.id,
+                        docTitle:win.dataSet.title,
+                        partId:editPopup.pid,
+                        title:editPopup.sourcePart?.title||title.text||"未命名碎片",
+                        sheetKey:writing.sheetKey,
+                        sheetTitle:writing.activeSheet||writing.sheetKey,
+                        snippet:""
+                    })
+                }
+                Tool{
+                    objectName:"toggleAutoLinkBtn"
+                    visible:!testing
+                    text:prefs.autoLinkSuggest?"疑似双链":"疑似双链"
+                    size:11;height:28;inset:8
+                    tint:prefs.autoLinkSuggest?(win.dark?"#fed7aa":"#9a3412"):win.writerMuted
+                    fill:prefs.autoLinkSuggest?(win.dark?"#6b3e16":"#ffedd5"):"transparent"
+                    hint:prefs.autoLinkSuggest?"自动检测疑似双链已开启（点击关闭）":"开启自动检测疑似双链并立即扫描"
+                    onClicked:{
+                        prefs.autoLinkSuggest=!prefs.autoLinkSuggest
+                        if(prefs.autoLinkSuggest){writing.scanAutoLinks();win.notify("已开启并扫描疑似双链")}
+                        else win.notify("已关闭疑似双链检测")
+                    }
+                }
                 Tool{objectName:"flattenSheets";symbol:"align";text:"转为平铺";size:11;height:28;inset:8;tint:win.writerMuted;hint:"一键取消 Sheet 制度：父级行与子项恢复平铺";onClicked:pageRoot.toggleSheets()}
+            }
+            Row{
+                visible:!testing&&editPopup.pageOpen&&writing.outline&&!writing.sheets&&!pageRoot.compareMode
+                width:parent.width;spacing:6;bottomPadding:6
+                Tool{
+                    objectName:"toggleAutoLinkBtnFlat"
+                    text:"疑似双链"
+                    size:11;height:26;inset:8
+                    tint:prefs.autoLinkSuggest?(win.dark?"#fed7aa":"#9a3412"):win.writerMuted
+                    fill:prefs.autoLinkSuggest?(win.dark?"#6b3e16":"#ffedd5"):"transparent"
+                    hint:prefs.autoLinkSuggest?"自动检测疑似双链已开启（点击关闭）":"开启自动检测疑似双链并立即扫描"
+                    onClicked:{
+                        prefs.autoLinkSuggest=!prefs.autoLinkSuggest
+                        if(prefs.autoLinkSuggest){writing.scanAutoLinks();win.notify("已开启并扫描疑似双链")}
+                        else win.notify("已关闭疑似双链检测")
+                    }
+                }
             }
             Rectangle{height:1;width:parent.width;color:win.writerLine}
             Item{height:18;width:1}

@@ -283,6 +283,7 @@ Popup {
         return finish()
     }
     function bodyText(){return bodyField?bodyField.text:""}
+    function openSheetKey(key){if(page&&writing&&writing.setSheet)writing.setSheet(key)}
     function revealSheetLine(lineIdx){if(page&&writing&&writing.focusSheetForLine)writing.focusSheetForLine(lineIdx)}
     function openConvertDialog(phrase,field){if(page&&writing&&writing.openConvertDialog)writing.openConvertDialog(phrase,field)}
     function replaceBodyText(nextBody){

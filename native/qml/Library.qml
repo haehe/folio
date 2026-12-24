@@ -153,6 +153,9 @@ Rectangle {
         Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:testing?"核心碎片":"概念整理";symbol:"concept"
             tint:win.catalog?win.link:win.ink;fill:win.catalog?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.catalog
             onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.catalog=next}}
+        Tool {objectName:"favoriteDocs";visible:!testing;aligned:true;width:parent.width;height:36;text:"收藏文档";symbol:"filledStar";iconTint:"#eab308"
+            tint:win.favoritesOpen?win.link:win.ink;fill:win.favoritesOpen?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.favoritesOpen
+            onClicked:{const next=!win.favoritesOpen;win.hideSidePanels();win.drawer=false;win.catalog=false;win.favoritesOpen=next}}
         Tool {objectName:"readPaper";aligned:true;Accessible.checked:reader.visible&&!win.detached&&!win.catalog
             fill:Accessible.checked?Qt.alpha(win.link,.09):"transparent";width:parent.width;height:36;text:"阅读 PDF";symbol:"pdf";iconTint:"#c6533d";onClicked:win.goToPaper()}
         Tool {objectName:"showStudy";aligned:true;width:parent.width;height:36;text:"学习伴侣";symbol:"clock";Accessible.checked:study.visible

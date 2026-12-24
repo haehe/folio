@@ -40,6 +40,7 @@ ColumnLayout {
         persistState()
         tree.afterSheetChange()
     }
+    function scanAutoLinks(){if(outline&&tree&&tree.scanVisibleRowsAutoLinks)tree.scanVisibleRowsAutoLinks()}
     function focusSheetForLine(lineIdx){
         if(!outline||!tree||lineIdx<0)return
         if(sheets){

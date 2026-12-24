@@ -9,6 +9,16 @@ Column {
     property int lineNumber:-1
     property bool linkUnderMouse:false
     property var autoLinks:[]
+    property string dismissingAutoLink:""
+    Timer{
+        id:dismissRedTimer;interval:220;repeat:false;property string phrase:""
+        onTriggered:{
+            const ph=phrase
+            phrase=""
+            content.dismissingAutoLink=""
+            if(ph)content.dismissAutoLink(ph)
+        }
+    }
     signal acceptAutoLink(string phrase, string targetTitle)
     signal dismissAutoLink(string phrase)
     // The link may replace its whole page before this pointer event has finished.
@@ -54,13 +64,17 @@ Column {
         const applyAutoLinks=rawHtml=>{
             if(!content.autoLinks||!content.autoLinks.length)return rawHtml
             try{
-                const faint=win.dark?"#7aa2f7":"#6b8fd4"
                 const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
                 let res=rawHtml
                 for(const item of content.autoLinks){
                     const phrase=String(item?.phrase||"").trim()
                     const target=String(item?.targetTitle||"").trim()
                     if(!phrase||!target)continue
+                    const isRed=phrase.toLowerCase()===content.dismissingAutoLink
+                    const hlStyle=isRed
+                        ?"background-color:#dc2626;color:#ffffff;"
+                        :(win.dark?"background-color:#6b3e16;color:#fed7aa;":"background-color:#ffedd5;color:#9a3412;")
+                    const hlFg=isRed?"#ffffff":(win.dark?"#fed7aa":"#9a3412")
                     const ep=escapeText(phrase)
                     const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
                     const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")
@@ -68,8 +82,8 @@ Column {
                         ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(ep)+")(?![A-Za-z0-9_])","gi")
                         :new RegExp("("+escRe(ep)+")","gi")
                     const rep=isAscii
-                        ?("$1<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$2</font></a>")
-                        :("<a href='"+href+"' style='text-decoration:none;color:"+faint+";'><font color='"+faint+"'>$1</font></a>")
+                        ?("$1<a href='"+href+"' style='text-decoration:none;"+hlStyle+"'><span style='"+hlStyle+"'><font color='"+hlFg+"'>$2</font></span></a>")
+                        :("<a href='"+href+"' style='text-decoration:none;"+hlStyle+"'><span style='"+hlStyle+"'><font color='"+hlFg+"'>$1</font></span></a>")
                     res=res.split(/(<[^>]+>)/g).map((seg,idx)=>{
                         if(idx%2===1)return seg
                         return seg.replace(re,rep)
@@ -288,10 +302,13 @@ Column {
                 // 行内有较高的公式图片时加高行距，避免压住相邻行。
                 lineHeight: Math.max(naturalLine,content.inlineImageHeight(parent.heading?modelData.value.slice(parent.heading.length+1):modelData.value)+Math.round(content.scaled*.4))
                 lineHeightMode: Text.FixedHeight
-                textFormat: (modelData.type===0&&String(modelData.value||"").includes("??"))?Text.RichText:Text.StyledText
+                textFormat: (modelData.type===0&&(String(modelData.value||"").includes("??")||(content.autoLinks&&content.autoLinks.length>0)))?Text.RichText:Text.StyledText
                 wrapMode: Text.Wrap
                 onLinkActivated: link=>{
                     if(String(link||"").startsWith("autolink:")){
+                        win.hideAutoLinkHint(paragraph)
+                        content.linkUnderMouse=true
+                        Qt.callLater(content.releaseLink)
                         const parts=String(link).slice(9).split("|")
                         const phrase=decodeURIComponent(parts[0]||"")
                         const target=decodeURIComponent(parts.slice(1).join("|")||"")
@@ -309,27 +326,48 @@ Column {
                         const tok=paragraph.linkAt(ev.position.x,ev.position.y)
                         if(tok&&tok.startsWith("autolink:")){
                             const phrase=decodeURIComponent(tok.slice(9).split("|")[0]||"")
-                            if(phrase)content.dismissAutoLink(phrase)
+                            if(phrase){
+                                win.hideAutoLinkHint(paragraph)
+                                content.dismissingAutoLink=phrase.toLowerCase()
+                                dismissRedTimer.phrase=phrase
+                                dismissRedTimer.restart()
+                            }
                         }
                     }
                 }
                 HoverHandler {
                     id:pointer
                     enabled:paragraph.text.includes("href=")
-                    onHoveredChanged:if(!hovered)win.clearPreview(paragraph)
+                    onHoveredChanged:if(!hovered){win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
                     onPointChanged:if(hovered){
                         const p=point.position
                         const token=paragraph.linkAt(p.x,p.y)
-                        if(token&&!token.startsWith("autolink:"))win.previewLink(token,paragraph,p)
-                        else win.clearPreview(paragraph)
+                        if(token&&token.startsWith("autolink:")){
+                            win.clearPreview(paragraph)
+                            const target=decodeURIComponent(token.slice(9).split("|").slice(1).join("|")||"")
+                            win.showAutoLinkHint(target,paragraph,p)
+                        }else if(token){
+                            win.hideAutoLinkHint(paragraph)
+                            win.previewLink(token,paragraph,p)
+                        }else{
+                            win.clearPreview(paragraph)
+                            win.hideAutoLinkHint(paragraph)
+                        }
                     }
                 }
                 onLinkHovered: link=>{
-                    if(String(link||"").startsWith("autolink:")){content.linkUnderMouse=true;win.clearPreview(paragraph);return}
+                    if(String(link||"").startsWith("autolink:")){
+                        content.linkUnderMouse=true
+                        win.clearPreview(paragraph)
+                        const target=decodeURIComponent(String(link).slice(9).split("|").slice(1).join("|")||"")
+                        win.showAutoLinkHint(target,paragraph,pointer.point.position)
+                        return
+                    }
+                    win.hideAutoLinkHint(paragraph)
                     content.linkUnderMouse=!!link;win.previewLink(link,paragraph,pointer.point.position)
                 }
-                onVisibleChanged:if(!visible&&win.ready)win.clearPreview(paragraph)
-                onTextChanged:if(win.ready)win.clearPreview(paragraph)
+                onVisibleChanged:if(!visible&&win.ready){win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
+                onTextChanged:if(win.ready){win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
             }
             Flickable{
                 id:viewport

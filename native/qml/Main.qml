@@ -142,7 +142,116 @@ ApplicationWindow {
     property bool folded: false
     property bool drawer: false
     property bool catalog:false
-    onCatalogChanged:if(catalog)navTrail=[]
+    onCatalogChanged:if(catalog){navTrail=[];favoritesOpen=false}
+    property bool favoritesOpen:false
+    onFavoritesOpenChanged:if(favoritesOpen){navTrail=[];catalog=false}
+    property int favRevision:0
+    function todayDateStr(){
+        const d=new Date()
+        return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")
+    }
+    function dailyFavoritesKey(){return "daily-favorites-v1"}
+    function allFavorites(){
+        const rev=favRevision
+        if(testing)return []
+        try{
+            const raw=views.value(dailyFavoritesKey(),"")
+            const arr=raw?JSON.parse(raw):[]
+            if(!Array.isArray(arr))return []
+            return arr.slice().sort((a,b)=>String(b?.createdAt||"").localeCompare(String(a?.createdAt||"")))
+        }catch(e){return []}
+    }
+    function favMatch(a,kind,partId,sheetKey,sourceLine){
+        if(!a||a.kind!==kind||a.partId!==partId)return false
+        if(kind==="sheet")return String(a.sheetKey||"")===String(sheetKey||"")
+        if(kind==="row")return Number(a.sourceLine??-1)===Number(sourceLine??-1)
+        return true
+    }
+    function isFavorited(kind,partId,sheetKey,sourceLine){
+        if(testing||!partId)return false
+        const list=allFavorites()
+        for(let i=0;i<list.length;i++)if(favMatch(list[i],kind,partId,sheetKey,sourceLine))return true
+        return false
+    }
+    function toggleFavorite(entry){
+        if(testing||!entry||!entry.partId)return false
+        const kind=entry.kind||"fragment"
+        const partId=String(entry.partId)
+        const sheetKey=String(entry.sheetKey||"")
+        const sourceLine=entry.sourceLine!==undefined?Number(entry.sourceLine):-1
+        const cur=allFavorites()
+        let exists=-1
+        for(let i=0;i<cur.length;i++)if(favMatch(cur[i],kind,partId,sheetKey,sourceLine)){exists=i;break}
+        let added=false
+        if(exists>=0){
+            cur.splice(exists,1)
+        }else{
+            cur.unshift({
+                id:"fav-"+Date.now()+"-"+Math.floor(Math.random()*10000),
+                kind:kind,
+                date:todayDateStr(),
+                createdAt:new Date().toISOString(),
+                docId:String(entry.docId||dataSet.id||""),
+                docTitle:String(entry.docTitle||dataSet.title||""),
+                partId:partId,
+                title:String(entry.title||""),
+                sheetKey:sheetKey,
+                sheetTitle:String(entry.sheetTitle||""),
+                sourceLine:sourceLine,
+                snippet:String(entry.snippet||"").slice(0,140)
+            })
+            added=true
+        }
+        views.setValue(dailyFavoritesKey(),JSON.stringify(cur))
+        favRevision++
+        if(kind==="row"&&sourceLine>=0){
+            const rf=rowFavorites(partId)
+            const nextRf=added?(rf.includes(sourceLine)?rf:rf.concat([sourceLine])):rf.filter(x=>x!==sourceLine)
+            views.setValue(rowFavKey(partId),JSON.stringify(nextRf))
+            rowFavRevision++
+        }
+        notify(added?"已加入今日收藏":"已取消收藏")
+        return added
+    }
+    function openFavorite(entry){
+        if(!entry||!entry.partId)return
+        favoritesOpen=false;catalog=false;drawer=false
+        const applyTarget=()=>{
+            const p=(dataSet.items||[]).find(v=>v.id===entry.partId)
+            if(p){
+                win.edit(p)
+                Qt.callLater(()=>{
+                    if(entry.kind==="sheet"&&entry.sheetKey&&editor.openSheetKey)editor.openSheetKey(entry.sheetKey)
+                    else if(entry.kind==="row"&&entry.sourceLine>=0&&editor.revealSheetLine)editor.revealSheetLine(entry.sourceLine)
+                })
+            }else if(entry.docId){
+                side.go(entry.docId,entry.partId)
+                Qt.callLater(()=>{
+                    if(entry.kind==="sheet"&&entry.sheetKey&&editor.openSheetKey)editor.openSheetKey(entry.sheetKey)
+                    else if(entry.kind==="row"&&entry.sourceLine>=0&&editor.revealSheetLine)editor.revealSheetLine(entry.sourceLine)
+                })
+            }
+        }
+        if(entry.docId&&entry.docId!==dataSet.id){
+            side.go(entry.docId,entry.partId)
+            Qt.callLater(()=>{
+                if(entry.kind==="sheet"&&entry.sheetKey&&editor.openSheetKey)editor.openSheetKey(entry.sheetKey)
+                else if(entry.kind==="row"&&entry.sourceLine>=0&&editor.revealSheetLine)editor.revealSheetLine(entry.sourceLine)
+            })
+        }else{
+            applyTarget()
+        }
+    }
+    function showAutoLinkHint(targetTitle,ownerItem,pt){
+        if(!targetTitle||!ownerItem){hideAutoLinkHint();return}
+        const loc=ownerItem.mapToItem(win.contentItem,pt.x,pt.y)
+        autoLinkHint.owner=ownerItem
+        autoLinkHint.targetTitle=String(targetTitle)
+        autoLinkHint.anchorPoint=loc
+    }
+    function hideAutoLinkHint(ownerItem){
+        if(!ownerItem||autoLinkHint.owner===ownerItem)autoLinkHint.owner=null
+    }
     property string studyMode:"stem"
     function setStudyMode(m){
         if(m!=="stem"&&m!=="humanities")m="stem"
@@ -163,7 +272,7 @@ ApplicationWindow {
         afterPage(()=>{side.search();keyboardRail=false})
     }
     function goToPaper(){
-        catalog=false;drawer=false
+        catalog=false;favoritesOpen=false;drawer=false
         if(!dataSet.pdf?.path){pdfDialog.open();return}
         if(detached){pdfWindow.raise();pdfWindow.requestActivate();return}
         if(!solo&&reader.visible){hidePaper();return}
@@ -176,6 +285,7 @@ ApplicationWindow {
     }
     function showView(next){
         if(catalog)catalog=false
+        if(favoritesOpen)favoritesOpen=false
         navTrail=[]
         if(manuscript&&next!==1){
             manuscript=false;advanced=true
@@ -625,7 +735,7 @@ ApplicationWindow {
     }
     function edit(p,kind,rect,body,position,templateSheets){
         if(!navJumping&&navTrail.length)navTrail=[]
-        hideSidePanels();catalog=false;toast.close()
+        hideSidePanels();catalog=false;favoritesOpen=false;toast.close()
         if(!testing&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
             const anchor=pinnedEditor()
             if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor,templateSheets))return
@@ -700,12 +810,18 @@ ApplicationWindow {
     }
     function toggleRowFavorite(pid,lineIdx){
         if(testing||!pid||lineIdx<0)return false
-        const cur=rowFavorites(pid)
-        const next=cur.includes(lineIdx)?cur.filter(x=>x!==lineIdx):cur.concat([lineIdx])
-        views.setValue(rowFavKey(pid),JSON.stringify(next))
-        rowFavRevision++
-        notify(next.includes(lineIdx)?"已收藏此行":"已取消收藏")
-        return next.includes(lineIdx)
+        const part=(dataSet.items||[]).find(p=>p.id===pid)
+        const lines=String(part?.body||"").split("\n")
+        const snippet=(lines[lineIdx]||"").trim()
+        return toggleFavorite({
+            kind:"row",
+            docId:dataSet.id,
+            docTitle:dataSet.title,
+            partId:pid,
+            title:part?.title||part?.placementTitle||"未命名碎片",
+            sourceLine:lineIdx,
+            snippet:snippet
+        })
     }
     function createFlashcardFromRow(ctx){
         if(!ctx)return false
@@ -923,7 +1039,7 @@ ApplicationWindow {
         target:store
         function onLibraryChanged(){
             win.libraryEpoch++
-            win.hideSidePanels();win.catalog=false
+            win.hideSidePanels();win.catalog=false;win.favoritesOpen=false
             comparison.close()
             editor.libraryReplaced()
             win.closeAllFragmentWindows(true)
@@ -975,6 +1091,7 @@ ApplicationWindow {
     Behavior on railReveal {enabled:!win.keyboardRail&&!win.reduced;NumberAnimation {duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
     Rectangle {z:5;anchors.fill:parent;visible:drawer&&overlaySide;color:"#40131512";MouseArea{anchors.fill:parent;onClicked:drawer=false}}
     ConceptCatalog{x:win.rail;width:parent.width-x;height:parent.height;visible:win.catalog;enabled:!win.drawer;z:4}
+    FavoritesView{x:win.rail;width:parent.width-x;height:parent.height;visible:win.favoritesOpen;enabled:!win.drawer;z:4}
     Library {
         id: side; z:6;height:parent.height;width:win.overlaySide?238:Math.max(218,Math.min(262,win.width*.148))
         x: win.overlaySide?(win.drawer?0:-width):win.rail-width
@@ -988,7 +1105,7 @@ ApplicationWindow {
         onStackedChanged:boardOnly=false
         y:stacked&&boardOnly?-reader.height:0
         Behavior on y{enabled:main.stacked&&!win.reduced;NumberAnimation{duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
-        x:win.rail;width:parent.width-x-win.dockWidth;height:parent.height;enabled:!win.catalog&&!(win.drawer&&win.overlaySide)
+        x:win.rail;width:parent.width-x-win.dockWidth;height:parent.height;enabled:!win.catalog&&!win.favoritesOpen&&!(win.drawer&&win.overlaySide)
         Reader {
             id:reader
             parent:win.detached?pdfWindow.contentItem:main
@@ -1388,6 +1505,25 @@ ApplicationWindow {
         width:Math.min(win.width-16,312);height:tipText.y+tipText.implicitHeight+15;lift:true
         Text{id:tipTitle;objectName:"conceptPreviewTitle";font.bold:true;elide:Text.ElideRight;x:15;y:13;width:parent.width-30;color:win.link;textFormat:Text.PlainText}
         Text{id:tipText;objectName:"conceptPreviewBody";maximumLineCount:6;elide:Text.ElideRight;x:15;y:tipTitle.y+tipTitle.height+7;width:parent.width-30;color:win.ink;wrapMode:Text.Wrap;textFormat:Text.PlainText}
+    }
+    Paper {
+        id:autoLinkHint;objectName:"autoLinkHint";parent:Overlay.overlay;z:1002
+        property Item owner:null
+        property string targetTitle:""
+        property point anchorPoint
+        x:Math.max(8,Math.min(win.width-width-8,anchorPoint.x-12))
+        y:Math.max(8,Math.min(win.height-height-8,anchorPoint.y>height+24?anchorPoint.y-height-16:anchorPoint.y+22))
+        enabled:false;visible:!!owner&&owner.visible&&!!targetTitle
+        width:Math.min(win.width-16,Math.max(140,alHintText.implicitWidth+24))
+        height:alHintText.implicitHeight+14;lift:true
+        Text{
+            id:alHintText
+            anchors.centerIn:parent
+            text:"疑似双链 → 「"+autoLinkHint.targetTitle+"」 · 左键建立 / 右键忽略"
+            font.pixelSize:11
+            color:win.dark?"#fed7aa":"#9a3412"
+            textFormat:Text.PlainText
+        }
     }
     ProSlot {
         id: proOverlaySlot
