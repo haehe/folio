@@ -29,15 +29,41 @@ set_source_files_properties("${FOLIO_INPUTS}/editor.js" PROPERTIES QT_RESOURCE_A
 qt_add_resources(author editorRules PREFIX "/" FILES "${FOLIO_INPUTS}/editor.js")
 add_executable(authorcheck tests/author.cpp)
 target_link_libraries(authorcheck PRIVATE author)
-add_library(folio_core STATIC core/library.cpp core/vault.cpp core/organize.cpp)
-target_link_libraries(folio_core PUBLIC Qt6::Core)
+add_library(sqlite3_static STATIC vendor/sqlite3/sqlite3.c)
+target_include_directories(sqlite3_static PUBLIC vendor/sqlite3)
+target_compile_definitions(sqlite3_static PRIVATE
+    SQLITE_ENABLE_FTS5=1
+    SQLITE_ENABLE_RTREE=1
+    SQLITE_THREADSAFE=1
+    SQLITE_TEMP_STORE=2
+    SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+    SQLITE_DEFAULT_FOREIGN_KEYS=1
+    SQLITE_ENABLE_LOAD_EXTENSION=1
+    SQLITE_OMIT_DEPRECATED=1
+)
+if(MINGW OR CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(sqlite3_static PRIVATE -w)
+endif()
+add_library(folio_core STATIC core/library.cpp core/vault.cpp core/organize.cpp core/sqlite_db.cpp core/cache_index.cpp core/ai_store.cpp core/graph_engine.cpp core/onnx_embedder.cpp)
+target_link_libraries(folio_core PUBLIC Qt6::Core sqlite3_static)
 target_include_directories(folio_core PUBLIC core)
+set(FOLIO_ORT_INCLUDE "")
+if(DEFINED ENV{LOCALAPPDATA} AND EXISTS "$ENV{LOCALAPPDATA}/TesseraToolchain/ort-1.32.0/include/onnxruntime_c_api.h")
+    set(FOLIO_ORT_INCLUDE "$ENV{LOCALAPPDATA}/TesseraToolchain/ort-1.32.0/include")
+elseif(EXISTS "${DEPS}/ort/onnxruntime_c_api.h")
+    set(FOLIO_ORT_INCLUDE "${DEPS}/ort")
+endif()
+if(FOLIO_ORT_INCLUDE)
+    target_include_directories(folio_core PRIVATE "${FOLIO_ORT_INCLUDE}")
+    target_compile_definitions(folio_core PRIVATE FOLIO_HAS_ORT_HEADERS=1)
+    message(STATUS "ONNX Runtime C API headers found: ${FOLIO_ORT_INCLUDE}")
+endif()
 add_executable(roundtrip tests/roundtrip.cpp)
 target_link_libraries(roundtrip PRIVATE folio_core)
 file(COPY "${FOLIO_INPUTS}/seed" DESTINATION "${CMAKE_BINARY_DIR}")
 set_source_files_properties(../src/brand.svg PROPERTIES QT_RESOURCE_ALIAS brand.svg)
 file(GLOB ui CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" qml/*.qml qml/*.js)
-add_library(presentation STATIC windowplacement.h services.cpp services.h companion.h companion.cpp packages.cpp gateway.cpp gateway.h localhttp.cpp localhttp.h session.cpp session.h render.cpp render.h capabilities_host.cpp capabilities_host.h core/pro_registry.cpp core/pro_registry.h)
+add_library(presentation STATIC windowplacement.h services.cpp services.h ai_service.cpp ai_service.h companion.h companion.cpp packages.cpp gateway.cpp gateway.h localhttp.cpp localhttp.h session.cpp session.h render.cpp render.h graph_view.cpp graph_view.h capabilities_host.cpp capabilities_host.h core/pro_registry.cpp core/pro_registry.h)
 target_link_libraries(presentation PUBLIC author folio_core Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::Network)
 set(FOLIO_PRO_DIR "" CACHE PATH "Optional private folio-pro commercial module directory")
 if(FOLIO_PRO_DIR AND EXISTS "${FOLIO_PRO_DIR}/CMakeLists.txt")

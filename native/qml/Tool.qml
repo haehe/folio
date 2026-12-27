@@ -12,6 +12,7 @@ AbstractButton {
     property int endInset: 6
     property color iconTint:tint
     property bool microMotion: false
+    property bool steady: false
     Accessible.name: hint
     implicitWidth: Math.max(32, row.implicitWidth + inset*2)
     implicitHeight: 32
@@ -29,7 +30,7 @@ AbstractButton {
         }
     }
     opacity: enabled?1:0.45
-    scale: pressed && !win.reduced && !aligned ? 0.968 : 1
+    scale: pressed && !win.reduced && !aligned && !steady ? 0.968 : 1
     Behavior on scale { enabled:!win.reduced;NumberAnimation {duration: control.pressed?76:140;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease} }
     background: Rectangle {
         radius: control.aligned?8:7

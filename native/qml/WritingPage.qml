@@ -12,6 +12,34 @@ Item {
     readonly property bool compareMode:editPopup.compareMode
     readonly property bool tagActive:addTag.activeFocus
     readonly property bool popupOpen:colors.visible||types.visible||extras.visible||snippets.visible||renameSheetPopup.visible
+    property bool fillingSheet:false
+    property int proposalRev:0
+    readonly property var inlineProposals:{
+        const r=proposalRev
+        const sid=String(editPopup.sourcePart?.sid||"")
+        if(testing||!editPopup.pageOpen||!sid)return []
+        const list=store.aiListProposals(sid,"pending")||[]
+        const st=store.aiListProposals(sid,"stale")||[]
+        return list.concat(st).filter(p=>p&&p.proposalType!=="create_fragment"&&p.proposalType!=="add_flashcards")
+    }
+    Connections{
+        target:store
+        function onProposalsChanged(){pageRoot.proposalRev++}
+    }
+    Connections{
+        target:ai
+        function onSheetFillProposalReady(partId,sheetTitle,propId,prop){
+            pageRoot.fillingSheet=false
+            if(partId===editPopup.pid){
+                pageRoot.proposalRev++
+                editorAiSweep.pulse()
+                win.notify("已生成「"+sheetTitle+"」槽位提案，请在上方核对采纳")
+            }
+        }
+        function onAiFailed(msg){
+            if(pageRoot.fillingSheet)pageRoot.fillingSheet=false
+        }
+    }
     readonly property var hostWindow: editPopup.hostWindow
     readonly property var templates: (editPopup.pageOpen && !testing) ? (prefs.sheetTemplates, win.readSheetTemplates()) : []
     // 碎片下方「被引用的位置」；compare（对比总结）单独分一栏。
@@ -87,11 +115,102 @@ Item {
     transform:Translate{id:offset}
     NumberAnimation{id:slide;target:offset;property:"x";from:28;to:0;duration:200;easing.type:Easing.BezierSpline;easing.bezierCurve:[.22,1,.36,1,1,1]}
     Item{id:restFocus}
+    AiSweepEffect{
+        id:editorAiSweep
+        anchors.fill:parent
+        z:60
+        orientation:"vertical"
+        active:pageRoot.fillingSheet||writing.aiLinkPending
+        badgeText:pageRoot.fillingSheet?"✦ AI 正在补全当前槽位…":(writing.aiLinkPending?"✦ AI 正在降噪筛选双链…":"")
+    }
     component Action:Tool{
         width:30;height:30;inset:4;tint:win.writerMuted
     }
+    readonly property int tabBarH: (!editPopup.external && !testing && win.openFragmentTabs.length > 1) ? 30 : 0
+    Rectangle {
+        id: fragTabStrip
+        objectName: "fragTabStrip"
+        visible: pageRoot.tabBarH > 0
+        width: parent.width; height: 30; y: 0
+        color: win.dark ? "#1b1c20" : "#f2f3f5"
+        z: 10
+        Flickable {
+            anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+            clip: true; boundsBehavior: Flickable.StopAtBounds
+            contentWidth: fragTabRow.implicitWidth; contentHeight: height
+            Row {
+                id: fragTabRow; spacing: 4; anchors.verticalCenter: parent.verticalCenter
+                Repeater {
+                    model: win.openFragmentTabs
+                    Rectangle {
+                        readonly property bool isCur: editPopup.pid === modelData.id
+                        height: 24; width: Math.min(180, Math.max(70, tabTitleTxt.implicitWidth + 32))
+                        radius: 6
+                        color: isCur ? win.surface : "transparent"
+                        border.width: isCur ? 1 : 0; border.color: win.writerLine
+                        Rectangle {
+                            visible: isCur; anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
+                            anchors.leftMargin: 6; anchors.rightMargin: 6; height: 2; radius: 1; color: win.accent
+                        }
+                        Text {
+                            id: tabTitleTxt
+                            anchors.left: parent.left; anchors.leftMargin: 8; anchors.right: tabCloseBtn.left; anchors.rightMargin: 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: String(modelData.title || "无标题")
+                            font.pixelSize: 11; font.bold: isCur
+                            color: isCur ? win.ink : win.muted
+                            elide: Text.ElideRight; textFormat: Text.PlainText
+                        }
+                        MouseArea {
+                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: tabCloseBtn.left
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.activateFragmentTab(modelData.id)
+                        }
+                        Rectangle {
+                            id: tabCloseBtn
+                            anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
+                            width: 16; height: 16; radius: 4
+                            color: tabCloseArea.containsMouse ? win.soft : "transparent"
+                            Text { anchors.centerIn: parent; text: "×"; font.pixelSize: 12; color: win.muted }
+                            MouseArea {
+                                id: tabCloseArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: win.closeFragmentTab(modelData.id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.writerLine }
+    }
     Row{
-        id:meta;x:pageRoot.width<440?9:18;y:9;spacing:6
+        id:meta;x:pageRoot.width<440?9:18;y:9+pageRoot.tabBarH;spacing:4
+        Action{
+            objectName:"stripDrawerToggle"
+            visible:!testing&&!editPopup.external&&win.pdfSideBySide&&!win.dataSet.concept
+            symbol:"segment";width:26
+            tint:win.stripDrawerVisible?win.accent:win.writerMuted
+            fill:win.stripDrawerVisible?Qt.alpha(win.accent,0.14):"transparent"
+            hint:"滑出/收起长条重排抽屉（或鼠标贴左缘自动滑出）"
+            onClicked:{
+                if(win.stripDrawerPinned){win.stripDrawerPinned=false;win.stripDrawerOpen=false}
+                else win.stripDrawerOpen=!win.stripDrawerOpen
+            }
+        }
+        Tool{
+            visible:!testing&&!editPopup.external&&!!editPopup.pid
+            width:20;height:24;y:3;inset:2;steady:true
+            text:"↑";size:11;tint:win.writerMuted
+            hint:"上一张碎片（按长条顺序 · Alt+↑）"
+            onClicked:win.stepStripFragment(-1)
+        }
+        Tool{
+            visible:!testing&&!editPopup.external&&!!editPopup.pid
+            width:20;height:24;y:3;inset:2;steady:true
+            text:"↓";size:11;tint:win.writerMuted
+            hint:"下一张碎片（按长条顺序 · Alt+↓）"
+            onClicked:win.stepStripFragment(1)
+        }
         Action{
             id:colorButton;objectName:"writerColor";hint:"碎片颜色";width:26
             Rectangle{anchors.centerIn:parent;width:14;height:14;radius:7;border.color:"#29000000";color:(pageRoot.tones.find(t=>t[0]===editPopup.swatch)||pageRoot.tones[0])[2]}
@@ -138,7 +257,7 @@ Item {
         }
     }
     Row{
-        id:actions;anchors.right:parent.right;anchors.rightMargin:pageRoot.width<440?7:14;y:9;spacing:pageRoot.width<440?1:5
+        id:actions;anchors.right:parent.right;anchors.rightMargin:pageRoot.width<440?7:14;y:9+pageRoot.tabBarH;spacing:pageRoot.width<440?1:5
         Action{objectName:"writerSettings";symbol:"settings";hint:"公式推导键位与扩展设置";onClicked:writing.configure()}
         Action{objectName:"writerMath";symbol:"sigma";hint:"公式快捷片段";onClicked:snippets.open()
             FolioMenu{
@@ -154,6 +273,15 @@ Item {
             }
         }
         Action{objectName:"selectImage";symbol:"addImage";hint:"插入图片（Ctrl+V 粘贴）";onClicked:imagePicker.open()}
+        Action{
+            objectName:"writerPdfToggle"
+            visible:!testing&&editPopup.pageOpen&&!editPopup.external
+            symbol:"pdf"
+            tint:(reader.visible&&!win.detached)?"#d35442":win.writerMuted
+            fill:(reader.visible&&!win.detached)?Qt.alpha("#d35442",0.14):"transparent"
+            hint:win.dataSet.pdf?.path?((reader.visible&&!win.detached)?"收起左侧 PDF 原文":"左侧同步阅读 PDF 原文"):"打开并关联 PDF 原文"
+            onClicked:win.goToPaper()
+        }
         Action{objectName:"wideWriter";symbol:prefs.writerWide?"collapse":"expand";visible:editPopup.docked;hint:prefs.writerWide?"恢复分屏宽度":"展开宽屏书写";tint:prefs.writerWide?win.accent:win.writerMuted;onClicked:prefs.writerWide=!prefs.writerWide}
         Action{objectName:"writerMore";symbol:"dots";hint:"碎片操作";onClicked:extras.open()
             FolioMenu{
@@ -201,11 +329,19 @@ Item {
             fill:editPopup.pinned?Qt.alpha(win.accent,.14):"transparent"
             onClicked:win.togglePinned(editPopup)
         }
+        Action{
+            objectName:"popoutFragmentBtn"
+            visible:editPopup.pageOpen&&!testing&&!editPopup.external&&!!editPopup.pid
+            symbol:"open"
+            hint:"弹出为独立窗口（便于双屏阅读）"
+            tint:win.writerMuted
+            onClicked:win.popoutFragment(editPopup.sourcePart)
+        }
         Action{objectName:"closeWriter";hint:"关闭书写页";symbol:"close";onClicked:editPopup.finish()}
     }
-    Rectangle{y:47;width:parent.width;height:1;color:win.writerLine}
+    Rectangle{y:47+pageRoot.tabBarH;width:parent.width;height:1;color:win.writerLine}
     Flickable{
-        id:scroll;objectName:"writerScroll";y:48;clip:true;height:parent.height-y;width:parent.width
+        id:scroll;objectName:"writerScroll";y:48+pageRoot.tabBarH;clip:true;height:parent.height-y;width:parent.width
         contentWidth:width;contentHeight:paper.height+92;boundsBehavior:Flickable.StopAtBounds
         ScrollBar.vertical:ScrollBar{}
         TapHandler{gesturePolicy:TapHandler.ReleaseWithinBounds;onTapped:eventPoint=>{
@@ -462,37 +598,231 @@ Item {
                 Tool{
                     objectName:"toggleAutoLinkBtn"
                     visible:!testing
-                    text:prefs.autoLinkSuggest?"疑似双链":"疑似双链"
+                    symbol:"t-link"
+                    text:writing.aiLinkPending?"扫描中…":(writing.aiSuggestions.length>0?("疑似双链 · "+writing.aiSuggestions.length):"疑似双链")
                     size:11;height:28;inset:8
-                    tint:prefs.autoLinkSuggest?(win.dark?"#fed7aa":"#9a3412"):win.writerMuted
-                    fill:prefs.autoLinkSuggest?(win.dark?"#6b3e16":"#ffedd5"):"transparent"
-                    hint:prefs.autoLinkSuggest?"自动检测疑似双链已开启（点击关闭）":"开启自动检测疑似双链并立即扫描"
+                    tint:prefs.autoLinkSuggest?(writing.aiSuggestions.length>0?(win.dark?"#c7d2fe":"#3730a3"):(win.dark?"#fed7aa":"#9a3412")):win.writerMuted
+                    fill:prefs.autoLinkSuggest?(writing.aiSuggestions.length>0?Qt.alpha("#6366f1",win.dark?0.24:0.12):(win.dark?"#6b3e16":"#ffedd5")):"transparent"
+                    hint:prefs.autoLinkSuggest?"疑似双链已开启（后台扫描 + AI 滤除无关撞词，点击关闭并清除全部高亮）":"开启疑似双链并后台扫描（AI 仅滤除无关撞词）"
                     onClicked:{
-                        prefs.autoLinkSuggest=!prefs.autoLinkSuggest
-                        if(prefs.autoLinkSuggest){writing.scanAutoLinks();win.notify("已开启并扫描疑似双链")}
-                        else win.notify("已关闭疑似双链检测")
+                        if(!prefs.autoLinkSuggest){
+                            prefs.autoLinkSuggest=true
+                            writing.triggerUnifiedAutoLinks(true)
+                            win.notify(ai.configured?"已开启疑似双链（后台扫描 + AI 滤除误匹配）":"已开启并后台扫描疑似双链")
+                        }else{
+                            prefs.autoLinkSuggest=false
+                            writing.clearAutoLinks()
+                            win.notify("已关闭并清除疑似双链")
+                        }
+                    }
+                }
+                Tool{
+                    objectName:"rescanAutoLinkBtn"
+                    visible:!testing&&prefs.autoLinkSuggest
+                    width:26;height:28;inset:5;symbol:"redo"
+                    tint:writing.aiLinkPending?win.accent:win.writerMuted
+                    hint:ai.configured?"重新后台扫描（AI 滤除无关撞词）":"重新后台扫描疑似双链"
+                    onClicked:{
+                        if(writing.aiSuggestions.length>0&&!writing.aiBarOpen){writing.aiBarOpen=true;return}
+                        writing.triggerUnifiedAutoLinks(true)
+                        win.notify(ai.configured?"正在后台重新扫描（AI 滤除无关撞词）…":"正在后台重新扫描疑似双链…")
                     }
                 }
                 Tool{objectName:"flattenSheets";symbol:"align";text:"转为平铺";size:11;height:28;inset:8;tint:win.writerMuted;hint:"一键取消 Sheet 制度：父级行与子项恢复平铺";onClicked:pageRoot.toggleSheets()}
+                Tool{
+                    objectName:"aiFillSheetBtn"
+                    visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("sheet_fill"))&&!!editPopup.pid&&writing.sheets&&!!writing.activeSheet
+                    text:pageRoot.fillingSheet?"生成中…":"◇ 补全此槽位"
+                    size:11;height:28;inset:8
+                    enabled:!pageRoot.fillingSheet&&!ai.busy
+                    tint:win.dark?"#2dd4bf":"#0f766e"
+                    fill:Qt.alpha(win.dark?"#2dd4bf":"#0f766e",win.dark?0.16:0.10)
+                    hint:"由 Metis+ 结合模板协议、历史范例与双链邻居生成当前 Sheet 槽位提案（待核对）"
+                    onClicked:{
+                        if(!ai.configured){win.openAiSettings();return}
+                        pageRoot.fillingSheet=true
+                        editorAiSweep.pulse()
+                        ai.proposeSheetFill(editPopup.pid,writing.activeSheet,"",true)
+                    }
+                }
+                Tool{
+                    objectName:"aiExtractCardsBtn"
+                    visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("flashcards"))&&!!editPopup.pid
+                    text:"提炼闪卡"
+                    size:11;height:28;inset:8
+                    enabled:!ai.busy
+                    tint:win.dark?"#818cf8":"#4f46e5"
+                    fill:Qt.alpha(win.dark?"#818cf8":"#4f46e5",win.dark?0.15:0.09)
+                    hint:"由 Hebe+ 从当前碎片提炼 2–5 张原子闪卡提案（待核对）"
+                    onClicked:{
+                        if(!ai.configured){win.openAiSettings();return}
+                        ai.proposeFlashcards(editPopup.pid,"","","")
+                        aiSidebar.openTab(2)
+                        win.notify("正在提炼原子闪卡提案…")
+                    }
+                }
             }
             Row{
                 visible:!testing&&editPopup.pageOpen&&writing.outline&&!writing.sheets&&!pageRoot.compareMode
                 width:parent.width;spacing:6;bottomPadding:6
                 Tool{
                     objectName:"toggleAutoLinkBtnFlat"
-                    text:"疑似双链"
+                    symbol:"t-link"
+                    text:writing.aiLinkPending?"扫描中…":(writing.aiSuggestions.length>0?("疑似双链 · "+writing.aiSuggestions.length):"疑似双链")
                     size:11;height:26;inset:8
-                    tint:prefs.autoLinkSuggest?(win.dark?"#fed7aa":"#9a3412"):win.writerMuted
-                    fill:prefs.autoLinkSuggest?(win.dark?"#6b3e16":"#ffedd5"):"transparent"
-                    hint:prefs.autoLinkSuggest?"自动检测疑似双链已开启（点击关闭）":"开启自动检测疑似双链并立即扫描"
+                    tint:prefs.autoLinkSuggest?(writing.aiSuggestions.length>0?(win.dark?"#c7d2fe":"#3730a3"):(win.dark?"#fed7aa":"#9a3412")):win.writerMuted
+                    fill:prefs.autoLinkSuggest?(writing.aiSuggestions.length>0?Qt.alpha("#6366f1",win.dark?0.24:0.12):(win.dark?"#6b3e16":"#ffedd5")):"transparent"
+                    hint:prefs.autoLinkSuggest?"疑似双链已开启（后台扫描 + AI 滤除无关撞词，点击关闭并清除全部高亮）":"开启疑似双链并后台扫描（AI 仅滤除无关撞词）"
                     onClicked:{
-                        prefs.autoLinkSuggest=!prefs.autoLinkSuggest
-                        if(prefs.autoLinkSuggest){writing.scanAutoLinks();win.notify("已开启并扫描疑似双链")}
-                        else win.notify("已关闭疑似双链检测")
+                        if(!prefs.autoLinkSuggest){
+                            prefs.autoLinkSuggest=true
+                            writing.triggerUnifiedAutoLinks(true)
+                            win.notify(ai.configured?"已开启疑似双链（后台扫描 + AI 滤除误匹配）":"已开启并后台扫描疑似双链")
+                        }else{
+                            prefs.autoLinkSuggest=false
+                            writing.clearAutoLinks()
+                            win.notify("已关闭并清除疑似双链")
+                        }
+                    }
+                }
+                Tool{
+                    objectName:"rescanAutoLinkBtnFlat"
+                    visible:prefs.autoLinkSuggest
+                    width:26;height:26;inset:5;symbol:"redo"
+                    tint:writing.aiLinkPending?win.accent:win.writerMuted
+                    hint:ai.configured?"重新后台扫描（AI 滤除无关撞词）":"重新后台扫描疑似双链"
+                    onClicked:{
+                        if(writing.aiSuggestions.length>0&&!writing.aiBarOpen){writing.aiBarOpen=true;return}
+                        writing.triggerUnifiedAutoLinks(true)
+                        win.notify(ai.configured?"正在后台重新扫描（AI 滤除无关撞词）…":"正在后台重新扫描疑似双链…")
+                    }
+                }
+                Tool{
+                    visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("flashcards"))&&!!editPopup.pid
+                    text:"提炼闪卡";size:11;height:26;inset:8
+                    enabled:!ai.busy
+                    tint:win.dark?"#818cf8":"#4f46e5"
+                    fill:Qt.alpha(win.dark?"#818cf8":"#4f46e5",win.dark?0.15:0.09)
+                    onClicked:{
+                        if(!ai.configured){win.openAiSettings();return}
+                        ai.proposeFlashcards(editPopup.pid,"","","")
+                        aiSidebar.openTab(2)
+                        win.notify("正在提炼原子闪卡提案…")
                     }
                 }
             }
             Rectangle{height:1;width:parent.width;color:win.writerLine}
+            // 当前碎片的内嵌 AI 提案审阅区（须人工确认采纳，支持 Ctrl+Z 撤回）
+            Column{
+                id:inlineProposalsCol
+                visible:!testing&&editPopup.pageOpen&&pageRoot.inlineProposals.length>0
+                width:parent.width;spacing:6;topPadding:8;bottomPadding:4
+                Repeater{
+                    model:pageRoot.inlineProposals
+                    ProposalCard{
+                        width:inlineProposalsCol.width
+                        proposal:modelData
+                        onAccepted:res=>{
+                            if(res&&res.proposalType!=="create_fragment"&&res.proposalType!=="add_flashcards"){
+                                editPopup.reloadPart()
+                            }
+                            pageRoot.proposalRev++
+                        }
+                        onRejected:pageRoot.proposalRev++
+                        onRetryRequested:prop=>{
+                            try{
+                                const po=JSON.parse(prop.proposedPatch||"{}")
+                                if(po.sheetTitle&&editPopup.pid){
+                                    pageRoot.fillingSheet=true
+                                    ai.proposeSheetFill(editPopup.pid,po.sheetTitle,"",true)
+                                }
+                            }catch(e){}
+                        }
+                    }
+                }
+            }
+            // 可折叠 AI 语义双链建议栏（同时支持跨 Sheet 定位与一键全部建立）
+            Rectangle{
+                id:aiSuggestBar
+                visible:!testing&&editPopup.pageOpen&&writing.outline&&writing.aiSuggestions.length>0&&writing.aiBarOpen
+                width:parent.width
+                height:visible?(aiSuggestBarCol.implicitHeight+16):0
+                radius:8
+                color:win.dark?"#1e1b4b":"#eef2ff"
+                border.width:1;border.color:win.dark?"#4338ca":"#c7d2fe"
+                Column{
+                    id:aiSuggestBarCol
+                    x:10;y:8;width:Math.max(40,parent.width-20);spacing:6
+                    RowLayout{
+                        width:parent.width;spacing:6
+                        Rectangle{width:7;height:7;radius:4;color:"#6366f1"}
+                        Text{
+                            Layout.fillWidth:true
+                            text:"疑似双链 · "+writing.aiSuggestions.length+" 处"
+                            font.pixelSize:12;font.bold:true
+                            color:win.dark?"#c7d2fe":"#3730a3";textFormat:Text.PlainText
+                        }
+                        Tool{
+                            Layout.preferredHeight:22;size:11;inset:8;text:"全部建立"
+                            fill:"#4f46e5";tint:"#ffffff"
+                            onClicked:writing.applyAllAiSuggestions()
+                        }
+                        Tool{
+                            Layout.preferredHeight:22;size:11;inset:6;text:"收起"
+                            tint:win.muted
+                            onClicked:writing.aiBarOpen=false
+                        }
+                    }
+                    Flickable{
+                        width:parent.width
+                        height:Math.min(148,aiSugListCol.implicitHeight)
+                        contentHeight:aiSugListCol.implicitHeight
+                        clip:true;boundsBehavior:Flickable.StopAtBounds
+                        ScrollBar.vertical:ScrollBar{width:4}
+                        Column{
+                            id:aiSugListCol
+                            width:Math.max(40,parent.width-6);spacing:4
+                            Repeater{
+                                model:writing.aiSuggestions
+                                Rectangle{
+                                    width:aiSugListCol.width
+                                    height:30;radius:6
+                                    color:win.surface
+                                    border.width:1;border.color:win.dark?"#312e81":"#e0e7ff"
+                                    RowLayout{
+                                        anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:5;spacing:5
+                                        Text{
+                                            Layout.fillWidth:true
+                                            elide:Text.ElideRight;textFormat:Text.PlainText
+                                            font.pixelSize:12
+                                            color:win.ink
+                                            text:modelData.phrase+"  →  「"+modelData.targetTitle+"」"+(modelData.reason?("  · "+modelData.reason):"")
+                                            MouseArea{anchors.fill:parent;cursorShape:Qt.PointingHandCursor;onClicked:writing.jumpToAiSuggestion(modelData)}
+                                        }
+                                        Rectangle{
+                                            visible:!!modelData.sheetTitle&&!modelData.inCurrentSheet
+                                            Layout.preferredHeight:18;Layout.preferredWidth:sheetBadgeTxt.implicitWidth+8
+                                            radius:4;color:win.soft
+                                            Text{id:sheetBadgeTxt;anchors.centerIn:parent;text:modelData.sheetTitle;font.pixelSize:10;color:win.muted;textFormat:Text.PlainText}
+                                        }
+                                        Tool{
+                                            Layout.preferredHeight:22;size:11;inset:7;text:"建立"
+                                            fill:win.dark?"#312e81":"#e0e7ff"
+                                            tint:win.dark?"#c7d2fe":"#3730a3"
+                                            onClicked:writing.applyAiSuggestion(modelData)
+                                        }
+                                        Tool{
+                                            Layout.preferredWidth:22;Layout.preferredHeight:22;size:11;inset:2;text:"×"
+                                            tint:win.muted
+                                            onClicked:writing.dismissAiSuggestion(modelData)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Item{height:18;width:1}
             ColumnLayout{id:slot;width:parent.width;spacing:0}
             Item{height:36;width:1}
@@ -553,7 +883,7 @@ Item {
         onPressed:m=>{previous=prefs.writerWidth;wide=prefs.writerWide;start=mapToItem(win.contentItem,m.x,m.y).x}
         onPositionChanged:m=>{if(pressed){let pos=mapToItem(win.contentItem,m.x,m.y).x
             if(Math.abs(pos-start)<2)return
-            prefs.writerWide=false;prefs.writerWidth=Math.round(Math.max(360,Math.min(960,win.width-win.rail-170,win.width-pos)))
+            prefs.writerWide=false;prefs.writerWidth=Math.round(Math.max(testing?360:280,Math.min(960,editPopup.hostSpan-(testing?170:180),win.width-win.dockWidth-win.assistantRightInset-pos)))
         }}
         onCanceled:{prefs.writerWidth=previous;prefs.writerWide=wide}
         Rectangle{width:3;height:parent.height;x:2;color:win.accent;opacity:parent.containsMouse||parent.pressed?.45:0}

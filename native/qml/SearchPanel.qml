@@ -18,8 +18,11 @@ SidePanel {
     }
     Shortcut{sequence:"Escape";enabled:!!searchPane.moving;onActivated:searchPane.cancelDrag()}
     property string token:""
+    property int totalMatchCount:0
+    property bool truncated:false
+    readonly property int maxDisplayRows:200
     readonly property var rows:{
-        if(!visible)return []
+        if(!visible){totalMatchCount=0;truncated=false;return []}
         const data=win.dataSet
         const key=token.toLowerCase()
         let found=[]
@@ -29,16 +32,43 @@ SidePanel {
                 if(cls.tier>0)found.push({id:doc.id,title:doc.title,owner:doc.concept?"概念":doc.paper?"论文精读":"文档",concept:doc.concept,tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
             }
             if(scope!==2){
-                const frags=store.allFragments()||[]
-                for(const f of frags){
-                    const fullTags=(f.tags||[]).concat(win.sheetTagsOf(f))
-                    const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:fullTags,docTitle:f.docTitle},key)
-                    if(cls.tier>0)found.push({title:f.title,aliases:f.aliases||[],sid:f.sid,id:f.id,doc:f.docId,owner:f.docTitle||"",body:f.body||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+                // 大库快速通道：优先用 SQLite FTS5 索引召回前 220 条候选做分层高亮。
+                const fastHits=store.search(key,220)||[]
+                const seenIds=Object.create(null)
+                for(const h of fastHits){
+                    if(!h||!h.id||seenIds[h.id])continue
+                    seenIds[h.id]=true
+                    const cls=SearchRank.classify({title:h.title||"",aliases:[],body:h.body||"",tags:[],docTitle:h.owner||""},key)
+                    const tier=cls.tier>0?cls.tier:2
+                    const score=cls.tier>0?cls.score:10
+                    found.push({title:h.title||"",aliases:[],sid:h.sid||"",id:h.id,doc:h.doc||"",owner:h.owner||"",body:h.body||"",tier:tier,score:score,snippetHtml:cls.snippetHtml})
+                }
+                if(fastHits.length<25){
+                    const frags=store.allFragments()||[]
+                    if(frags.length<=1200){
+                        for(const f of frags){
+                            if(!f||!f.id||seenIds[f.id])continue
+                            const fullTags=(f.tags||[]).concat(win.sheetTagsOf(f))
+                            const cls=SearchRank.classify({title:f.title,aliases:f.aliases,body:f.body,tags:fullTags,docTitle:f.docTitle},key)
+                            if(cls.tier>0){
+                                seenIds[f.id]=true
+                                found.push({title:f.title,aliases:f.aliases||[],sid:f.sid,id:f.id,doc:f.docId,owner:f.docTitle||"",body:f.body||"",tier:cls.tier,score:cls.score,snippetHtml:cls.snippetHtml})
+                            }
+                        }
+                    }
                 }
             }
             found.sort((a,b)=>a.tier-b.tier||b.score-a.score)
+            totalMatchCount=found.length
+            if(found.length>maxDisplayRows){
+                truncated=true
+                found=found.slice(0,maxDisplayRows)
+            }else{
+                truncated=false
+            }
             return SearchRank.attachTierHeaders(found)
         }
+        totalMatchCount=0;truncated=false
         if(scope!==1)for(const doc of data.docs){
             found.push({id:doc.id,title:doc.title,owner:doc.concept?"概念":doc.paper?"论文精读":"文档",concept:doc.concept})
         }
@@ -120,7 +150,7 @@ SidePanel {
                     onClicked:{searchPane.scope=index;searchPane.update();field.forceActiveFocus()}}
             }
         }
-        Text{color:win.muted;font.pixelSize:12;text:searchPane.token?"找到 "+list.count+" 条结果":searchPane.scope===1?"全库碎片":searchPane.scope===2?"文档与概念":"文档与碎片"}
+        Text{color:win.muted;font.pixelSize:12;text:searchPane.token?(searchPane.truncated?("找到 "+searchPane.totalMatchCount+" 条结果（已显示前 "+searchPane.maxDisplayRows+" 条）"):("找到 "+searchPane.totalMatchCount+" 条结果")):searchPane.scope===1?"全库碎片":searchPane.scope===2?"文档与概念":"文档与碎片"}
         ListView{
             id:list;objectName:"searchResults";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;model:searchPane.rows
             boundsBehavior:Flickable.StopAtBounds;highlightMoveDuration:0;spacing:3

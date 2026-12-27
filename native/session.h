@@ -8,7 +8,7 @@
 #include <QFileSystemWatcher>
 #include <QTimer>
 #include <memory>
-namespace folio {class DraftBook;}
+namespace folio {class DraftBook; class CacheIndex; class AiStore;}
 
 class Session : public QObject {
     Q_OBJECT
@@ -41,6 +41,8 @@ class Session : public QObject {
     Q_PROPERTY(QString profile READ profile NOTIFY libraryChanged)
     Q_PROPERTY(bool stale MEMBER external NOTIFY diskChanged)
     Q_PROPERTY(int queued READ queued NOTIFY queueChanged)
+    Q_PROPERTY(int pendingSaves READ pendingSaves NOTIFY savingChanged)
+    int pendingSaveCount = 0;
     folio::Vault vault;
     folio::Library lib;
     QString current;
@@ -51,6 +53,10 @@ class Session : public QObject {
     folio::Json transientPdf;
     mutable QVariantMap cachedView;
     mutable QVariantList cachedFragments;
+    mutable QMap<QString, QJsonArray> cachedHistory;
+    mutable QMap<QString, int> cachedHistoryCount;
+    void appendSessionHistory(const folio::Library &next);
+    void importLegacyIniState();
     folio::Json readerSource() const;
     QByteArray workerImageHash;
     QString settingsKey;
@@ -68,6 +74,10 @@ class Session : public QObject {
     Q_PROPERTY(QString modelFolder MEMBER modelFolder NOTIFY modelChanged)
     QString lastWrite,created;
     std::unique_ptr<folio::DraftBook> book;
+    std::unique_ptr<folio::CacheIndex> cacheIndex;
+    std::unique_ptr<folio::AiStore> aiStore;
+    void syncCacheIndex(const folio::Library &before, const folio::Library &after);
+    void syncAiProposalsStale(const folio::Library &before, const folio::Library &after);
     bool guard(const folio::Json &args);
     void preserveConflict(QString action, QVariantMap args);
     void resumeOcr();
@@ -92,17 +102,35 @@ public:
     }
     Q_INVOKABLE QString beginWrite(){return folio::uid("write");}
 private:
-    bool commit(std::function<void(folio::Library&)> work,QString group={},bool copyOnly=false);
+    bool commit(std::function<void(folio::Library&)> work,QString group={},bool copyOnly=false,bool forceSync=false);
     void refresh();
 public:
     explicit Session(QString folder, Pdf *renderer);
     ~Session() override;
+    Q_INVOKABLE bool flushSync();
+    Q_INVOKABLE bool rebuildIndex();
+    Q_INVOKABLE QVariantMap indexStats() const;
+    Q_INVOKABLE QVariantMap aiStats() const;
+    Q_INVOKABLE QVariantMap aiGetArtifact(QString segmentId, QString taskType, QString modelId = {}, QString promptVersion = "v1") const;
+    Q_INVOKABLE QString aiSaveArtifact(QString segmentId, QString taskType, QString resultJson, QString modelId = {}, QString promptVersion = "v1", QString tokenUsageJson = "{}");
+    Q_INVOKABLE QVariantMap aiEnqueueJob(QString targetId, QString jobType, QString payloadJson = "{}", int priority = 100, bool skipIfCached = true, QString modelId = {}, QString promptVersion = "v1");
+    Q_INVOKABLE QVariantList aiListJobs(QString statusFilter = {}) const;
+    Q_INVOKABLE QString aiCreateProposal(QVariantMap data);
+    Q_INVOKABLE QVariantList aiListProposals(QString segmentId = {}, QString statusFilter = "pending") const;
+    Q_INVOKABLE QVariantMap aiAcceptProposal(QString proposalId);
+    Q_INVOKABLE QVariantMap aiAcceptProposalsBatch(QStringList proposalIds);
+    Q_INVOKABLE bool aiRejectProposal(QString proposalId);
+    Q_INVOKABLE QVariantList graphNeighbors(QString partId, int depth = 1, int maxNodes = 16) const;
+    Q_INVOKABLE QVariantList allImagePinEntries(QString docIdFilter = {}) const;
+    Q_INVOKABLE QString vaultState(QString key, QString fallback = {}) const;
+    Q_INVOKABLE void setVaultState(QString key, QString value);
     QVariantMap view() const;
     bool canEditKind() const{return true;}
     bool ocrAvailable() const;
     QString folder() const { return vault.folder(); }
     QString profile() const { return settingsKey; }
     int queued() const {return int(pending.size())+int(!workerId.isEmpty());}
+    int pendingSaves() const { return pendingSaveCount; }
     Q_INVOKABLE QVariantMap study(QString vaultId={}) const;
     Q_INVOKABLE bool learn(QString name,QVariantList args);
     Q_INVOKABLE QVariantMap queryConcept(QVariantMap request);
@@ -114,18 +142,27 @@ public:
     Q_INVOKABLE QVariantMap inspect(QString pid) const;
     Q_INVOKABLE QVariantList backlinks(QString pid) const;
     Q_INVOKABLE QString pasteImage();
-    Q_INVOKABLE QVariantList search(QString query) const;
+    Q_INVOKABLE QVariantList search(QString query, int limit = 200) const;
     Q_INVOKABLE QVariantList sources() const;
     Q_INVOKABLE QVariantList allFragments() const;
+    Q_INVOKABLE QVariantList allFragmentLightTerms() const;
+    Q_INVOKABLE QVariantList fragmentsByDateRange(QString fromDate = {}, QString toDate = {}) const;
+    const folio::Library &library() const { return lib; }
+    folio::AiStore *aiStorePtr() const { return aiStore.get(); }
     QVariantMap reader() const;
     Q_INVOKABLE void select(QString doc);
     Q_INVOKABLE bool apply(QString action, QVariantMap args);
+    Q_INVOKABLE QVariantMap batchUpdateBodies(QVariantList updates);
     Q_INVOKABLE void undo(bool redo);
     Q_INVOKABLE void go(int page);
     Q_INVOKABLE double ratioFor(int n){return pdf->pageRatio(n);}
     Q_INVOKABLE QVariantList matches(int n,QString query){return pdf->matches(n,query);}
+    Q_INVOKABLE QVariantMap locatePdfQuote(int pageNumber, QString quote){return pdf->locateQuote(pageNumber, quote);}
     Q_INVOKABLE QUrl asset(QString name) const;
     Q_INVOKABLE QString extract(double x,double y,double w,double h);
+    Q_INVOKABLE QString pdfPageText(int pageNumber = 0) const;
+    Q_INVOKABLE QVariantList pdfOutline(int maxItems = 80) const;
+    Q_INVOKABLE QVariantMap pdfLiveContext(int radiusPages = 1, QString selectedText = {}) const;
     Q_INVOKABLE QVariantMap range(double x1,double y1,double x2,double y2){return pdf->selectRange(x1,y1,x2,y2);}
     Q_INVOKABLE void recognize(QString id);
     Q_INVOKABLE QVariantMap formulaSource(QString attachmentId);
@@ -139,6 +176,8 @@ signals:
     void libraryChanged();
     void diskChanged();
     void queueChanged();
+    void savingChanged();
+    void proposalsChanged();
     void createdCard();
     void changed();
     void pageChanged();

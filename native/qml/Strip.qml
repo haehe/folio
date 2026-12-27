@@ -23,6 +23,173 @@ Rectangle {
     property string editingSeg:""
     property string pendingSegId:""
     property string sortMode:"manual"
+    property bool aiSorting:false
+    property var preAiOrderState:null
+    readonly property bool pointerInteractive: visible && !win.canvasOverlayBlocking && !win.assistantDragging
+    onPointerInteractiveChanged:{
+        if(!pointerInteractive&&dragging){
+            autoScroll.stop()
+            dragging=false;dragSource="";dragKind="";dragId="";dragKey="";dragTitle=""
+            dropSlot=-1;dropTarget=-1;dropTray=false;dropSegId="";dropOnSegId=""
+            dropLine.visible=false
+        }
+    }
+    property string aiSortRationale:""
+    property int aiSortPendingCount:0
+    function triggerAiSmartSort(forceRefresh){
+        if(testing)return
+        if(!ai.isFeatureEnabled("smart_sort")){
+            win.notify("已执行本地双链聚类排序；如需 AI 语义重排，请切至 Metis（Lv.2）或在 AI 授权窗口开启")
+            return
+        }
+        if(!ai.configured){
+            win.notify("已执行本地双链聚类排序；配置 DeepSeek API Key 后可启用 AI 语义重排")
+            return
+        }
+        if(!prefs.aiSmartSortEnabled){
+            win.notify("已在「AI 与接口」关闭 AI 智能排序开关，当前仅使用本地聚类")
+            return
+        }
+        const curDoc=docId
+        const allFrags=store.allFragments()||[]
+        const hashBySid=Object.create(null)
+        for(let i=0;i<allFrags.length;i++){
+            const f=allFrags[i]
+            if(f&&f.sid)hashBySid[f.sid]=f.contentHash||""
+        }
+        // Build complete lookup of titles & aliases within current doc to extract [[wikilinks]].
+        const idByKey=Object.create(null)
+        for(let i=0;i<orderState.length;i++){
+            const e=orderState[i]
+            if(e.t==="seg")continue
+            const p=partOf(e.id)
+            if(!p)continue
+            const addK=raw=>{
+                const k=String(raw||"").trim().toLowerCase()
+                if(k)idByKey[k]=e.id
+            }
+            addK(partTitle(p))
+            const bare=partTitle(p).replace(/\s*[（(][^()（）]{1,48}[）)]\s*$/,"").trim()
+            addK(bare)
+            for(const al of (p.aliases||[]))addK(al)
+        }
+        const sections=[]
+        let curKey="__root__",curCards=[]
+        const pushSec=()=>{
+            if(curCards.length>=3)sections.push({key:curKey,cards:curCards.slice()})
+            curCards=[]
+        }
+        for(let i=0;i<orderState.length;i++){
+            const e=orderState[i]
+            if(e.t==="seg"){pushSec();curKey=e.id||("seg"+i)}
+            else curCards.push(e)
+        }
+        pushSec()
+        if(!sections.length)return
+        preAiOrderState=orderState.slice()
+        aiSorting=true
+        aiSortPendingCount=0
+        stripAiSweep.pulse()
+        const links=win.dataSet.links||[]
+        const wikilinkRe=/\[\[([^\]|#\n]+)(?:[|#][^\]\n]*)?\]\]/g
+        const buildEdgeHints=(sids,cardList)=>{
+            const seen=Object.create(null),out=[]
+            const addEdge=(a,b,k)=>{
+                if(!a||!b||a===b)return
+                const key=a<b?(a+"|"+b):(b+"|"+a)
+                if(seen[key])return
+                seen[key]=true;out.push([a,b,k])
+            }
+            for(const l of links){
+                if(sids[l.a]&&sids[l.b])addEdge(sids[l.a],sids[l.b],l.kind||"link")
+            }
+            for(const ce of cardList){
+                const p=partOf(ce.id)
+                if(!p||!p.body)continue
+                wikilinkRe.lastIndex=0
+                let m
+                while((m=wikilinkRe.exec(String(p.body)))){
+                    const targetId=idByKey[String(m[1]||"").trim().toLowerCase()]
+                    if(targetId&&targetId!==ce.id)addEdge(ce.id,targetId,"wikilink")
+                }
+            }
+            return out
+        }
+        for(const sec of sections){
+            const sids=Object.create(null)
+            for(const ce of sec.cards){
+                const p=partOf(ce.id)
+                if(p&&p.sid)sids[p.sid]=ce.id
+            }
+            const edgeHints=buildEdgeHints(sids,sec.cards)
+            // Global single-call semantic + PDF-outline sort up to 120 cards per section.
+            const maxBatch=120
+            for(let off=0;off<sec.cards.length;off+=maxBatch){
+                const sub=sec.cards.slice(off,off+maxBatch)
+                if(sub.length<2)continue
+                const subIds=Object.create(null)
+                const cardPayload=[]
+                for(const ce of sub){
+                    const p=partOf(ce.id)
+                    if(!p)continue
+                    subIds[ce.id]=true
+                    cardPayload.push({
+                        id:ce.id,
+                        title:partTitle(p),
+                        kind:p.kind||"text",
+                        snippet:previewTextOf(p).slice(0,160),
+                        pdfPage:(p.source&&p.source.page)?Number(p.source.page):0,
+                        contentHash:hashBySid[p.sid]||String((p.title||"").length+":"+(p.body||"").length)
+                    })
+                }
+                const subEdges=edgeHints.filter(ed=>subIds[ed[0]]&&subIds[ed[1]])
+                aiSortPendingCount++
+                ai.smartSortSection(curDoc,sec.key,cardPayload,subEdges,!!forceRefresh)
+            }
+        }
+        if(aiSortPendingCount===0)aiSorting=false
+    }
+    Connections{
+        target:ai
+        function onSmartSortReady(dId,secKey,orderedIds,rationale,fromCache){
+            const ids=win.toArray(orderedIds)
+            if(dId!==strip.docId||strip.sortMode!=="smart"||!ids.length){
+                strip.aiSortPendingCount=Math.max(0,strip.aiSortPendingCount-1)
+                if(strip.aiSortPendingCount===0)strip.aiSorting=false
+                return
+            }
+            const rank=Object.create(null)
+            for(let i=0;i<ids.length;i++)rank[String(ids[i])]=i
+            const next=strip.orderState.slice()
+            let curKey="__root__",startIdx=-1
+            const applyRange=(s,e)=>{
+                if(curKey!==secKey||s<0||e<=s)return
+                // Only reorder the contiguous subset belonging to this batch so multi-batch sections never fight each other.
+                const subsetIdxs=[]
+                for(let i=s;i<e;i++)if(rank[next[i].id]!==undefined)subsetIdxs.push(i)
+                if(subsetIdxs.length<2)return
+                const items=subsetIdxs.map(idx=>next[idx]).sort((a,b)=>rank[a.id]-rank[b.id])
+                for(let k=0;k<subsetIdxs.length;k++)next[subsetIdxs[k]]=items[k]
+            }
+            for(let i=0;i<next.length;i++){
+                if(next[i].t==="seg"){
+                    if(startIdx>=0)applyRange(startIdx,i)
+                    curKey=next[i].id||("seg"+i);startIdx=-1
+                }else if(startIdx<0)startIdx=i
+            }
+            if(startIdx>=0)applyRange(startIdx,next.length)
+            strip.orderState=next
+            strip.aiSortPendingCount=Math.max(0,strip.aiSortPendingCount-1)
+            if(strip.aiSortPendingCount===0)strip.aiSorting=false
+            strip.aiSortRationale=rationale||""
+            strip.commit()
+            stripAiSweep.pulse()
+            win.notify("✦ AI 语义排序完成"+(fromCache?"（缓存）":"")+(rationale?(" · "+rationale):""))
+        }
+        function onAiFailed(msg){
+            if(strip.aiSorting){strip.aiSortPendingCount=0;strip.aiSorting=false}
+        }
+    }
     readonly property var sortOptions:[
         {key:"manual",label:"手动顺序"},
         {key:"smart",label:"智能排序"},
@@ -163,7 +330,7 @@ Rectangle {
     }
     function save(){
         if(testing||!docId)return
-        views.setValue("strip-"+docId,JSON.stringify({v:2,order:orderState,hold:holdState,sort:sortMode,zones:zoneCollapsed}))
+        store.setVaultState("strip-"+docId,JSON.stringify({v:2,order:orderState,hold:holdState,sort:sortMode,zones:zoneCollapsed}))
         win.stripRevision++
     }
     function flushOrder(){
@@ -176,7 +343,7 @@ Rectangle {
         if(!win.ready||testing)return
         refreshParts()
         docId=win.dataSet.id;loaded=false;editingSeg="";pendingSegId=""
-        const raw=testing?"":views.value("strip-"+docId,"")
+        const raw=testing?"":store.vaultState("strip-"+docId,"")
         let saved=null
         try{saved=raw?JSON.parse(raw):null}catch(e){saved=null}
         const items=win.dataSet.items||[]
@@ -259,8 +426,12 @@ Rectangle {
     function openCard(id){
         const p=partOf(id)
         if(!p)return
-        if(editor.visible&&editor.pageOpen&&editor.pid===id)return
+        if(editor.visible&&editor.pageOpen&&editor.pid===id){
+            if(win.stripDrawerOpen&&!win.stripDrawerPinned)win.stripDrawerOpen=false
+            return
+        }
         win.edit(p)
+        if(win.stripDrawerOpen&&!win.stripDrawerPinned)win.stripDrawerOpen=false
     }
     function setQuery(text){
         query=String(text||"")
@@ -482,6 +653,14 @@ Rectangle {
             if(mode==="title_asc")return partTitle(pa).localeCompare(partTitle(pb),"zh-Hans-CN")||a.i-b.i
             return a.i-b.i
         }
+        if(mode==="smart"){
+            const useAiGlobal=!testing&&ai.configured&&prefs.aiSmartSortEnabled&&ai.isFeatureEnabled("smart_sort")
+            if(useAiGlobal){
+                // Let AI arrange globally by PDF outline + pure semantic order without scrambling via local link clusters first.
+                triggerAiSmartSort(false)
+                return
+            }
+        }
         const result=[]
         let section=[],sectionSeg=null
         const flush=()=>{
@@ -508,6 +687,8 @@ Rectangle {
         flush()
         orderState=result
         commit()
+        if(mode==="smart")triggerAiSmartSort()
+        else {aiSorting=false;preAiOrderState=null}
     }
 
     // ——— 键盘微调：Alt+↑/↓ 上下移动一位（自动沿用目标位置所属分段） ———
@@ -817,38 +998,72 @@ Rectangle {
         else if(loaded)flushOrder()
     }
 
-    // ——— 顶部工具条（窄屏自动换行，避免右侧编辑页展开时重叠） ———
+    // ——— 顶部工具条（侧边栏极简扁平无框风，与 Board.qml 严格对齐） ———
     Rectangle{
         id:header
-        width:parent.width;height:Math.max(46,headerFlow.implicitHeight+18);color:win.canvas
+        readonly property bool drawerCompact: win.stripDrawerVisible || width < 320
+        width:parent.width;height:Math.max(46,headerFlow.implicitHeight+(drawerCompact?12:20));color:win.canvas
         Flow{
             id:headerFlow
-            anchors.left:parent.left;anchors.right:parent.right;anchors.leftMargin:14;anchors.rightMargin:14
-            y:9;spacing:6
-            Tool{objectName:"stripDense";symbol:strip.dense?"preview":"compact";text:strip.dense?"预览":"紧凑";size:12
+            anchors.left:parent.left;anchors.right:parent.right;anchors.leftMargin:parent.drawerCompact?8:16;anchors.rightMargin:parent.drawerCompact?8:16
+            y:parent.drawerCompact?6:10;spacing:4
+            CanvasModeBar{id:stripModeBar;activeMode:"strip";visible:!header.drawerCompact}
+            Item{width:9;height:30;visible:!header.drawerCompact
+                Rectangle{anchors.centerIn:parent;width:1;height:14;color:win.line;opacity:0.8}
+            }
+            Tool{objectName:"stripDense";height:28;steady:true;symbol:strip.dense?"preview":"compact";text:header.drawerCompact?"":(strip.dense?"预览":"紧凑");size:12;inset:header.drawerCompact?5:9
+                fill:strip.dense?"transparent":Qt.alpha(win.accent,win.dark?0.18:0.11)
                 hint:strip.dense?"当前：紧凑态（单行），点击切换到展开预览态":"当前：展开预览态，点击切换到紧凑态"
-                tint:strip.dense?win.ink:win.accent;onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
-            Tool{objectName:"stripAddSeg";symbol:"segment";text:"插入分段";size:12;tint:win.ink;hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
+                tint:strip.dense?win.muted:win.accent;iconTint:tint
+                onClicked:{strip.dense=!strip.dense;if(!testing)prefs.stripCompact=strip.dense}}
+            Tool{objectName:"stripAddSeg";height:28;steady:true;symbol:"segment";text:header.drawerCompact?"":"插入分段";size:12;inset:header.drawerCompact?5:9;fill:"transparent";tint:win.muted;iconTint:win.muted
+                hint:"在选中卡片后插入分段条（未选中时插到末尾）";onClicked:strip.insertSegment()}
             Picker{
                 id:sortPicker;objectName:"stripSort"
-                width:152;implicitHeight:28;height:28
+                width:header.drawerCompact?118:148;implicitHeight:28;height:28
                 model:strip.sortOptions.map(o=>o.label)
                 currentIndex:Math.max(0,strip.sortOptions.findIndex(o=>o.key===strip.sortMode))
                 onActivated:i=>strip.applySort(strip.sortOptions[i].key)
             }
-            Tool{objectName:"stripToggleAll";symbol:"align";text:strip.allCollapsed()?"展开全部":"收起全部";size:12;tint:win.ink
+            Tool{
+                visible:!testing&&strip.sortMode==="smart"&&ai.configured&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("smart_sort"))
+                height:30;steady:true;size:11;inset:8
+                enabled:!strip.aiSorting
+                text:strip.aiSorting?"✦ AI 重排中…":"✦ 重排"
+                tint:strip.aiSorting?win.muted:win.accent
+                fill:Qt.alpha(win.accent,win.dark?0.16:0.10)
+                hint:"强制重新调用 AI 按双链优先 + 同级从属语义排序"
+                onClicked:strip.triggerAiSmartSort(true)
+            }
+            Tool{
+                visible:strip.aiSorting||(!!strip.preAiOrderState&&strip.sortMode==="smart")
+                height:30;steady:true;size:11;inset:8
+                enabled:!strip.aiSorting
+                text:strip.aiSorting?"AI 排序中…":"撤销 AI 排序"
+                tint:strip.aiSorting?win.muted:win.link
+                fill:Qt.alpha(win.link,win.dark?0.14:0.08)
+                hint:strip.aiSortRationale||"恢复 AI 排序前的本地顺序"
+                onClicked:{
+                    if(strip.preAiOrderState){
+                        strip.orderState=strip.preAiOrderState.slice()
+                        strip.preAiOrderState=null
+                        strip.aiSortRationale=""
+                        strip.commit()
+                    }
+                }
+            }
+            Tool{objectName:"stripToggleAll";height:30;steady:true;symbol:"align";text:strip.allCollapsed()?"展开全部":"收起全部";size:12;inset:9;fill:"transparent";tint:win.muted;iconTint:win.muted
                 visible:strip.orderState.some(e=>e.t==="seg");onClicked:strip.toggleAll()}
-            Tool{objectName:"stripKnowledge";symbol:"concept";text:"知识梳理";size:12;tint:win.ink;hint:"切换到知识梳理画布";onClicked:win.switchCanvas("knowledge")}
-            Tool{objectName:"stripGraph";symbol:"scatter";text:"关系图";size:12;tint:win.ink;hint:"切换到关系图";onClicked:win.switchCanvas("graph")}
-            Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;height:28;verticalAlignment:Text.AlignVCenter}
+            Text{visible:strip.searchActive;text:strip.viewModel.length+" 条命中";font.pixelSize:12;color:win.muted;height:30;verticalAlignment:Text.AlignVCenter}
             InkField{
-                id:searchField;objectName:"stripSearch";width:Math.min(180,Math.max(120,header.width-28));height:28;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12
+                id:searchField;objectName:"stripSearch";width:Math.min(180,Math.max(120,header.width-32));height:30;padding:4;leftPadding:9;rightPadding:9;font.pixelSize:12
                 placeholderText:"搜索卡片…";Accessible.name:"搜索卡片"
                 onTextEdited:strip.setQuery(text)
                 Keys.onEscapePressed:e=>{text="";strip.setQuery("");e.accepted=true}
             }
-            Tool{objectName:"stripTray";symbol:"tray";text:"暂存 "+strip.holdState.length;size:12
-                tint:strip.holdState.length?win.accent:win.muted
+            Tool{objectName:"stripTray";height:30;steady:true;symbol:"tray";text:"暂存 "+strip.holdState.length;size:12;inset:9
+                fill:strip.holdState.length?Qt.alpha(win.accent,win.dark?0.18:0.11):"transparent"
+                tint:strip.holdState.length?win.accent:win.muted;iconTint:tint
                 hint:strip.holdState.length?"暂存栏：把待换位卡片先拎出挂着，稍后拖回插槽":"暂存栏（把卡片拖到右侧可暂存）"
                 enabled:strip.holdState.length>0||strip.trayOpen
                 onClicked:strip.trayOpen=!strip.trayOpen}
@@ -861,11 +1076,19 @@ Rectangle {
         objectName:"stripFlick"
         anchors.top:header.bottom;anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom
         clip:true;boundsBehavior:Flickable.StopAtBounds
-        interactive:!strip.dragging
+        interactive:!strip.dragging&&strip.pointerInteractive
         contentWidth:width
         contentHeight:Math.max(height,rows.y+rows.height+90)
         ScrollBar.vertical:ScrollBar{}
-        onContentYChanged:if(strip.dragging)strip.updateDrag(Qt.point(strip.pointerX,strip.pointerY))
+        onContentYChanged:{
+            if(strip.dragging)strip.updateDrag(Qt.point(strip.pointerX,strip.pointerY))
+            if(!strip.searchActive&&contentY>40&&strip.orderState.some(e=>e.t==="seg")){
+                strip.updateScrollChapter()
+                scrollChapterTimer.restart()
+            }else if(contentY<=40){
+                strip.scrollChapterVisible=false
+            }
+        }
         Item{
             id:rows
             readonly property bool rightOccupied:(strip.trayOpen&&strip.holdState.length>0)||(strip.dragging&&strip.dragSource==="list")
@@ -904,7 +1127,7 @@ Rectangle {
                     clip:true
                     y:index===0?0:(prev?prev.y+prev.height+((prev.seg||seg||prev.zoneRow||zoneRow||prev.tierRow||tierRow)?4:6):0)
                     Behavior on height{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
-                    HoverHandler{id:rowHover}
+                    HoverHandler{id:rowHover;enabled:strip.pointerInteractive}
 
                     // —— 搜索分层彩色横线 ——
                     Row{
@@ -1051,18 +1274,22 @@ Rectangle {
 
                         TapHandler{
                             id:cardTap;acceptedButtons:Qt.LeftButton
-                            onSingleTapped:{strip.chooseOnly(rowItem.m.id,false);strip.forceActiveFocus()}
-                            onDoubleTapped:{strip.selectCard(rowItem.m.id);strip.forceActiveFocus()}
+                            enabled:strip.pointerInteractive
+                            onSingleTapped:eventPoint=>{if(!strip.pointerInteractive||win.pointOverAssistant(eventPoint.scenePosition))return;strip.chooseOnly(rowItem.m.id,false);strip.forceActiveFocus()}
+                            onDoubleTapped:eventPoint=>{if(!strip.pointerInteractive||win.pointOverAssistant(eventPoint.scenePosition))return;strip.selectCard(rowItem.m.id);strip.forceActiveFocus()}
                         }
                         DragHandler{
                             id:cardDrag;target:null;xAxis.enabled:true;yAxis.enabled:true
-                            enabled:!strip.searchActive&&!rowItem.seg
-                            grabPermissions:PointerHandler.CanTakeOverFromAnything
+                            enabled:strip.pointerInteractive&&!strip.searchActive&&!rowItem.seg
+                            grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
                             onActiveChanged:{
-                                if(active)strip.beginDrag("card",rowItem.m.id,"card:"+rowItem.m.id,strip.partTitle(rowItem.part),false,centroid.scenePosition)
+                                if(active){
+                                    if(!strip.pointerInteractive||win.pointOverAssistant(centroid.scenePosition))return
+                                    strip.beginDrag("card",rowItem.m.id,"card:"+rowItem.m.id,strip.partTitle(rowItem.part),false,centroid.scenePosition)
+                                }
                                 else if(strip.dragging&&strip.dragKind==="card"&&strip.dragId===rowItem.m.id&&strip.dragSource==="list")strip.endDrag(centroid.scenePosition)
                             }
-                            onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                            onCentroidChanged:if(active&&strip.pointerInteractive)strip.moveDrag(centroid.scenePosition)
                         }
                     }
 
@@ -1113,18 +1340,21 @@ Rectangle {
                                 }
                                 TapHandler{
                                     acceptedButtons:Qt.LeftButton
-                                    enabled:strip.editingSeg!==rowItem.m.id
-                                    onDoubleTapped:{strip.editingSeg=rowItem.m.id}
+                                    enabled:strip.pointerInteractive&&strip.editingSeg!==rowItem.m.id
+                                    onDoubleTapped:eventPoint=>{if(!strip.pointerInteractive||win.pointOverAssistant(eventPoint.scenePosition))return;strip.editingSeg=rowItem.m.id}
                                 }
                                 DragHandler{
                                     target:null;xAxis.enabled:false;yAxis.enabled:true
-                                    enabled:strip.editingSeg!==rowItem.m.id
-                                    grabPermissions:PointerHandler.CanTakeOverFromAnything
+                                    enabled:strip.pointerInteractive&&strip.editingSeg!==rowItem.m.id
+                                    grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
                                     onActiveChanged:{
-                                        if(active)strip.beginDrag("seg",rowItem.m.id,rowItem.m.key,rowItem.m.title,false,centroid.scenePosition)
+                                        if(active){
+                                            if(!strip.pointerInteractive||win.pointOverAssistant(centroid.scenePosition))return
+                                            strip.beginDrag("seg",rowItem.m.id,rowItem.m.key,rowItem.m.title,false,centroid.scenePosition)
+                                        }
                                         else if(strip.dragging&&strip.dragKind==="seg"&&strip.dragKey===rowItem.m.key)strip.endDrag(centroid.scenePosition)
                                     }
-                                    onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                                    onCentroidChanged:if(active&&strip.pointerInteractive)strip.moveDrag(centroid.scenePosition)
                                 }
                             }
                             Tool{objectName:"segNew-"+rowItem.m.id;width:24;height:26;inset:5;symbol:"plus";tint:win.accent
@@ -1141,6 +1371,14 @@ Rectangle {
             id:dropLine;objectName:"stripDropLine";visible:false;z:40
             height:2;radius:1;color:win.accent
         }
+    }
+    AiSweepEffect{
+        id:stripAiSweep
+        anchors.fill:flick
+        z:55
+        orientation:"vertical"
+        active:strip.aiSorting
+        badgeText:strip.aiSorting?"✦ AI 正在按双链与从属语义重排…":""
     }
 
     // 拖拽残影
@@ -1175,16 +1413,24 @@ Rectangle {
                         elide:Text.ElideRight;textFormat:Text.PlainText;font.pixelSize:12;color:win.ink
                         text:strip.partTitle(strip.partOf(modelData))
                     }
-                    HoverHandler{id:heldHover}
-                    TapHandler{onDoubleTapped:strip.returnHeld(modelData)}
+                    HoverHandler{id:heldHover;enabled:strip.pointerInteractive}
+                    TapHandler{
+                        enabled:strip.pointerInteractive
+                        onDoubleTapped:eventPoint=>{if(!strip.pointerInteractive||win.pointOverAssistant(eventPoint.scenePosition))return;strip.returnHeld(modelData)}
+                    }
                     Tool{visible:heldHover.hovered;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;width:24;height:26;inset:5;symbol:"undo";tint:win.accent;hint:"放回列表末尾";onClicked:strip.returnHeld(modelData)}
                     DragHandler{
-                        target:null;xAxis.enabled:true;yAxis.enabled:true;grabPermissions:PointerHandler.CanTakeOverFromAnything
+                        target:null;xAxis.enabled:true;yAxis.enabled:true
+                        grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
+                        enabled:strip.pointerInteractive
                         onActiveChanged:{
-                            if(active)strip.beginDrag("card",modelData,"card:"+modelData,strip.partTitle(strip.partOf(modelData)),true,centroid.scenePosition)
+                            if(active){
+                                if(!strip.pointerInteractive||win.pointOverAssistant(centroid.scenePosition))return
+                                strip.beginDrag("card",modelData,"card:"+modelData,strip.partTitle(strip.partOf(modelData)),true,centroid.scenePosition)
+                            }
                             else if(strip.dragging&&strip.dragSource==="tray")strip.endDrag(centroid.scenePosition)
                         }
-                        onCentroidChanged:if(active)strip.moveDrag(centroid.scenePosition)
+                        onCentroidChanged:if(active&&strip.pointerInteractive)strip.moveDrag(centroid.scenePosition)
                     }
                 }
             }
@@ -1217,6 +1463,51 @@ Rectangle {
         visible:strip.searchActive&&!strip.viewModel.length
         anchors.centerIn:parent;color:win.muted;font.pixelSize:14;textFormat:Text.PlainText
         text:"没有匹配的卡片"
+    }
+
+    property bool scrollChapterVisible:false
+    property string scrollChapterTitle:""
+    function updateScrollChapter(){
+        const viewY=flick.contentY+24-rows.y
+        let cur=""
+        for(let i=0;i<viewModel.length;i++){
+            const m=viewModel[i]
+            if(m.kind!=="seg")continue
+            const it=rowRep.itemAt(i)
+            if(!it)continue
+            if(it.y<=viewY)cur=m.title||""
+            else break
+        }
+        if(cur){
+            scrollChapterTitle=cur
+            scrollChapterVisible=true
+        }else{
+            scrollChapterVisible=false
+        }
+    }
+    Timer{id:scrollChapterTimer;interval:900;repeat:false;onTriggered:strip.scrollChapterVisible=false}
+    Rectangle{
+        objectName:"stripChapterBubble"
+        anchors.top:flick.top;anchors.right:flick.right
+        anchors.topMargin:12;anchors.rightMargin:16
+        z:8;enabled:false
+        visible:opacity>0.01
+        opacity:strip.scrollChapterVisible&&!strip.searchActive&&!!strip.scrollChapterTitle?1:0
+        Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:180}}
+        height:26;radius:13
+        width:Math.min(260,chapterBubbleText.implicitWidth+22)
+        color:win.dark?Qt.rgba(0.11,0.13,0.16,0.9):Qt.rgba(1,1,1,0.94)
+        border.width:1;border.color:win.accent
+        Text{
+            id:chapterBubbleText
+            anchors.centerIn:parent
+            width:Math.min(implicitWidth,236)
+            elide:Text.ElideRight
+            font.pixelSize:11;font.weight:Font.DemiBold
+            color:win.accent
+            textFormat:Text.PlainText
+            text:strip.scrollChapterTitle
+        }
     }
 
     // 拖拽自动滚动

@@ -263,6 +263,11 @@ Paper {
                 readonly property bool compact:win.advanced&&desk.semantic
                 readonly property bool hideBody:win.titlesOnly||win.cardDisplayMode==="titles"||section.compact
                 readonly property bool onlyChecked:!section.hideBody&&win.cardDisplayMode==="checked"
+                readonly property bool onlyAiKey:!section.hideBody&&win.cardDisplayMode==="ai"
+                readonly property var aiPickedLines:{
+                    const rev=desk.aiKeyLinesRev
+                    return win.toArray((desk.aiKeyLinesMap||{})[section.row.id]).map(x=>Number(x))
+                }
                 readonly property string thumbnail:compact&&row.kind==="image"&&!win.titlesOnly?
                     (row.body.match(/!\[[^\]]*\]\(\s*<?((?:\.\.\/)?assets\/[^)>]+)>?\s*\)/)?.[1]||""):""
                 property bool quote:row.kind==="excerpt"&&!!row.source
@@ -328,10 +333,26 @@ Paper {
                         /^\s*(?:[-*+]\s*)?\[[xX✓]\]|^\s*[✓★]/.test(lineObj.text)
                 }
                 readonly property var allLines:section.logicalLines(section.row.body||"")
-                readonly property var visibleLines:section.onlyChecked?section.allLines.filter(section.isLineChecked):section.allLines
+                readonly property var visibleLines:{
+                    if(section.onlyChecked)return section.allLines.filter(section.isLineChecked)
+                    if(section.onlyAiKey){
+                        if(section.aiPickedLines.length>0){
+                            const picked=section.allLines.filter(r=>section.aiPickedLines.includes(r.n))
+                            if(picked.length>0)return picked
+                        }
+                        // Local fallback while loading or offline: skip short empty-shell headers, show top 2 substantive lines.
+                        const sub=section.allLines.filter((r,idx)=>{
+                            const t=String(r.text||"").trim()
+                            if(/^\s*[-*+]?\s*(?:define|describe|explain|component|pro&con|use|extral|extra|定义|特征|原理|应用)\s*$/i.test(t))return false
+                            return t.length>0
+                        })
+                        return (sub.length?sub:section.allLines).slice(0,2)
+                    }
+                    return section.allLines
+                }
                 readonly property string checkedBodyText:section.visibleLines.map(r=>section.displayCardLine(r.text)).join("\n")
                 readonly property bool linesShown:win.advanced&&!section.row.reference&&!section.hideBody&&section.visibleLines.length>0
-                readonly property bool bodyShown:!!section.row.body&&!win.advanced&&!section.hideBody&&(!section.onlyChecked||section.checkedBodyText.trim().length>0)
+                readonly property bool bodyShown:!!section.row.body&&!win.advanced&&!section.hideBody&&(!(section.onlyChecked||section.onlyAiKey)||section.checkedBodyText.trim().length>0)
                 function locateLine(y){
                     if(!win.advanced||section.hideBody||!lineItems.count)return null
                     for(let j=0;j<lineItems.count;++j){
@@ -374,7 +395,7 @@ Paper {
                         id:cardTitle
                         objectName:"cardTitle-"+section.row.id
                         width:Math.max(40,parent.width-(!index?Math.max(0,42+(desk.knowledge?32:0)+(section.row.formula?32:0)-section.pad):0))
-                        text:(section.row.reference?"引用 · ":"")+win.displayTitle(section.row.placementTitle,section.row.aliases)
+                        text:(section.onlyAiKey&&section.aiPickedLines.length>0?"✦ ":"")+(section.row.reference?"引用 · ":"")+win.displayTitle(section.row.placementTitle,section.row.aliases)
                         visible:!section.thumbnail&&(win.advanced||win.titlesOnly||section.row.reference||!section.quote&&section.row.sid!=="position-matrix")
                         font.pixelSize:win.advanced?16:desk.fs+(section.question||section.row.kind==="image"?1:desk.small?2:4)
                         font.weight:Font.DemiBold
@@ -392,7 +413,7 @@ Paper {
                         Image{objectName:"thumb-"+section.row.id;anchors.fill:parent;fillMode:Image.PreserveAspectFit;source:section.thumbnail?store.asset(section.thumbnail):""}
                     }
                     Content {
-                        width:parent.width;hostPart:section.row;body:section.onlyChecked?section.checkedBodyText:section.row.body;visible:section.bodyShown
+                        width:parent.width;hostPart:section.row;body:(section.onlyChecked||section.onlyAiKey)?section.checkedBodyText:section.row.body;visible:section.bodyShown
                         excerpt:section.quote;px:desk.fs+(section.quote?2:0)
                         emphasis:section.row.source?.locator?.emphasis||""
                         ink:win.dark?"#dedede":"#303632"

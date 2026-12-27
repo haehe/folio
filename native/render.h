@@ -43,6 +43,11 @@ class Pdf final : public QQuickImageProvider {
     void (*findClose)(Handle)=nullptr;
     int (*countRects)(Handle,int,int)=nullptr;
     int (*getRect)(Handle,int,double*,double*,double*,double*)=nullptr;
+    Handle (*bmFirstChild)(Handle,Handle)=nullptr;
+    Handle (*bmNextSibling)(Handle,Handle)=nullptr;
+    unsigned long (*bmTitle)(Handle,void*,unsigned long)=nullptr;
+    Handle (*bmDest)(Handle,Handle)=nullptr;
+    int (*destPageIndex)(Handle,Handle)=nullptr;
     void clear();
 public:
     int count=0, number=0;
@@ -53,8 +58,11 @@ public:
     bool readable(const QString &path) const;
     double pageRatio(int n);
     QString selected(QRectF rect);
+    QString extractPageText(int pageNumber = 0) const;
+    QVariantList extractOutline(int maxItems = 80) const;
     QVariantMap selectRange(double x1,double y1,double x2,double y2);
     QVariantList matches(int n,const QString &query);
+    QVariantMap locateQuote(int pageNumber, const QString &quote);
     QImage requestImage(const QString &, QSize *,const QSize &) override;
 };
 

@@ -18,7 +18,7 @@ Popup{
             working.operators.push({id:"user-"+Date.now(),label:label.text,symbol:label.text,template:template.text,enabled:true})
         }
         proof.config=author.run("sanitizeConfig",[working])
-        if(!testing)preferences.json=JSON.stringify(proof.config)
+        if(!testing)store.setVaultState("derivation-json",JSON.stringify(proof.config))
         label.clear();template.clear();close()
     }
     ColumnLayout{

@@ -15,14 +15,15 @@ Popup {
     property bool pinned:false
     property bool everShown:false
     signal externalDone()
-    readonly property bool docked:pageOpen&&!external&&(win.mode===0||win.article)&&win.width-win.rail>=720
+    readonly property real hostSpan:Math.max(1,win.width-win.rail-win.assistantLeftInset-win.assistantRightInset-win.dockWidth-(win.pdfSideBySide?(reader.width+1+win.stripPinnedWidth):0))
+    readonly property bool docked:pageOpen&&!external&&!win.pdfSideBySide&&(win.mode===0||win.article)&&hostSpan>=(testing?720:460)
     readonly property var titleField:page?sheet.titleInput:normalTitle
     readonly property bool composing:titleField.inputMethodComposing||writing.composing||sheet.tagComposing||sheet.aliasComposing
-    x:external?0:(page?win.width-width:Math.round((win.width-width)/2))
+    x:external?0:(page?(win.width-width-win.dockWidth-win.assistantRightInset):Math.round((win.width-width)/2))
     y:external?0:(page?win.bar:Math.round((win.height-height)/2))
     modal:!page
     focus:true
-    width:external?hostWindow.width:(page?(docked?Math.min(win.width-win.rail-170,prefs.writerWide?Math.min(820,win.width*.76):Math.min(win.width*.78,Math.max(360,win.article&&prefs.writerWidth===540?Math.round(win.width*.32):prefs.writerWidth))):win.width-win.rail):Math.min(win.width-24,650))
+    width:external?hostWindow.width:(page?(docked?Math.max(testing?360:280,Math.min(hostSpan-(testing?170:180),prefs.writerWide?Math.min(820,hostSpan*.72):Math.min(hostSpan*.78,Math.max(testing?360:280,win.article&&prefs.writerWidth===540?Math.round(hostSpan*.42):prefs.writerWidth)))):hostSpan):Math.min(win.width-24,650))
     height:external?hostWindow.height:(page?win.height-win.bar-26:(testing&&kind==="concept")?Math.min(410,win.height-20):kind==="rename"?Math.min(318,win.height-22):naming?190:Math.min(win.height-30,reference?730:650))
     padding:page?0:win.width<540?14:22
     enter:Transition{
@@ -33,6 +34,7 @@ Popup {
     property int openedAt:-1
     function libraryReplaced(){
         flush.stop()
+        aiAutoLinkDebounce.stop()
         again=false
         if(!visible)return
         // A saved draft belongs to the previous vault. Do not release it via
@@ -48,7 +50,7 @@ Popup {
         if(page){sheet.resetScroll();if(!external)sheet.animateIn()}
     }
     onVisibleChanged:if(external&&everShown&&!visible)Qt.callLater(()=>editPopup.externalDone())
-    onAboutToHide:{leaving=true;comparison.close();flush.stop()}
+    onAboutToHide:{leaving=true;comparison.close();flush.stop();aiAutoLinkDebounce.stop()}
     closePolicy: Popup.NoAutoClose
     property var position:null
     property var sourcePart:null
@@ -77,8 +79,10 @@ Popup {
         if(!pid){
             if(!flushPage()||!pid){win.notify("请先输入标题以保存碎片");return}
         }
-        if(store.apply("toggleCheckedLine",{id:pid,line:lineNum}))
+        if(store.apply("toggleCheckedLine",{id:pid,line:lineNum})){
             sourcePart=win.dataSet.items.find(p=>p.id===pid)||sourcePart
+            baseStamp=stampFor(pid)
+        }
     }
     // 缩略主编辑权在标题的 () 内：直接解析标题里的括号内容同步为 aliases，不再从标题剥离。
     function syncAliasesFromTitle(){
@@ -235,6 +239,10 @@ Popup {
             kind:kind,marks:writing.resolvedMarks(),sheet:sheetName.text,context:contextField.text,line:pickedLine,writeSource:writeSource,compareTargets:compareTargets.slice()})
         if(!recovered&&mode==="card")flush.restart()
     }
+    Timer{id:aiAutoLinkDebounce;interval:1400;repeat:false;onTriggered:{
+        if(!testing&&editPopup.visible&&editPopup.page&&editPopup.pid&&ai.configured&&prefs.autoLinkSuggest&&prefs.aiAutoLinkOnSave)
+            writing.triggerUnifiedAutoLinks(false)
+    }}
     Timer{id:flush;interval:600;onTriggered:{
         if(!editPopup.visible||editPopup.leaving||editPopup.saving||editPopup.discard||editPopup.recovered||store.stale||!(editPopup.autoTitle||titleField.text.trim()))return
         if(editPopup.deriving||editPopup.composing||board.dragging||formulaReview.visible){restart();return}
@@ -287,6 +295,12 @@ Popup {
     function openSheetKey(key){if(page&&writing&&writing.setSheet)writing.setSheet(key)}
     function revealSheetLine(lineIdx){if(page&&writing&&writing.focusSheetForLine)writing.focusSheetForLine(lineIdx)}
     function openConvertDialog(phrase,field){if(page&&writing&&writing.openConvertDialog)writing.openConvertDialog(phrase,field)}
+    function insertMarkdownText(mdText){
+        if(!page||!writing||!writing.insertMarkdown)return false
+        const ok=writing.insertMarkdown(String(mdText||""))
+        if(ok)changed()
+        return !!ok
+    }
     function replaceBodyText(nextBody){
         if(!bodyField)return
         restoring=true
@@ -305,7 +319,7 @@ Popup {
     property string baseStamp:""
     function followSource(p){
         if(!p?.source)return
-        if(!win.detached&&!finish())return
+        if(testing&&!win.detached&&!finish())return
         win.source(p)
         if(win.detached){if(pdfWindow.visibility===Window.Minimized)pdfWindow.showNormal();pdfWindow.raise();pdfWindow.requestActivate()}
     }
@@ -415,6 +429,8 @@ Popup {
             if(libraryPath===store.folder)releaseDraft()
             if(!pid&&!naming&&!reference)pid=store.created
             if(page)writing.persistState()
+            if(!testing&&page&&!naming&&!reference&&pid&&ai.configured&&prefs.autoLinkSuggest&&prefs.aiAutoLinkOnSave)
+                aiAutoLinkDebounce.restart()
             if(live){
                 clipRect=null;sourceLines=[]
                 baseStamp=stampFor(pid)

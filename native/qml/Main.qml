@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtCore
+import "OperatorMeta.js" as OpMeta
 
 ApplicationWindow {
     id: win
@@ -24,6 +25,7 @@ ApplicationWindow {
             pdfWindow.hide()
             if(visible&&dataSet.pdf?.path){manuscript=false;advanced=false;main.boardOnly=false}
         }
+        Qt.callLater(()=>{if(typeof aiSidebar!=="undefined"&&aiSidebar&&aiSidebar.clampToHost)aiSidebar.clampToHost()})
     }
     onVisibleChanged:if(ready&&!visible&&detached)detached=false
     Shortcut{sequence:"Ctrl+Shift+P";enabled:win.free&&!!win.dataSet.pdf?.path;onActivated:win.detached=!win.detached}
@@ -52,13 +54,16 @@ ApplicationWindow {
             e.accepted=false
             if(!exitQueue.visible)exitQueue.open()
         }
-        if(e.accepted!==false)for(const fw of fragmentWindows.slice()){
-            if(fw.ed&&fw.ed.visible)fw.ed.closeExternal()
-            if(fw.w)fw.w.close()
+        if(e.accepted!==false){
+            for(const fw of fragmentWindows.slice()){
+                if(fw.ed&&fw.ed.visible)fw.ed.closeExternal()
+                if(fw.w)fw.w.close()
+            }
+            if(typeof store.flushSync==="function")store.flushSync()
         }
     }
     Popup{
-        id:exitQueue;modal:true;focus:true;anchors.centerIn:parent;padding:20
+        id:exitQueue;modal:true;focus:true;anchors.centerIn:parent;padding:20;z:200
         width:Math.min(370,win.width-32);background:Paper{lift:true}
         contentItem:Column{spacing:16
             Text{width:parent.width;wrapMode:Text.Wrap;color:win.ink;text:"退出会停止尚未完成的识别。原图已保存，可以稍后重新识别。"}
@@ -77,6 +82,16 @@ ApplicationWindow {
     property var dataSet: store.view
     property bool dark: !testing && prefs.dark
     property bool reduced: reduceMotion||(!testing&&prefs.reduced)
+    function toArray(v){
+        if(!v)return []
+        if(Array.isArray(v))return v.slice()
+        if(typeof v.length==="number"){
+            const out=[]
+            for(let i=0;i<v.length;i++)out.push(v[i])
+            return out
+        }
+        return []
+    }
     property bool titlesOnly:false
     property bool stripView:false
     property int stripRevision:0
@@ -99,7 +114,7 @@ ApplicationWindow {
     function stripState(){
         if(testing||!dataSet)return null
         try{
-            const raw=views.value("strip-"+dataSet.id,"")
+            const raw=store.vaultState("strip-"+dataSet.id,"")
             const s=raw?JSON.parse(raw):null
             return s&&Array.isArray(s.order)?s:null
         }catch(e){return null}
@@ -152,7 +167,7 @@ ApplicationWindow {
         const rev=imgExpandRevision
         if(testing)return Object.create(null)
         try{
-            const raw=views.value("img-expand-v1","")
+            const raw=store.vaultState("img-expand-v1","")
             const obj=raw?JSON.parse(raw):null
             return obj&&typeof obj==="object"?obj:Object.create(null)
         }catch(e){return Object.create(null)}
@@ -166,7 +181,7 @@ ApplicationWindow {
         const m=Object.assign({},imgExpandMap())
         const k=String(asset)
         m[k]=!m[k]
-        views.setValue("img-expand-v1",JSON.stringify(m))
+        store.setVaultState("img-expand-v1",JSON.stringify(m))
         imgExpandRevision++
         return m[k]
     }
@@ -175,15 +190,20 @@ ApplicationWindow {
         const rev=imgPinRevision
         if(testing||!partId||!asset)return []
         try{
-            const raw=views.value(imagePinKey(partId,asset),"")
+            const raw=store.vaultState(imagePinKey(partId,asset),"")
             const arr=raw?JSON.parse(raw):[]
             return Array.isArray(arr)?arr:[]
         }catch(e){return []}
     }
     function saveImagePins(partId,asset,pins){
         if(testing||!partId||!asset)return
-        views.setValue(imagePinKey(partId,asset),JSON.stringify(Array.isArray(pins)?pins:[]))
+        store.setVaultState(imagePinKey(partId,asset),JSON.stringify(Array.isArray(pins)?pins:[]))
         imgPinRevision++
+        if(editor.visible&&editor.pid===partId)editor.baseStamp=editor.stampFor(partId)
+        for(let i=0;i<fragmentWindows.length;i++){
+            const ed=fragmentWindows[i]?.ed
+            if(ed&&ed.visible&&ed.pid===partId)ed.baseStamp=ed.stampFor(partId)
+        }
     }
     function openImageAnnotator(partId,rowIndex,asset,titleText,initialPins,syncCb){
         if(!asset)return
@@ -198,7 +218,7 @@ ApplicationWindow {
         const rev=favRevision
         if(testing)return []
         try{
-            const raw=views.value(dailyFavoritesKey(),"")
+            const raw=store.vaultState(dailyFavoritesKey(),"")
             const arr=raw?JSON.parse(raw):[]
             if(!Array.isArray(arr))return []
             return arr.slice().sort((a,b)=>String(b?.createdAt||"").localeCompare(String(a?.createdAt||"")))
@@ -245,12 +265,12 @@ ApplicationWindow {
             })
             added=true
         }
-        views.setValue(dailyFavoritesKey(),JSON.stringify(cur))
+        store.setVaultState(dailyFavoritesKey(),JSON.stringify(cur))
         favRevision++
         if(kind==="row"&&sourceLine>=0){
             const rf=rowFavorites(partId)
             const nextRf=added?(rf.includes(sourceLine)?rf:rf.concat([sourceLine])):rf.filter(x=>x!==sourceLine)
-            views.setValue(rowFavKey(partId),JSON.stringify(nextRf))
+            store.setVaultState(rowFavKey(partId),JSON.stringify(nextRf))
             rowFavRevision++
         }
         notify(added?"已加入今日收藏":"已取消收藏")
@@ -295,11 +315,13 @@ ApplicationWindow {
     function hidePinPreview(ownerItem){
         if(!ownerItem||pinPreview.owner===ownerItem)pinPreview.owner=null
     }
-    function showAutoLinkHint(targetTitle,ownerItem,pt){
+    function showAutoLinkHint(targetTitle,ownerItem,pt,source,reason){
         if(!targetTitle||!ownerItem){hideAutoLinkHint();return}
         const loc=ownerItem.mapToItem(win.contentItem,pt.x,pt.y)
         autoLinkHint.owner=ownerItem
         autoLinkHint.targetTitle=String(targetTitle)
+        autoLinkHint.isAi=(String(source||"")==="ai")
+        autoLinkHint.reasonText=String(reason||"")
         autoLinkHint.anchorPoint=loc
     }
     function hideAutoLinkHint(ownerItem){
@@ -330,7 +352,7 @@ ApplicationWindow {
         if(detached){pdfWindow.raise();pdfWindow.requestActivate();return}
         if(!solo&&reader.visible){hidePaper();return}
         advanced=false;manuscript=false;reading.quiet=false;main.boardOnly=false
-        reader.forceActiveFocus()
+        if(!editor.pageOpen)reader.forceActiveFocus()
     }
     function hidePaper(){
         if(mode===1)manuscript=true
@@ -357,14 +379,71 @@ ApplicationWindow {
     readonly property bool overlaySide: width<(manuscript?651:1100)
     property bool detached:false
     readonly property bool solo: reading.quiet||detached||advanced||manuscript||!dataSet.pdf?.path
-    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&dataSet.id!==fragmentDocId){fragmentDocId=dataSet.id;closeAllFragmentWindows(true)}if(ready&&pet.online)sendFocus.restart();restoreStudyMode()}
+    // ——— 滑出式长条重排抽屉 + 顺次快切（Alt+↑ / Alt+↓） ———
+    property bool stripDrawerOpen: false
+    property bool stripDrawerPinned: false
+    readonly property bool stripDrawerVisible: !testing && win.pdfSideBySide && !win.dataSet.concept && (stripDrawerOpen || stripDrawerPinned)
+    readonly property real stripPinnedWidth: (!testing && win.pdfSideBySide && !win.dataSet.concept && stripDrawerPinned) ? 272 : 0
+    Timer {
+        id: stripHoverOpenTimer; interval: 160
+        onTriggered: if (win.pdfSideBySide && !win.dataSet.concept) win.stripDrawerOpen = true
+    }
+    Timer {
+        id: stripHoverCloseTimer; interval: 260
+        onTriggered: if (!win.stripDrawerPinned && !(typeof strip !== "undefined" && strip && strip.dragging)) win.stripDrawerOpen = false
+    }
+    function stripOrderedCardIds() {
+        const items = win.dataSet.items || []
+        const byId = Object.create(null)
+        for (let i = 0; i < items.length; i++) {
+            const p = items[i]
+            if (p && p.id && !p.reference) byId[p.id] = p
+        }
+        const rank = win.stripRank()
+        const out = []
+        const seen = Object.create(null)
+        const rankedIds = Object.keys(rank).filter(id => !!byId[id])
+        rankedIds.sort((a, b) => rank[a] - rank[b])
+        for (let j = 0; j < rankedIds.length; j++) {
+            const id = rankedIds[j]
+            if (!seen[id]) { seen[id] = true; out.push(id) }
+        }
+        for (let k = 0; k < items.length; k++) {
+            const p = items[k]
+            if (p && p.id && !p.reference && !seen[p.id]) {
+                seen[p.id] = true; out.push(p.id)
+            }
+        }
+        return out
+    }
+    function stepStripFragment(delta) {
+        if (testing || !editor.pageOpen || editor.external) return
+        const ids = stripOrderedCardIds()
+        if (ids.length < 2) return
+        const curIdx = ids.indexOf(editor.pid)
+        let nextIdx = curIdx < 0 ? 0 : (curIdx + delta)
+        if (nextIdx < 0) nextIdx = ids.length - 1
+        else if (nextIdx >= ids.length) nextIdx = 0
+        const target = (win.dataSet.items || []).find(p => p && p.id === ids[nextIdx])
+        if (target) {
+            win.edit(target)
+            if (typeof strip !== "undefined" && strip) strip.selected = target.id
+            win.notify("已切换至 " + (nextIdx + 1) + "/" + ids.length + "：" + (target.title || "无标题"))
+        }
+    }
+    Shortcut { sequence: "Alt+Up"; enabled: !testing && editor.pageOpen && !editor.external && !editor.composing; onActivated: win.stepStripFragment(-1) }
+    Shortcut { sequence: "Alt+Down"; enabled: !testing && editor.pageOpen && !editor.external && !editor.composing; onActivated: win.stepStripFragment(1) }
+
+    onDataSetChanged:{if(ready)clearPreview();if(!dataSet.pdf?.path)detached=false;if(ready&&dataSet.id!==fragmentDocId){fragmentDocId=dataSet.id;openFragmentTabs=[];stripDrawerOpen=false;closeAllFragmentWindows(true)}if(ready&&pet.online)sendFocus.restart();restoreStudyMode()}
     Window{
         id:pdfWindow;title:"原文   "+(win.dataSet.pdf?.label||"")
         palette:win.palette
         objectName:"independentPdf"
         transientParent:null
         width:760;height:940
+        onVisibleChanged: if(visible)Qt.callLater(()=>win.syncWindowChrome(pdfWindow))
         Shortcut{sequence:"Ctrl+Shift+P";enabled:win.detached;onActivated:win.detached=false}
+        Shortcut{sequence:"Ctrl+Shift+A";enabled:win.detached&&!testing&&win.ready;onActivated:aiSidebar.expanded=!aiSidebar.expanded}
         Shortcut{sequence:"F11";enabled:pdfWindow.active&&!testing;onActivated:win.pdfPlacement.toggle()}
         Shortcut{sequence:"Ctrl+Return";enabled:win.detached&&win.free&&!!reader.selection;onActivated:reader.capture()}
         minimumWidth:360;minimumHeight:440;color:win.bed
@@ -404,6 +483,7 @@ ApplicationWindow {
     Settings {id:prefs; category:"reading"; property bool dark:false; property bool magnet:true;property bool reduced:false;property int rowRadius:2;property real spacingScale:1;property int writerWidth:540;property bool writerWide:false
         property int fontSize:14
         property bool defaultFold:false
+        property bool sidebarPinned:false
         property bool continuous:false
         property bool knowledgeTray:true
         property bool stripCompact:true
@@ -419,8 +499,51 @@ ApplicationWindow {
         property string sheetTemplates:"[]"
         property real doubtOrbX:-1
         property real doubtOrbY:-1
+        property real aiOrbX:-1
+        property real aiOrbY:-1
+        property string aiDockMode:"right"
+        property string aiEdgeSide:"right"
+        property real aiEdgeY:-1
+        property int aiWidth:400
+        property real aiFloatX:-1
+        property real aiFloatY:-1
+        property int aiFloatW:420
+        property int aiFloatH:580
+        property int aiTab:0
+        property bool aiIncludePdf:true
+        property string doubtDockMode:"right"
+        property string doubtEdgeSide:"right"
+        property real doubtEdgeY:-1
+        property int doubtWidth:340
+        property real doubtFloatX:-1
+        property real doubtFloatY:-1
+        property int doubtFloatW:350
+        property int doubtFloatH:460
+        property bool aiAutoLinkOnSave:true
+        property bool aiSmartSortEnabled:true
         property bool autoLinkSuggest:true
+        property real graphFisheyeStrength:0.32
+        property real graphMouseInfluence:0.20
     }
+    property string frontSidebar: "ai"
+    function claimDockSide(who, side) {
+        if (who === "ai" && doubtSidebar.expanded) {
+            doubtSidebar.expanded = false
+        } else if (who === "doubt" && aiSidebar.expanded) {
+            aiSidebar.expanded = false
+        }
+    }
+    readonly property bool pdfSideBySide: !testing && !detached && !solo && !narrow && editor.pageOpen
+    readonly property bool assistantCanDock: !testing && ready && (width - rail >= 780)
+    readonly property real pdfAiLeftInset: (!testing && detached && aiSidebar.expanded && aiSidebar.resolvedMode === "left") ? aiSidebar.effectiveDockWidth : 0
+    readonly property real pdfAiRightInset: (!testing && detached && aiSidebar.expanded && aiSidebar.resolvedMode === "right") ? aiSidebar.effectiveDockWidth : 0
+    readonly property real assistantLeftInset: !assistantCanDock ? 0 : (
+        (!detached && aiSidebar.expanded && aiSidebar.resolvedMode === "left") ? aiSidebar.effectiveDockWidth :
+        ((doubtSidebar.expanded && doubtSidebar.resolvedMode === "left") ? doubtSidebar.effectiveDockWidth : 0))
+    readonly property real assistantRightInset: !assistantCanDock ? 0 : (
+        (!detached && aiSidebar.expanded && aiSidebar.resolvedMode === "right") ? aiSidebar.effectiveDockWidth :
+        ((doubtSidebar.expanded && doubtSidebar.resolvedMode === "right") ? doubtSidebar.effectiveDockWidth : 0))
+    function openAiSettings(){optionsPage.tab=13;optionsPage.open()}
     // ——— 换行疑似双链检测（可扩展外部 API 钩子） ———
     property var autoLinkProvider:null
     function registerAutoLinkProvider(fn){
@@ -432,7 +555,7 @@ ApplicationWindow {
     function dismissedAutoLinks(pid){
         if(testing||!pid)return []
         try{
-            const raw=views.value(dismissedAutoLinksKey(pid),"")
+            const raw=store.vaultState(dismissedAutoLinksKey(pid),"")
             const arr=raw?JSON.parse(raw):[]
             return Array.isArray(arr)?arr:[]
         }catch(e){return []}
@@ -442,7 +565,7 @@ ApplicationWindow {
         const low=String(phrase).trim().toLowerCase()
         const cur=dismissedAutoLinks(pid)
         if(!cur.includes(low)){
-            views.setValue(dismissedAutoLinksKey(pid),JSON.stringify(cur.concat([low])))
+            store.setVaultState(dismissedAutoLinksKey(pid),JSON.stringify(cur.concat([low])))
         }
     }
     function singularPluralVariants(term){
@@ -586,13 +709,37 @@ ApplicationWindow {
         if(ok){doubtRevision++;notify("已消除疑问「"+item.phrase+"」")}
         return ok
     }
+    property int sheetTplRevision:0
+    function syncedToneAt(sceneX){
+        if(testing||!operatorScan||!operatorScan.active)return OpMeta.accent(ai.injectionTier,win.dark)
+        return Math.abs(sceneX-win.width*0.5)<=operatorScan.waveHalfSpan?operatorScan.nextTone:operatorScan.prevTone
+    }
+    function syncedLineAt(sceneX){
+        if(testing)return win.line
+        const scanning=operatorScan&&operatorScan.active
+        const tierAtX=scanning?(Math.abs(sceneX-win.width*0.5)<=operatorScan.waveHalfSpan?operatorScan.targetTier:operatorScan.prevTier):ai.injectionTier
+        if(tierAtX===0)return win.line
+        return Qt.tint(win.line,Qt.alpha(syncedToneAt(sceneX),win.dark?0.28:0.20))
+    }
     function readSheetTemplates(){
+        const rev=sheetTplRevision
         try{
-            const a=JSON.parse(prefs.sheetTemplates||"[]")
-            return Array.isArray(a)?a.filter(t=>t&&typeof t.name==="string").map(t=>({name:t.name,sheets:Array.isArray(t.sheets)?t.sheets.map(String):[]})):[]
+            const raw=store.vaultState("sheet-templates",prefs.sheetTemplates||"[]")
+            const a=JSON.parse(raw||"[]")
+            return Array.isArray(a)?a.filter(t=>t&&typeof t.name==="string").map(t=>({
+                name:t.name,
+                sheets:Array.isArray(t.sheets)?t.sheets.map(String):[],
+                persona:typeof t.persona==="string"?t.persona:"",
+                slotPrompts:(t.slotPrompts&&typeof t.slotPrompts==="object"&&!Array.isArray(t.slotPrompts))?t.slotPrompts:({})
+            })):[]
         }catch(e){return []}
     }
-    function writeSheetTemplates(list){prefs.sheetTemplates=JSON.stringify(Array.isArray(list)?list:[])}
+    function writeSheetTemplates(list){
+        const raw=JSON.stringify(Array.isArray(list)?list:[])
+        store.setVaultState("sheet-templates",raw)
+        prefs.sheetTemplates=raw
+        sheetTplRevision++
+    }
     readonly property var extensions:author.run("install",[prefs.extension])||({})
     property string openPanel:""
     onExtensionsChanged:if(!prefs.extension)openPanel=""
@@ -646,28 +793,103 @@ ApplicationWindow {
             placement=desktopWindows.attach(win,false)
             pdfPlacement=desktopWindows.attach(pdfWindow,true)
             placement.showOn(null)
-            folded=prefs.defaultFold;reader.continuous=prefs.continuous
+            folded=testing?prefs.defaultFold:(!prefs.sidebarPinned||prefs.defaultFold);reader.continuous=prefs.continuous
             store.autoPromote=prefs.autoFormula;store.avoidEdges=prefs.avoidEdges;store.backend=prefs.backend
             if(prefs.releasesAtStartup)services.check(prefs.preRelease,prefs.mirror)
         }
         restoreCanvas(dataSet.id);mode=savedMode(dataSet.id);restoreStudyMode();side.show(dataSet.concept,false);ready=true
+        Qt.callLater(win.syncAllWindowChromes)
         Qt.callLater(side.revealCurrent)
         Qt.callLater(()=>{editor.recover();if(wakeRequest.action&&win.free)study.wakeup(wakeRequest.action,wakeRequest)})
         if(!testing&&dataSet.docs&&dataSet.docs.some(d=>d.concept))Qt.callLater(()=>store.apply("migrateConcepts",{}))
     }
     onModeChanged:{if(ready&&pet.online)sendFocus.restart();if(ready&&!testing&&mode!==2)views.setValue(dataSet.id,mode);if(ready)inspector.close()}
     onReducedChanged:if(ready&&!testing)prefs.reduced=reduced
-    onDarkChanged: if(!testing)prefs.dark=dark
+    function syncWindowChrome(w){
+        if(testing||!w)return
+        const cap=win.dark?"#131313":"#fafaf8"
+        const txt=win.dark?"#f2f2f2":"#252826"
+        const brd=win.dark?"#262626":"#dedfd9"
+        desktopWindows.syncTitleBar(w,win.dark,cap,txt,brd)
+    }
+    function syncAllWindowChromes(){
+        if(testing)return
+        syncWindowChrome(win)
+        if(pdfWindow&&pdfWindow.visible)syncWindowChrome(pdfWindow)
+        if(typeof imageAnnotator!=="undefined"&&imageAnnotator&&imageAnnotator.visible)syncWindowChrome(imageAnnotator)
+        for(const fw of fragmentWindows)if(fw.w)syncWindowChrome(fw.w)
+    }
+    readonly property bool assistantDragging:(!testing)&&(((typeof aiSidebar!=="undefined"&&aiSidebar&&aiSidebar.draggingPanel)||(typeof doubtSidebar!=="undefined"&&doubtSidebar&&doubtSidebar.draggingPanel)))
+    function pointOverAssistant(scenePos){
+        if(testing||!scenePos)return false
+        if(typeof aiSidebar!=="undefined"&&aiSidebar&&aiSidebar.hitTestScene(scenePos))return true
+        if(typeof doubtSidebar!=="undefined"&&doubtSidebar&&doubtSidebar.hitTestScene(scenePos))return true
+        return false
+    }
+    onDarkChanged:{if(!testing){prefs.dark=dark;Qt.callLater(win.syncAllWindowChromes)}}
     onMagnetChanged: if(!testing)prefs.magnet=magnet
-    onOverlaySideChanged: drawer=false
+    onOverlaySideChanged: {drawer=false;sideHoverOpen=false}
     function math(latex,inline,tone){return "image://graphic/"+(inline?"inline/":"math/")+(tone||ink).toString().slice(-6)+"/"+encodeURIComponent(latex)}
     property bool keyboardRail:false
+    property bool sideHoverOpen:false
+    readonly property bool floatingSide:!testing&&(overlaySide||!prefs.sidebarPinned||(!solo&&!detached))
+    readonly property bool sideDrawerOpen:floatingSide&&(drawer||sideHoverOpen)
+    function scheduleSideClose(){
+        sideOpenTimer.stop()
+        if(!testing&&win.sideDrawerOpen&&!edgeHotspotHover.hovered&&!side.pointerInside&&!side.keepOpen)sideCloseTimer.restart()
+    }
+    function toggleSidebarPin(){
+        const next=!prefs.sidebarPinned
+        prefs.sidebarPinned=next
+        prefs.defaultFold=!next
+        sideOpenTimer.stop();sideCloseTimer.stop()
+        sideHoverOpen=false;drawer=false
+        folded=!next
+        if(next)notify("已固定左侧栏")
+        else notify("左侧栏已自动隐藏：移至最左边缘滑出")
+    }
+    Timer{
+        id:sideOpenTimer;interval:105
+        onTriggered:{
+            if(!testing&&win.floatingSide&&!sideDrawerOpen&&!win.canvasOverlayBlocking&&!board.dragging&&!board.wire&&!board.frameDrag&&!split.activeDrag&&!win.assistantDragging&&edgeHotspotHover.hovered){
+                sideHoverOpen=true
+            }
+        }
+    }
+    Timer{
+        id:sideCloseTimer;interval:280
+        onTriggered:{
+            if(!testing&&win.sideDrawerOpen&&!edgeHotspotHover.hovered&&!side.pointerInside&&!side.keepOpen){
+                side.clearSearchFocus()
+                sideHoverOpen=false
+                drawer=false
+            }
+        }
+    }
     function toggle(keyboard){
         if(reading.quiet)reading.quiet=false
         keyboardRail=!!keyboard
-        if(overlaySide)drawer=!drawer;else folded=!folded
-        if(drawer||(!overlaySide&&!folded))Qt.callLater(side.search)
-        else board.forceActiveFocus()
+        if(testing){
+            if(overlaySide)drawer=!drawer;else folded=!folded
+            if(drawer||(!overlaySide&&!folded))Qt.callLater(side.search)
+            else board.forceActiveFocus()
+            Qt.callLater(()=>keyboardRail=false)
+            return
+        }
+        sideOpenTimer.stop();sideCloseTimer.stop()
+        if(overlaySide){
+            drawer=false
+            sideHoverOpen=!sideHoverOpen
+        }
+        else if(prefs.sidebarPinned&&win.floatingSide){
+            if(sideHoverOpen||drawer){side.clearSearchFocus();sideHoverOpen=false;drawer=false}
+            else sideHoverOpen=true
+        }
+        else if(prefs.sidebarPinned){prefs.sidebarPinned=false;prefs.defaultFold=true;folded=true;sideHoverOpen=false;drawer=false}
+        else if(sideHoverOpen||drawer){side.clearSearchFocus();sideHoverOpen=false;drawer=false}
+        else sideHoverOpen=true
+        if((drawer||sideHoverOpen||(!floatingSide&&!folded))&&keyboardRail)Qt.callLater(side.search)
+        else if(!(drawer||sideHoverOpen||(!floatingSide&&!folded)))board.forceActiveFocus()
         Qt.callLater(()=>keyboardRail=false)
     }
     // A reload may keep the same path and document id. A queued gesture still
@@ -779,19 +1001,128 @@ ApplicationWindow {
             onVisibleChanged:if(!visible){
                 const entry=win.fragmentWindows.find(x=>x.w===fragWin)
                 if(entry&&!entry.closing){entry.closing=true;win.dropFragmentWindow(entry)}
+            }else{
+                Qt.callLater(()=>win.syncWindowChrome(fragWin))
             }
+            Component.onCompleted:Qt.callLater(()=>win.syncWindowChrome(fragWin))
             Editor{id:fragEditor;host:fragWin}
         }
     }
     function nextWriter(){
         afterPage(()=>{if(free)win.edit(null)})
     }
+    // ——— 多碎片标签页（默认主编辑器内标签切换，显式点「弹出独立窗」才新建独立窗口） ———
+    property var openFragmentTabs: []
+    function registerFragmentTab(part) {
+        if (testing || !part || !part.id) return
+        const id = String(part.id)
+        const docId = String(part.docId || dataSet.id || "")
+        const title = String(part.title || part.placementTitle || "无标题").trim() || "无标题"
+        const kind = String(part.kind || "text")
+        const next = openFragmentTabs.slice()
+        const idx = next.findIndex(t => t.id === id)
+        if (idx >= 0) {
+            next[idx] = { id: id, docId: docId, title: title, kind: kind }
+        } else {
+            next.push({ id: id, docId: docId, title: title, kind: kind })
+            if (next.length > 8) next.shift()
+        }
+        openFragmentTabs = next
+    }
+    function activateFragmentTab(tabId) {
+        if (!tabId) return
+        if (editor.pageOpen && editor.pid === tabId) return
+        const p = (dataSet.items || []).find(x => x.id === tabId)
+        if (p) {
+            editor.begin(p, p.kind || "text")
+            registerFragmentTab(p)
+        } else {
+            closeFragmentTab(tabId)
+        }
+    }
+    function closeFragmentTab(tabId) {
+        const next = openFragmentTabs.filter(t => t.id !== tabId)
+        openFragmentTabs = next
+        if (editor.pageOpen && editor.pid === tabId) {
+            if (next.length > 0) {
+                const target = next[next.length - 1]
+                const p = (dataSet.items || []).find(x => x.id === target.id)
+                if (p) editor.begin(p, p.kind || "text")
+                else editor.finish()
+            } else {
+                editor.finish()
+            }
+        }
+    }
+    function popoutFragment(part) {
+        if (testing || !part || !part.id) return false
+        if (editor.pageOpen && editor.pid === part.id) {
+            if (!editor.finish()) return false
+        }
+        return openFragmentWindow(part, part.kind || "text", null, "", null, { w: win, ed: editor }, null)
+    }
+
+    // ——— PDF 持久划词标注（类图注：相对坐标 + 原句 + 可编辑批注 + 颜色） ———
+    property int pdfAnnRevision: 0
+    function pdfAnnotationsMap() {
+        const rev = pdfAnnRevision
+        if (testing) return Object.create(null)
+        try {
+            const raw = store.vaultState("pdf-annotations-v1", "{}")
+            const obj = raw ? JSON.parse(raw) : null
+            return obj && typeof obj === "object" ? obj : Object.create(null)
+        } catch (e) { return Object.create(null) }
+    }
+    function pdfAnnotations(pdfPath, pageFilter) {
+        const rev = pdfAnnRevision
+        if (testing || !pdfPath) return []
+        const all = pdfAnnotationsMap()[String(pdfPath)]
+        if (!Array.isArray(all)) return []
+        if (pageFilter > 0) return all.filter(a => Number(a.page) === Number(pageFilter))
+        return all
+    }
+    function savePdfAnnotation(pdfPath, ann) {
+        if (testing || !pdfPath || !ann) return ""
+        const map = Object.assign({}, pdfAnnotationsMap())
+        const key = String(pdfPath)
+        const list = Array.isArray(map[key]) ? map[key].slice() : []
+        const id = String(ann.id || ("pa-" + Date.now() + "-" + Math.floor(Math.random() * 10000)))
+        const entry = {
+            id: id,
+            page: Number(ann.page || 1),
+            boxes: Array.isArray(ann.boxes) ? ann.boxes : (ann.rect ? [ann.rect] : []),
+            rect: ann.rect || [0, 0, 0, 0],
+            quote: String(ann.quote || "").slice(0, 400),
+            note: String(ann.note || "").slice(0, 500),
+            color: String(ann.color || "yellow"),
+            createdAt: ann.createdAt || new Date().toISOString()
+        }
+        const idx = list.findIndex(x => x && x.id === id)
+        if (idx >= 0) list[idx] = entry
+        else list.push(entry)
+        map[key] = list
+        store.setVaultState("pdf-annotations-v1", JSON.stringify(map))
+        pdfAnnRevision++
+        return id
+    }
+    function deletePdfAnnotation(pdfPath, annId) {
+        if (testing || !pdfPath || !annId) return false
+        const map = Object.assign({}, pdfAnnotationsMap())
+        const key = String(pdfPath)
+        const list = Array.isArray(map[key]) ? map[key].slice() : []
+        const next = list.filter(x => x && x.id !== annId)
+        if (next.length === list.length) return false
+        map[key] = next
+        store.setVaultState("pdf-annotations-v1", JSON.stringify(map))
+        pdfAnnRevision++
+        return true
+    }
+
     function edit(p,kind,rect,body,position,templateSheets){
         if(!navJumping&&navTrail.length)navTrail=[]
         hideSidePanels();catalog=false;favoritesOpen=false;toast.close()
-        if(!testing&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
-            const anchor=pinnedEditor()
-            if(anchor&&openFragmentWindow(p,kind,rect,body,position,anchor,templateSheets))return
+        if(!testing&&p&&p.id&&kind!=="document"&&kind!=="rename"&&!(p&&p.reference)){
+            registerFragmentTab(p)
         }
         editor.begin(p,kind||"text",rect,body,position,templateSheets)
     }
@@ -807,7 +1138,7 @@ ApplicationWindow {
         if(testing||!part||!part.id)return []
         let state=null
         try{
-            const raw=views.value("sheets-"+part.id,"")
+            const raw=store.vaultState("sheets-"+part.id,"")
             state=raw?JSON.parse(raw):null
         }catch(e){return []}
         if(!state||!state.on)return []
@@ -851,7 +1182,7 @@ ApplicationWindow {
     function rowFavorites(pid){
         if(testing||!pid)return []
         try{
-            const raw=views.value(rowFavKey(pid),"")
+            const raw=store.vaultState(rowFavKey(pid),"")
             const arr=raw?JSON.parse(raw):[]
             return Array.isArray(arr)?arr:[]
         }catch(e){return []}
@@ -929,7 +1260,7 @@ ApplicationWindow {
         const body=tpl.length?tpl.map(s=>"- "+s+"\n  - ").join("\n"):""
         if(!store.apply("create",{title:t,body:body,kind:k,color:"mint",tags:[],aliases:[],compareTargets:[]}))return false
         if(tpl.length&&store.created&&!testing){
-            views.setValue("sheets-"+store.created,JSON.stringify({on:true,tab:tpl[0]}))
+            store.setVaultState("sheets-"+store.created,JSON.stringify({on:true,tab:tpl[0]}))
         }
         notify("已创建「"+t+"」并建立双链")
         return true
@@ -962,7 +1293,19 @@ ApplicationWindow {
         if(!p.reference&&p.usage){notify("此碎片仍有 "+p.usage+" 处引用，请先移除引用");return}
         removal.target=p;removal.open()
     }
-    readonly property bool free:!searchPane.visible&&!draftShelf.visible&&!optionsPage.visible&&!study.visible&&!inspector.visible&&!filters.visible&&!board.modalOpen&&!drawer&&!conceptPage.editing&&!editor.visible&&fragmentWindows.length===0&&!formulaReview.visible&&!connection.visible&&!vaultPopup.visible&&!removal.visible&&!reader.searching&&!more.visible
+    readonly property bool canvasOverlayBlocking:
+        optionsPage.visible||searchPane.visible||draftShelf.visible||study.visible||
+        (typeof studyOverlay!=="undefined"&&studyOverlay.open)||
+        (typeof aiPermissions!=="undefined"&&aiPermissions.visible)||
+        (typeof templateWizard!=="undefined"&&templateWizard.visible)||
+        (typeof profileWizard!=="undefined"&&profileWizard.visible)||
+        inspector.visible||filters.visible||formulaReview.visible||
+        connection.visible||vaultPopup.visible||removal.visible||
+        more.visible||tierPop.visible||drawer||catalog||favoritesOpen
+    readonly property bool free:!searchPane.visible&&!draftShelf.visible&&!optionsPage.visible&&!study.visible&&!(typeof studyOverlay!=="undefined"&&studyOverlay.open)&&!(typeof aiPermissions!=="undefined"&&aiPermissions.visible)&&!(typeof templateWizard!=="undefined"&&templateWizard.visible)&&!(typeof profileWizard!=="undefined"&&profileWizard.visible)&&!inspector.visible&&!filters.visible&&!board.modalOpen&&!drawer&&!conceptPage.editing&&!editor.visible&&fragmentWindows.length===0&&!formulaReview.visible&&!connection.visible&&!vaultPopup.visible&&!removal.visible&&!reader.searching&&!more.visible
+    function openAiPermissions(){if(typeof aiPermissions!=="undefined"&&aiPermissions)aiPermissions.open()}
+    function openTemplateWizard(targetIdx){if(typeof templateWizard!=="undefined"&&templateWizard)templateWizard.start(targetIdx===undefined?-1:targetIdx)}
+    function openProfileWizard(){if(typeof profileWizard!=="undefined"&&profileWizard)profileWizard.start()}
     function conceptFor(url){
         let key=decodeURIComponent(url.slice(6)).split("#")
         let name=key[0].trim(),sheetName=key[1]?.trim()||name
@@ -1023,6 +1366,13 @@ ApplicationWindow {
         }
     }
     function openLink(url,sourceLine){
+        if(String(url||"").startsWith("pdfcite:")){
+            const hlId=Number(String(url).slice(8))
+            if(hlId>0&&typeof reader!=="undefined"&&reader&&reader.spotlightAiHighlight){
+                reader.spotlightAiHighlight(hlId,true,false)
+            }
+            return
+        }
         clearPreview()
         const sourceId=(editor.visible&&editor.pid)?editor.pid:(board.selected||"")
         const srcLine=(sourceLine!==undefined&&sourceLine>=0)?sourceLine:-1
@@ -1151,16 +1501,65 @@ ApplicationWindow {
     // Animate deliberate fold/unfold actions only. Monitor changes, F11 and
     // window resizes must use the new split immediately for painting and input.
     property real railReveal:folded||reading.quiet?0:1
-    readonly property real rail:overlaySide?0:railReveal*Math.max(218,Math.min(262,width*.148))
+    readonly property real rail:(testing?overlaySide:floatingSide)?0:railReveal*Math.max(218,Math.min(262,width*.148))
     Behavior on railReveal {enabled:!win.keyboardRail&&!win.reduced;NumberAnimation {duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
-    Rectangle {z:5;anchors.fill:parent;visible:drawer&&overlaySide;color:"#40131512";MouseArea{anchors.fill:parent;onClicked:drawer=false}}
-    ConceptCatalog{x:win.rail;width:parent.width-x;height:parent.height;visible:win.catalog;enabled:!win.drawer;z:4}
-    FavoritesView{x:win.rail;width:parent.width-x;height:parent.height;visible:win.favoritesOpen;enabled:!win.drawer;z:4}
+    Rectangle {z:67;anchors.fill:parent;visible:testing&&drawer&&overlaySide;color:"#40131512";MouseArea{anchors.fill:parent;onClicked:{drawer=false;sideHoverOpen=false}}}
+    ConceptCatalog{x:win.rail+win.assistantLeftInset;width:Math.max(1,parent.width-x-win.assistantRightInset);height:parent.height;visible:win.catalog;enabled:!win.drawer;z:4}
+    FavoritesView{x:win.rail+win.assistantLeftInset;width:Math.max(1,parent.width-x-win.assistantRightInset);height:parent.height;visible:win.favoritesOpen;enabled:!win.drawer;z:4}
+    // Left-edge hotspot & minimal Tessera handle for auto-hide floating library sidebar
+    Item {
+        id:sideEdgeTrigger
+        parent:testing?win.contentItem:Overlay.overlay
+        x:0;y:0;width:12;height:parent.height;z:56
+        visible:!testing&&win.floatingSide&&!win.sideDrawerOpen&&!reading.quiet&&!win.canvasOverlayBlocking
+        HoverHandler{
+            id:edgeHotspotHover
+            onHoveredChanged:{
+                if(hovered&&!board.dragging&&!board.wire&&!board.frameDrag&&!split.activeDrag&&!win.assistantDragging){
+                    sideCloseTimer.stop();sideOpenTimer.restart()
+                }else{
+                    sideOpenTimer.stop();win.scheduleSideClose()
+                }
+            }
+        }
+        MouseArea{
+            anchors.fill:parent
+            acceptedButtons:Qt.LeftButton
+            cursorShape:Qt.PointingHandCursor
+            onClicked:{
+                sideCloseTimer.stop()
+                sideOpenTimer.stop()
+                win.sideHoverOpen=true
+            }
+        }
+        Rectangle{
+            x:0;y:0;width:1;height:parent.height
+            color:win.accent
+            opacity:edgeHotspotHover.hovered?0.42:0.0
+            Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:160;easing.type:Easing.OutCubic}}
+        }
+        Rectangle{
+            x:0
+            y:Math.max(win.bar+32,Math.min(parent.height-96,parent.height*0.38))
+            width:edgeHotspotHover.hovered?5:3
+            height:edgeHotspotHover.hovered?56:40
+            radius:3
+            color:edgeHotspotHover.hovered?win.accent:Qt.alpha(win.muted,win.dark?0.34:0.38)
+            opacity:edgeHotspotHover.hovered?0.92:0.78
+            Behavior on width{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
+            Behavior on height{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
+            Behavior on opacity{enabled:!win.reduced;NumberAnimation{duration:150;easing.type:Easing.OutCubic}}
+        }
+    }
     Library {
-        id: side; z:6;height:parent.height;width:win.overlaySide?238:Math.max(218,Math.min(262,win.width*.148))
-        x: win.overlaySide?(win.drawer?0:-width):win.rail-width
-        enabled:!editor.visible&&(win.overlaySide?win.drawer:!win.folded)
-        Behavior on x {enabled:win.overlaySide&&!win.keyboardRail&&!win.reduced; NumberAnimation{duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
+        id: side
+        parent:(!testing&&win.floatingSide)?Overlay.overlay:win.contentItem
+        z:(!testing&&win.floatingSide)?57:6
+        height:parent.height
+        width:win.overlaySide?238:Math.max(228,Math.min(264,win.width*.152))
+        x:(testing?win.overlaySide:win.floatingSide)?((testing?win.drawer:win.sideDrawerOpen)?0:-width):win.rail-width
+        enabled:(!editor.visible||editor.pageOpen)&&((testing?win.overlaySide:win.floatingSide)?(testing?win.drawer:win.sideDrawerOpen):!win.folded)
+        Behavior on x {enabled:(testing?win.overlaySide:win.floatingSide)&&!win.keyboardRail&&!win.reduced; NumberAnimation{duration:195;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
     }
     Item {
         id: main
@@ -1169,17 +1568,18 @@ ApplicationWindow {
         onStackedChanged:boardOnly=false
         y:stacked&&boardOnly?-reader.height:0
         Behavior on y{enabled:main.stacked&&!win.reduced;NumberAnimation{duration:185;easing.type:Easing.BezierSpline;easing.bezierCurve:win.ease}}
-        x:win.rail;width:parent.width-x-win.dockWidth;height:parent.height;enabled:!win.catalog&&!win.favoritesOpen&&!(win.drawer&&win.overlaySide)
+        x:win.rail+win.assistantLeftInset;width:Math.max(1,parent.width-x-win.dockWidth-win.assistantRightInset);height:parent.height;enabled:!win.catalog&&!win.favoritesOpen&&!(win.drawer&&win.overlaySide)
         Reader {
             id:reader
             parent:win.detached?pdfWindow.contentItem:main
-            visible:win.detached||(!editor.pageOpen&&!win.solo)
-            width:win.detached?pdfWindow.width:win.narrow?main.width:Math.round((main.width-1)*win.ratio)
+            visible:win.detached||((!testing||!editor.pageOpen)&&!win.solo)
+            x:win.detached?win.pdfAiLeftInset:0
+            width:win.detached?Math.max(200,pdfWindow.width-win.pdfAiLeftInset-win.pdfAiRightInset):win.narrow?main.width:Math.round((main.width-1)*win.ratio)
             height:win.detached?pdfWindow.height:win.narrow?Math.max(340,Math.min(main.height*.88,900,win.bar+24+(width-24)*1.414)):main.height
         }
         Rectangle {
-            visible:!editor.pageOpen&&!win.solo&&!win.narrow
-            width:1;x:reader.width;height:main.height;color:win.line;z:4
+            visible:(!testing||!editor.pageOpen)&&!win.solo&&!win.narrow
+            width:1;x:reader.width;height:main.height;color:win.syncedLineAt(main.x+reader.width);z:4
             Rectangle{width:4;height:34;anchors.centerIn:parent;radius:2;color:split.containsMouse?win.accent:win.muted;opacity:.48}
             MouseArea {
                 id:split
@@ -1187,10 +1587,12 @@ ApplicationWindow {
                 property real prev
                 property real start
                 property bool activeDrag:false
+                readonly property real minRatio:testing?.4:.18
+                readonly property real maxRatio:testing?.6:.68
                 width:10;height:parent.height;anchors.centerIn:parent
                 cursorShape:Qt.SplitHCursor;hoverEnabled:true;activeFocusOnTab:true
                 onPressed: mouse=>{forceActiveFocus();activeDrag=true;prev=win.ratio;start=mapToItem(main,mouse.x,0).x}
-                onPositionChanged: mouse=>{if(activeDrag)win.ratio=Math.max(.4,Math.min(.6,prev+(mapToItem(main,mouse.x,0).x-start)/main.width))}
+                onPositionChanged: mouse=>{if(activeDrag)win.ratio=Math.max(minRatio,Math.min(maxRatio,prev+(mapToItem(main,mouse.x,0).x-start)/main.width))}
                 onReleased:activeDrag=false
                 onCanceled:{if(activeDrag)win.ratio=prev;activeDrag=false}
                 onDoubleClicked:{win.ratio=.491;activeDrag=false}
@@ -1198,20 +1600,23 @@ ApplicationWindow {
                 preventStealing:true
                 Keys.onPressed: event=>{
                     if(event.key===Qt.Key_Escape && activeDrag){win.ratio=prev;activeDrag=false}
-                    if(event.key===Qt.Key_Home)win.ratio=.4
-                    if(event.key===Qt.Key_End)win.ratio=.6
+                    if(event.key===Qt.Key_Home)win.ratio=minRatio
+                    if(event.key===Qt.Key_End)win.ratio=maxRatio
                     if(event.key===Qt.Key_Left||event.key===Qt.Key_Right)
-                        win.ratio=Math.max(.4,Math.min(.6,win.ratio+(event.key===Qt.Key_Left?-1:1)*(event.modifiers&Qt.ShiftModifier?.05:.01)))
+                        win.ratio=Math.max(minRatio,Math.min(maxRatio,win.ratio+(event.key===Qt.Key_Left?-1:1)*(event.modifiers&Qt.ShiftModifier?.05:.01)))
                 }
             }
         }
         Item {
             id: right
-            x:editor.pageOpen||win.solo||win.narrow?0:reader.width+1;y:main.stacked?reader.height:0
+            x:(testing&&editor.pageOpen)||win.solo||win.narrow?0:reader.width+1;y:main.stacked?reader.height:0
             width:parent.width-x;height:main.stacked?parent.height:parent.height-y
             Rectangle {
                 width:parent.width;height:win.bar;color:editor.pageOpen&&win.dark?"#242424":win.tools
-                Rectangle{anchors.bottom:parent.bottom;width:parent.width;height:1;color:win.line}
+                Rectangle{
+                    anchors.bottom:parent.bottom;width:parent.width;height:1
+                    color:win.syncedLineAt(right.x+right.width)
+                }
                 Row {
                     id:leading;anchors.verticalCenter:parent.verticalCenter;x:width>0?10:0;visible:win.solo&&!editor.pageOpen
                     // 可用标题宽度：不与居中页签/右侧工具重叠（窄宽度下省略号截断）。
@@ -1255,25 +1660,6 @@ ApplicationWindow {
                 Row {
                     anchors.verticalCenter:parent.verticalCenter;anchors.right:parent.right;anchors.rightMargin:tabs.tight?8:18;spacing:6
 
-                    Rectangle {
-                        id:studySwitch;objectName:"studyModeSwitch"
-                        visible:win.mode===0&&!editor.pageOpen&&right.width>690
-                        height:30;radius:15;color:win.dark?"#242424":"#e9eae6"
-                        anchors.verticalCenter:parent.verticalCenter
-                        width:studyRow.width+4
-                        Row{id:studyRow;anchors.centerIn:parent;spacing:0
-                            Tool{objectName:"studyStem";width:86;height:26;text:"∑ 理科推导";size:12;inset:8
-                                Accessible.checked:win.studyMode==="stem"
-                                tint:win.studyMode==="stem"?"white":win.muted
-                                fill:win.studyMode==="stem"?(win.dark?"#345e99":"#315f56"):"transparent"
-                                onClicked:win.setStudyMode("stem")}
-                            Tool{objectName:"studyHumanities";width:86;height:26;text:"❖ 文科脉络";size:12;inset:8
-                                Accessible.checked:win.studyMode==="humanities"
-                                tint:win.studyMode==="humanities"?"white":win.muted
-                                fill:win.studyMode==="humanities"?(win.dark?"#345e99":"#315f56"):"transparent"
-                                onClicked:win.setStudyMode("humanities")}
-                        }
-                    }
                     Repeater{model:win.extensions.toolbar||[]
                         Tool{visible:right.width>780;text:modelData.title;onClicked:win.invoke("toolbar",modelData.id)}
                     }
@@ -1299,7 +1685,121 @@ ApplicationWindow {
                     Tool{objectName:"readNotes";visible:!editor.pageOpen&&win.article&&!reading.quiet&&right.width>670;symbol:"margin";hint:reading.notes?"隐藏旁注":"显示旁注";tint:reading.notes?win.link:win.muted;onClicked:reading.notes=!reading.notes}
                     Tool{objectName:"pageExport";visible:!editor.pageOpen&&win.article&&right.width>830;symbol:"export";hint:"导出文档";onClicked:exportDialog.open()}
                     Tool{objectName:"readFocus";visible:!editor.pageOpen&&win.article&&(right.width>930||reading.quiet);symbol:"fit";hint:reading.quiet?"退出专注阅读":"专注阅读";tint:reading.quiet?win.accent:win.muted;onClicked:reading.quiet=!reading.quiet}
-                    Rectangle{visible:editor.pageOpen;width:6;height:6;radius:3;y:13;color:store.stale?"#db8e62":win.accent}
+                    Rectangle{
+                        id:tierCapsule
+                        objectName:"aiTierCapsule"
+                        visible:!testing&&win.ready
+                        height:28;radius:14
+                        width:tierCapRow.implicitWidth+18
+                        anchors.verticalCenter:parent.verticalCenter
+                        readonly property color liveTone:win.syncedToneAt(win.width-60)
+                        color:tierPop.visible?Qt.alpha(liveTone,win.dark?0.18:0.12):(tierHover.hovered?Qt.alpha(liveTone,win.dark?0.12:0.07):win.soft)
+                        border.width:1
+                        border.color:tierPop.visible||ai.busy?liveTone:(tierHover.hovered?Qt.alpha(liveTone,0.55):win.syncedLineAt(win.width-60))
+                        Behavior on color{enabled:!win.reduced;ColorAnimation{duration:140}}
+                        Behavior on border.color{enabled:!win.reduced;ColorAnimation{duration:140}}
+                        Rectangle{
+                            anchors.fill:parent;anchors.margins:-1;radius:parent.radius+1
+                            color:"transparent";border.width:1;border.color:tierCapsule.liveTone
+                            visible:ai.busy&&!win.reduced
+                            SequentialAnimation on opacity{
+                                running:ai.busy&&!win.reduced;loops:Animation.Infinite
+                                NumberAnimation{from:0.75;to:0.12;duration:720;easing.type:Easing.InOutSine}
+                                NumberAnimation{from:0.12;to:0.75;duration:720;easing.type:Easing.InOutSine}
+                            }
+                        }
+                        Row{
+                            id:tierCapRow;anchors.centerIn:parent;spacing:6
+                            OperatorEmblem{
+                                size:16;tier:ai.injectionTier
+                                strokeColor:ai.injectionTier===0?win.muted:tierCapsule.liveTone
+                                anchors.verticalCenter:parent.verticalCenter
+                            }
+                            Text{
+                                visible:right.width>=520
+                                text:OpMeta.info(ai.injectionTier).name
+                                font.pixelSize:11;font.weight:Font.DemiBold;font.letterSpacing:0.4
+                                color:ai.injectionTier===0?win.muted:tierCapsule.liveTone
+                                anchors.verticalCenter:parent.verticalCenter
+                                textFormat:Text.PlainText
+                            }
+                            // 4 枚 45° 微菱形刻度点（替代手机信号格）
+                            Row{
+                                anchors.verticalCenter:parent.verticalCenter;spacing:4
+                                Repeater{
+                                    model:[1,2,3,4]
+                                    Rectangle{
+                                        width:4.5;height:4.5;rotation:45
+                                        anchors.verticalCenter:parent.verticalCenter
+                                        color:ai.injectionTier>=modelData?tierCapsule.liveTone:"transparent"
+                                        border.width:1
+                                        border.color:ai.injectionTier>=modelData?tierCapsule.liveTone:Qt.alpha(win.muted,0.42)
+                                    }
+                                }
+                            }
+                        }
+                        MouseArea{
+                            anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                            onClicked:tierPop.visible?tierPop.close():tierPop.open()
+                        }
+                        ToolTip.visible:tierHover.hovered&&!tierPop.visible;ToolTip.delay:220
+                        ToolTip.text:"AI 介入等级："+OpMeta.info(ai.injectionTier).name+" · "+OpMeta.info(ai.injectionTier).zhRole+"\n今日 Token："+ai.todayTotalTokens
+                        HoverHandler{id:tierHover}
+                    }
+                    Tool {
+                        id: topAiToggle
+                        objectName: "topAiToggle"
+                        visible: !testing
+                        width: 28; height: 28; inset: 5; steady: true
+                        symbol: "star"
+                        tint: aiSidebar.expanded ? win.accent : win.muted
+                        fill: aiSidebar.expanded ? (win.dark ? "#1e324d" : Qt.alpha(win.accent, 0.14)) : "transparent"
+                        hint: aiSidebar.expanded ? "收起 AI 助手 (Ctrl+Shift+A)" : "展开 AI 助手 (Ctrl+Shift+A)"
+                        onClicked: {
+                            const next = !aiSidebar.expanded
+                            if (next) {
+                                if (!win.detached) { doubtSidebar.expanded = false; win.frontSidebar = "ai" }
+                                else { pdfWindow.raise(); pdfWindow.requestActivate() }
+                            }
+                            aiSidebar.expanded = next
+                        }
+                        Rectangle {
+                            visible: aiSidebar.pendingProposalCount > 0 && !aiSidebar.expanded
+                            width: 7; height: 7; radius: 4; color: "#f59e0b"
+                            anchors.right: parent.right; anchors.top: parent.top
+                            anchors.rightMargin: 2; anchors.topMargin: 2
+                        }
+                    }
+                    Tool {
+                        id: topDoubtToggle
+                        objectName: "topDoubtToggle"
+                        visible: !testing
+                        height: 28; size: 11; inset: 6; steady: true
+                        text: doubtSidebar.items.length > 0 ? ("? " + doubtSidebar.items.length) : "?"
+                        tint: doubtSidebar.expanded ? (win.dark ? "#fbbf24" : "#b45309") : (doubtSidebar.items.length > 0 ? (win.dark ? "#fbbf24" : "#b45309") : win.muted)
+                        fill: doubtSidebar.expanded ? (win.dark ? "#422c0c" : "#fef3c7") : "transparent"
+                        hint: doubtSidebar.expanded ? "收起疑似概念列表" : ("疑似概念 (??) · " + doubtSidebar.items.length + " 条")
+                        onClicked: {
+                            const next = !doubtSidebar.expanded
+                            if (next) { aiSidebar.expanded = false; win.frontSidebar = "doubt" }
+                            doubtSidebar.expanded = next
+                        }
+                    }
+                    Rectangle{
+                        id:saveDot
+                        visible:editor.pageOpen;width:6;height:6;radius:3;y:13
+                        color:store.stale?"#db8e62":store.pendingSaves>0?"#3b82f6":win.accent
+                        ToolTip.visible:saveDotHover.hovered;ToolTip.delay:180
+                        ToolTip.text:store.stale?"文件已在外部修改":store.pendingSaves>0?"正在后台保存…":"已同步"
+                        HoverHandler{id:saveDotHover}
+                        SequentialAnimation on opacity{
+                            running:store.pendingSaves>0&&!win.reduced
+                            loops:Animation.Infinite
+                            NumberAnimation{from:1.0;to:0.28;duration:420;easing.type:Easing.InOutSine}
+                            NumberAnimation{from:0.28;to:1.0;duration:420;easing.type:Easing.InOutSine}
+                        }
+                        onVisibleChanged:if(store.pendingSaves===0)opacity=1.0
+                    }
                     Tool {objectName:"more";symbol:"dots";hint:"更多";onClicked:if(!editor.pageOpen||editor.finish())more.open()
                         FolioMenu {
                             id:more;objectName:"pageOptions";x:parent.width-width;y:36
@@ -1352,7 +1852,15 @@ ApplicationWindow {
             }
             readonly property bool historySide:win.mode===2&&win.advanced&&width>810&&!editor.pageOpen&&!timeline.expanded&&!timeline.chosen
             Board {id:board;objectName:"board";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0)-(right.historySide?timeline.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:(win.mode===0&&(!win.stripView||win.dataSet.concept))||right.historySide;enabled:win.mode===0&&(!win.stripView||win.dataSet.concept)}
-            Strip {id:strip;objectName:"strip";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===0&&win.stripView&&!win.dataSet.concept;enabled:win.mode===0&&win.stripView&&!win.dataSet.concept}
+            Strip {
+                id:strip;objectName:"strip"
+                parent:win.stripDrawerVisible?stripDrawerSlot:right
+                y:win.stripDrawerVisible?0:win.bar
+                width:win.stripDrawerVisible?stripDrawerSlot.width:Math.max(1,right.width-(editor.docked?editor.width:0))
+                height:win.stripDrawerVisible?stripDrawerSlot.height:(right.height-y-(editor.pageOpen?26:0))
+                visible:win.stripDrawerVisible||(win.mode===0&&win.stripView&&!win.dataSet.concept)
+                enabled:visible
+            }
             Reading {id:reading;objectName:"article";y:win.bar;width:Math.max(1,parent.width-(editor.docked?editor.width:0));height:parent.height-y-(editor.pageOpen?26:0);visible:win.mode===1&&!win.dataSet.concept}
             Timeline {id:timeline;aside:right.historySide;y:win.bar;width:aside?290:parent.width;x:parent.width-width;height:parent.height-y;visible:win.mode===2}
             ConceptPage{id:conceptPage;objectName:"conceptPage";y:win.bar;width:parent.width;height:parent.height-y;visible:testing&&win.mode===1&&win.dataSet.concept}
@@ -1371,7 +1879,7 @@ ApplicationWindow {
         }
     }
     Popup {
-        id:removal;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent;property var target:null
+        id:removal;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent;z:200;property var target:null
         width:Math.min(440,win.width-36);padding:22;background:Paper{lift:true}
         onOpened:cancelRemoval.forceActiveFocus()
         contentItem:Column{
@@ -1389,12 +1897,158 @@ ApplicationWindow {
             }
         }
     }
+    OperatorScanOverlay{id:operatorScan}
+    Connections{
+        target:ai
+        function onTierChanged(tier,prevTier){
+            if(!testing&&win.ready&&tier!==prevTier)operatorScan.trigger(tier,prevTier)
+        }
+        function onAgentUiAction(action,payload){
+            if(testing||!win.ready)return
+            if(action==="open_study_quiz"){
+                const fmt=String(payload.formatPref||"mixed")
+                const cnt=Math.max(1,Math.min(10,Number(payload.count||4)))
+                const mode=String(payload.mode||"doc")
+                const pid=String(payload.partId||"")
+                const did=String(payload.docId||win.dataSet.id)
+                study.quizFormatPref=fmt
+                study.reviewSubTab=2
+                study.quizLoading=true
+                study.quizFinished=false
+                study.quizIdx=0
+                study.activeQuiz=null
+                study.quizStates=({})
+                study.lastGrade=null
+                study.socraticPrompt=""
+                if(payload.fullscreen!==false){
+                    studyOverlay.open=true
+                }else{
+                    study.openTab(0)
+                }
+                ai.generateStudyQuiz(mode,pid,did,cnt,fmt)
+                win.notify("已进入全屏出题界面，正在生成 "+cnt+" 道题目…")
+            }else if(action==="navigate_to_fragment"){
+                const pid=String(payload.partId||"")
+                const did=String(payload.docId||win.dataSet.id)
+                const sh=String(payload.sheetTitle||"")
+                if(pid){
+                    win.openFragmentAt(did,pid,-1)
+                    if(sh)Qt.callLater(()=>{if(typeof editor!=="undefined"&&editor&&editor.openSheetKey)editor.openSheetKey(sh)})
+                }
+            }
+        }
+    }
+    Popup{
+        id:tierPop
+        parent:Overlay.overlay;z:960;padding:8
+        width:Math.min(340,win.width-24)
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:{
+            const pt=tierCapsule.mapToItem(win.contentItem,tierCapsule.width-width,tierCapsule.height+8)
+            x=Math.max(10,Math.min(win.width-width-10,pt.x))
+            y=Math.max(10,Math.min(win.height-height-10,pt.y))
+        }
+        background:Rectangle{
+            radius:11;color:win.surface;border.width:1;border.color:win.line
+            Shade{blur:24;rise:7;strength:win.dark?.38:.15}
+        }
+        contentItem:Column{
+            spacing:4
+            RowLayout{
+                x:6;width:parent.width-12;height:26
+                Text{text:"AI 介入等级";font.pixelSize:12;font.bold:true;color:win.ink;Layout.fillWidth:true}
+                Text{text:"今日 "+ai.todayTotalTokens+" tok";font.pixelSize:11;color:win.muted;textFormat:Text.PlainText}
+            }
+            Repeater{
+                model:OpMeta.TIERS
+                Rectangle{
+                    width:parent.width;height:50;radius:8
+                    readonly property bool selected:ai.injectionTier===modelData.tier
+                    readonly property color tone:OpMeta.accent(modelData.tier,win.dark)
+                    color:selected?Qt.alpha(tone,win.dark?0.16:0.09):(rowArea.containsMouse?win.soft:"transparent")
+                    border.width:selected?1:0
+                    border.color:Qt.alpha(tone,0.48)
+                    Rectangle{
+                        visible:selected
+                        x:3;anchors.verticalCenter:parent.verticalCenter
+                        width:3;height:26;radius:1.5;color:tone
+                    }
+                    RowLayout{
+                        anchors.fill:parent;anchors.leftMargin:11;anchors.rightMargin:11;spacing:10
+                        OperatorEmblem{
+                            Layout.preferredWidth:22;Layout.preferredHeight:22
+                            size:22;tier:modelData.tier;strokeColor:selected||rowArea.containsMouse?tone:win.muted
+                            scale:rowArea.containsMouse&&!win.reduced?1.12:1.0
+                            Behavior on scale{enabled:!win.reduced;NumberAnimation{duration:140;easing.type:Easing.OutCubic}}
+                        }
+                        Column{
+                            Layout.fillWidth:true;spacing:2
+                            Row{
+                                spacing:6
+                                Text{text:modelData.name;font.pixelSize:12;font.bold:true;font.letterSpacing:0.3;color:win.ink;textFormat:Text.PlainText}
+                                Text{text:modelData.zhRole;font.pixelSize:11;color:selected?tone:win.muted;textFormat:Text.PlainText}
+                            }
+                            Text{width:parent.width;elide:Text.ElideRight;text:modelData.shortDesc;font.pixelSize:10;color:win.muted;textFormat:Text.PlainText}
+                        }
+                        Item{
+                            Layout.preferredWidth:34;Layout.preferredHeight:14
+                            Text{
+                                visible:modelData.tier===0
+                                anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter
+                                text:"OFF";font.pixelSize:9;font.bold:true;font.letterSpacing:0.8;color:selected?tone:win.muted
+                            }
+                            Row{
+                                visible:modelData.tier>0
+                                anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;spacing:4
+                                Repeater{
+                                    model:modelData.tier
+                                    Rectangle{
+                                        width:4.5;height:4.5;rotation:45
+                                        color:selected?tone:Qt.alpha(tone,0.65)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MouseArea{
+                        id:rowArea;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
+                        onClicked:{
+                            tierPop.close()
+                            ai.injectionTier=modelData.tier
+                        }
+                    }
+                }
+            }
+            Item{width:parent.width;height:5
+                Rectangle{width:parent.width;height:1;anchors.bottom:parent.bottom;color:win.line}
+            }
+            RowLayout{
+                x:6;width:parent.width-10
+                Text{Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:10;color:win.muted
+                    text:"高档位包含低档全部能力 · 所有写回须核对且可 Ctrl+Z 撤回"}
+                Tool{size:11;height:22;inset:6;text:"配置";tint:win.accent;onClicked:{tierPop.close();win.openAiSettings()}}
+            }
+        }
+    }
     DraftShelf{id:draftShelf}
-    DoubtOrb{id:doubtOrb}
+    AiSidebar{id:aiSidebar}
+    DoubtSidebar{id:doubtSidebar}
+    Shortcut{sequence:"Ctrl+Shift+A";enabled:!testing&&win.ready;onActivated:aiSidebar.expanded=!aiSidebar.expanded}
     Preferences{id:optionsPage}
+    AiPermissionsDialog{id:aiPermissions}
+    SheetTemplateWizard{id:templateWizard}
+    AiProfileWizard{id:profileWizard}
+    SheetRefactorDialog{id:sheetRefactorDialog}
+    Connections{
+        target:ai
+        function onSheetRefactorProposed(plan){
+            if(typeof sheetRefactorDialog!=="undefined"&&sheetRefactorDialog)sheetRefactorDialog.openPlan(plan)
+        }
+    }
     Shortcut{sequence:"Ctrl+,";enabled:win.free;onActivated:optionsPage.open()}
     SearchPanel{id:searchPane}
     Study{id:study}
+    StudyQuizOverlay{id:studyOverlay}
     Shortcut{sequence:"Ctrl+Shift+L";enabled:win.free;onActivated:study.openTab(0)}
     Paper{
         visible:win.free&&(study.running||!!study.reminder||!!pet.request||study.awaiting)
@@ -1409,17 +2063,99 @@ ApplicationWindow {
     }
     Connections{target:pet;function onChanged(){if(pet.online)sendFocus.restart()}}
     Timer{id:sendFocus;interval:500;onTriggered:if(pet.online)pet.event("context.focus",{documentId:win.dataSet.id,documentTitle:win.dataSet.title,vaultName:store.folder.split("/").pop(),viewMode:win.mode===1?"reading":"canvas"})}
+    // 编辑器左缘 14px 悬停/点击触发条（滑出长条重排抽屉，挂载于 Overlay.overlay 避免被 Editor Popup 遮挡）
+    Item {
+        id: stripEdgeTrigger
+        parent: Overlay.overlay
+        z: 54
+        visible: !testing && win.pdfSideBySide && !win.dataSet.concept && !win.stripDrawerVisible
+        x: win.rail + win.assistantLeftInset + reader.width + 1
+        y: win.bar
+        width: 14
+        height: Math.max(20, win.height - win.bar - 26)
+        HoverHandler {
+            id: stripEdgeHover
+            onHoveredChanged: {
+                if (hovered) { stripHoverCloseTimer.stop(); stripHoverOpenTimer.restart() }
+                else stripHoverOpenTimer.stop()
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                stripHoverCloseTimer.stop()
+                stripHoverOpenTimer.stop()
+                win.stripDrawerOpen = true
+            }
+        }
+        Rectangle {
+            anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+            width: stripEdgeHover.hovered ? 4 : 2; height: 64; radius: 2
+            color: stripEdgeHover.hovered ? win.accent : win.muted
+            opacity: stripEdgeHover.hovered ? 0.85 : 0.28
+        }
+    }
+    // 滑出式长条重排抽屉容器（挂载于 Overlay.overlay 高于 Editor Popup、低于 AI/疑问侧栏）
+    Rectangle {
+        id: stripDrawerHost
+        objectName: "stripDrawerHost"
+        parent: Overlay.overlay
+        z: 55
+        visible: win.stripDrawerVisible
+        x: win.rail + win.assistantLeftInset + reader.width + 1
+        y: win.bar
+        width: 272
+        height: Math.max(40, win.height - win.bar - 26)
+        color: win.canvas
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: e => e.accepted = true }
+        HoverHandler {
+            blocking: true
+            onHoveredChanged: {
+                if (hovered) stripHoverCloseTimer.stop()
+                else if (!win.stripDrawerPinned) stripHoverCloseTimer.restart()
+            }
+        }
+        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: win.writerLine; z: 5 }
+        Shade { visible: !win.stripDrawerPinned; blur: 20; rise: 4; strength: win.dark ? 0.34 : 0.14 }
+        Rectangle {
+            width: parent.width; height: 30; color: win.tools; z: 4
+            RowLayout {
+                anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 6; spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: "长条重排 · " + (win.dataSet.items || []).filter(p => p && !p.reference).length
+                    font.pixelSize: 11; font.bold: true; color: win.ink; textFormat: Text.PlainText
+                }
+                Tool {
+                    width: 24; height: 22; inset: 4; steady: true; symbol: "pin"
+                    tint: win.stripDrawerPinned ? win.accent : win.muted
+                    fill: win.stripDrawerPinned ? Qt.alpha(win.accent, 0.16) : "transparent"
+                    hint: win.stripDrawerPinned ? "取消固定（改为悬停滑出）" : "固定长条抽屉在编辑器左侧"
+                    onClicked: win.stripDrawerPinned = !win.stripDrawerPinned
+                }
+                Tool {
+                    width: 24; height: 22; inset: 4; steady: true; symbol: "close"; tint: win.muted
+                    hint: "收起长条抽屉"
+                    onClicked: { win.stripDrawerPinned = false; win.stripDrawerOpen = false }
+                }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: win.writerLine }
+        }
+        Item { id: stripDrawerSlot; anchors.fill: parent; anchors.topMargin: 30; clip: true }
+    }
     Rectangle{
-        visible:editor.pageOpen;anchors.bottom:parent.bottom;anchors.right:parent.right
-        width:parent.width-win.rail;height:26;color:win.dark?"#242424":win.tools
+        visible:editor.pageOpen;anchors.bottom:parent.bottom;x:win.rail+win.assistantLeftInset+(win.pdfSideBySide?(reader.width+1+win.stripPinnedWidth):0)
+        width:Math.max(1,parent.width-x-win.assistantRightInset);height:26;color:win.dark?"#242424":win.tools
         Rectangle{width:parent.width;height:1;color:win.writerLine}
         Text{anchors.right:parent.right;anchors.rightMargin:18;anchors.verticalCenter:parent.verticalCenter
-            text:editor.hoverLine>=0?"关联第 "+(editor.hoverLine+1)+" 行":store.stale?"源文件有变动":editor.recovered?"待核对草稿":editor.snapshot()!==editor.initial?"正在编辑":"本地工作区";font.pixelSize:11;color:win.writerMuted}
+            text:editor.hoverLine>=0?"关联第 "+(editor.hoverLine+1)+" 行":store.pendingSaves>0?"正在后台保存…":store.stale?"源文件有变动":editor.recovered?"待核对草稿":editor.snapshot()!==editor.initial?"正在编辑":"本地工作区";font.pixelSize:11;color:store.pendingSaves>0?win.accent:win.writerMuted}
     }
     Editor {id:editor}
     Connections{
         target:editor
-        function onVisibleChanged(){if(!editor.visible&&!win.navJumping&&win.navTrail.length)win.navTrail=[]}
+        function onVisibleChanged(){if(!editor.visible){win.stripDrawerOpen=false;if(!win.navJumping&&win.navTrail.length)win.navTrail=[]}}
     }
     FormulaPeek{id:comparison}
     function changeFormula(id,aid,value){
@@ -1431,7 +2167,7 @@ ApplicationWindow {
     Binding {target:gateway;property:"editing";value:editor.visible||fragmentWindows.length>0||conceptPage.editing||formulaReview.visible||inspector.dirty||!!(board.dragging||board.frameDrag||board.wire)}
     Popup {
         id:formulaReview
-        parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:24
+        parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;padding:24;z:200
         width:Math.min(win.width-30,640)
         property string key:""
         closePolicy:dirty?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
@@ -1494,7 +2230,7 @@ ApplicationWindow {
         }
     }
     Popup {
-        id:connection;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent
+        id:connection;modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent;z:200
         width:Math.min(500,win.width-36);padding:24
         background:Paper{lift:true}
         contentItem:Column {
@@ -1593,6 +2329,8 @@ ApplicationWindow {
         id:autoLinkHint;objectName:"autoLinkHint";parent:Overlay.overlay;z:1002
         property Item owner:null
         property string targetTitle:""
+        property bool isAi:false
+        property string reasonText:""
         property point anchorPoint
         x:Math.max(8,Math.min(win.width-width-8,anchorPoint.x-12))
         y:Math.max(8,Math.min(win.height-height-8,anchorPoint.y>height+24?anchorPoint.y-height-16:anchorPoint.y+22))
@@ -1602,9 +2340,13 @@ ApplicationWindow {
         Text{
             id:alHintText
             anchors.centerIn:parent
-            text:autoLinkHint.targetTitle.startsWith("图注：")?autoLinkHint.targetTitle:("疑似双链 → 「"+autoLinkHint.targetTitle+"」 · 左键建立 / 右键忽略")
+            text:autoLinkHint.targetTitle.startsWith("图注：")
+                ?autoLinkHint.targetTitle
+                :(autoLinkHint.isAi
+                    ?("AI 语义双链 → 「"+autoLinkHint.targetTitle+"」"+(autoLinkHint.reasonText?("（"+autoLinkHint.reasonText+"）"):"")+" · 左键建立 / 右键忽略")
+                    :("疑似双链 → 「"+autoLinkHint.targetTitle+"」 · 左键建立 / 右键忽略"))
             font.pixelSize:11
-            color:win.dark?"#fed7aa":"#9a3412"
+            color:autoLinkHint.isAi?(win.dark?"#c7d2fe":"#3730a3"):(win.dark?"#fed7aa":"#9a3412")
             textFormat:Text.PlainText
         }
     }

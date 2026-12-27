@@ -36,6 +36,8 @@ Popup{
     onModeChanged:checkpoint()
     onClosed:proofSlot.end(true)
     property bool discard:false
+    property bool aiBusy:false
+    property var aiResult:null
     property var drag:null
     property var hoverSpot:null
     property point pointer:Qt.point(0,0)
@@ -51,16 +53,22 @@ Popup{
     Settings{id:preferences;category:store.profile+"/derivation";property string json:""}
     readonly property bool configuring:settings.visible
     function configure(){
-        try{if(!testing&&preferences.json)config=author.run("sanitizeConfig",[JSON.parse(preferences.json)])}catch(e){}
+        try{
+            const raw=testing?"":store.vaultState("derivation-json","")
+            if(raw)config=author.run("sanitizeConfig",[JSON.parse(raw)])
+        }catch(e){}
         settings.start()
     }
     function begin(i,rows,style,autoChild){
-        try{if(!testing&&preferences.json)config=author.run("sanitizeConfig",[JSON.parse(preferences.json)])}catch(e){}
+        try{
+            const raw=testing?"":store.vaultState("derivation-json","")
+            if(raw)config=author.run("sanitizeConfig",[JSON.parse(raw)])
+        }catch(e){}
         let list=JSON.parse(JSON.stringify(rows))
         if(autoChild&&list.length===2&&!list[1].data.latex)
             list[1].data.latex=author.run("buildContinuationLatex",[list[0].data.latex])
         rootIndex=i;count=rows.length;mode=style;past=[];future=[];discard=false
-        drag=null;hoverSpot=null;steps=list.map(enrich)
+        drag=null;hoverSpot=null;aiBusy=false;aiResult=null;steps=list.map(enrich)
         open();choose(autoChild?1:0,true);initial=snapshot()
     }
     function enrich(s){
@@ -244,6 +252,42 @@ Popup{
             text:proof.drag?(proof.drag.copy||proof.hoverSpot&&proof.hoverSpot.row!==proof.drag.row?"复制   ":"移动   ")+proof.drag.raw:""
         }
     }
+    Connections{
+        target:ai
+        function onFormulaAssistReady(res){
+            if(!proof.visible)return
+            proof.aiBusy=false
+            proof.aiResult=res
+            proofAiSweep.pulse()
+        }
+        function onAiFailed(msg){
+            if(!proof.visible||!proof.aiBusy)return
+            proof.aiBusy=false
+            proof.feedback=msg||"AI 推导辅助失败"
+        }
+    }
+    function runAiAssist(kind){
+        if(!ai.configured){win.openAiSettings();return}
+        if(proof.aiBusy||!proof.steps.length)return
+        proof.aiBusy=true
+        proof.aiResult=null
+        const lxs=proof.steps.map(s=>String(s.data.latex||""))
+        const nts=proof.steps.map(s=>String(s.data.note||""))
+        const title=(typeof editor!=="undefined"&&editor&&editor.pageOpen&&editor.titleField)?editor.titleField.text:""
+        const body=(typeof writing!=="undefined"&&writing&&writing.body)?String(writing.body):""
+        ai.assistFormulaDerivation(kind,lxs,nts,proof.active,proof.mode,title,body)
+    }
+    function applyAiStep(){
+        if(!proof.aiResult||!proof.aiResult.nextLatex)return
+        proof.remember()
+        const ins=Math.min(proof.steps.length,proof.active+1)
+        const list=proof.steps.slice()
+        list.splice(ins,0,proof.enrich({data:{latex:String(proof.aiResult.nextLatex),note:String(proof.aiResult.note||""),done:false},row:-1,frame:null}))
+        proof.steps=list
+        proof.choose(ins,false)
+        proof.aiResult=null
+        proofAiSweep.pulse()
+    }
     Timer{id:validate;interval:190;onTriggered:if(proof.visible)proof.diagnostics=author.run("validate",[source.text])||""}
     Shortcut{sequence:"Ctrl+S";enabled:proof.visible&&!settings.visible;onActivated:if(proof.accept())writer.saveRequested()}
     Shortcut{sequence:"Escape";enabled:proof.visible&&!settings.visible&&!assist.visible&&!source.inputMethodComposing&&!note.inputMethodComposing;onActivated:proof.cancel()}
@@ -258,11 +302,13 @@ Popup{
                 onClicked:{proof.remember();proof.mode=proof.mode==="one-sided"?"two-sided":"one-sided";proof.result=null}}
             Tool{objectName:"proofSettings";text:"设置";onClicked:settings.start()}
         }
-        Flickable{
-            id:scroll;clip:true;Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:60
-            contentHeight:sheet.height;contentWidth:Math.max(width,sheet.implicitWidth)
-            boundsBehavior:Flickable.StopAtBounds;ScrollBar.vertical:ScrollBar{}
-            ScrollBar.horizontal:ScrollBar{}
+        Item{
+            Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:60
+            Flickable{
+                id:scroll;anchors.fill:parent;clip:true
+                contentHeight:sheet.height;contentWidth:Math.max(width,sheet.implicitWidth)
+                boundsBehavior:Flickable.StopAtBounds;ScrollBar.vertical:ScrollBar{}
+                ScrollBar.horizontal:ScrollBar{}
             Column{
                 id:sheet;spacing:6
                 Repeater{
@@ -316,6 +362,47 @@ Popup{
                             Text{visible:!!step.value.note;text:step.value.note||"";color:win.muted;textFormat:Text.PlainText;elide:Text.ElideRight;width:Math.max(100,scroll.width-80)}
                         }
                     }
+                }
+            }
+            }
+            AiSweepEffect{
+                id:proofAiSweep
+                anchors.fill:parent
+                active:proof.aiBusy
+                orientation:"vertical"
+                badgeText:proof.aiBusy?"✦ AI 正在推演公式…":""
+            }
+        }
+        Rectangle{
+            visible:!!proof.aiResult
+            Layout.fillWidth:true
+            implicitHeight:aiCol.implicitHeight+16
+            Layout.preferredHeight:implicitHeight
+            radius:8
+            color:win.dark?"#1b2330":"#f4f7fc"
+            border.width:1
+            border.color:Qt.alpha(win.accent,0.45)
+            Column{
+                id:aiCol;x:12;y:8;width:parent.width-24;spacing:6
+                RowLayout{width:parent.width;spacing:6
+                    Text{
+                        Layout.fillWidth:true
+                        font.pixelSize:12;font.bold:true
+                        color:proof.aiResult?.mode==="check"?(proof.aiResult?.isEquivalent?(win.dark?"#4ade80":"#15803d"):(win.dark?"#fbbf24":"#b45309")):win.accent
+                        text:proof.aiResult?.mode==="check"?(proof.aiResult?.isEquivalent?"✦ AI 核查：推导等价":"✦ AI 核查：发现潜在问题"):"✦ AI 推荐下一步"
+                        textFormat:Text.PlainText
+                    }
+                    Tool{visible:!!proof.aiResult?.nextLatex;height:24;size:11;inset:9;steady:true;text:"采纳并续推";fill:win.accent;tint:"#ffffff";onClicked:proof.applyAiStep()}
+                    Tool{height:24;size:11;inset:8;steady:true;text:"忽略";tint:win.muted;onClicked:proof.aiResult=null}
+                }
+                Text{visible:!!proof.aiResult?.explanation;width:parent.width;wrapMode:Text.Wrap;font.pixelSize:12;color:win.ink;text:String(proof.aiResult?.explanation||"");textFormat:Text.PlainText}
+                Repeater{
+                    model:win.toArray(proof.aiResult?.issues)
+                    Text{width:aiCol.width;wrapMode:Text.Wrap;font.pixelSize:11;color:win.dark?"#fca5a5":"#b91c1c";text:"• "+String(modelData);textFormat:Text.PlainText}
+                }
+                RowLayout{visible:!!proof.aiResult?.nextLatex;width:parent.width;spacing:8
+                    Image{visible:!!proof.aiResult?.nextLatex;source:visible?win.math(String(proof.aiResult.nextLatex)):"";mipmap:true;fillMode:Image.PreserveAspectFit;Layout.maximumHeight:36;Layout.maximumWidth:260}
+                    Text{Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:11;color:win.muted;text:String(proof.aiResult?.nextLatex||"")+(proof.aiResult?.note?("  // "+proof.aiResult.note):"");textFormat:Text.PlainText}
                 }
             }
         }
@@ -392,6 +479,22 @@ Popup{
             Layout.fillWidth:true
             Tool{objectName:"verifyStep";text:"校验";onClicked:proof.result=proof.check()}
             Tool{objectName:"addStep";text:"续推";onClicked:proof.append(true)}
+            Tool{
+                visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("formula_assist"))
+                steady:true;size:11;height:28;inset:9
+                enabled:!proof.aiBusy
+                text:proof.aiBusy?"推演中…":"✦ AI 下一步"
+                fill:Qt.alpha(win.accent,win.dark?0.16:0.10);tint:win.accent
+                onClicked:proof.runAiAssist("next")
+            }
+            Tool{
+                visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("formula_assist"))
+                steady:true;size:11;height:28;inset:9
+                enabled:!proof.aiBusy
+                text:"✦ AI 核查"
+                tint:win.muted
+                onClicked:proof.runAiAssist("check")
+            }
             Item{Layout.fillWidth:true}
             Tool{text:proof.discard?"放弃修改":"取消";onClicked:proof.cancel()}
             Tool{text:"写回正文";hint:"写回正文";objectName:"acceptProof";tint:win.accent;fill:win.hover;onClicked:proof.accept()}

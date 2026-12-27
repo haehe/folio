@@ -20,7 +20,7 @@ ColumnLayout {
     function startPage(focus){
         outline=true
         if(!testing&&typeof editPopup!=="undefined"&&editPopup&&editPopup.pid){
-            const raw=views.value("sheets-"+editPopup.pid,"")
+            const raw=store.vaultState("sheets-"+editPopup.pid,"")
             let state=null
             try{state=raw?JSON.parse(raw):null}catch(e){state=null}
             sheets=!!(state&&state.on)
@@ -32,7 +32,7 @@ ColumnLayout {
         if(testing||!pageMode||!outline)return
         if(tree&&tree.persistFolds)tree.persistFolds()
         if(typeof editPopup!=="undefined"&&editPopup&&editPopup.pid)
-            views.setValue("sheets-"+editPopup.pid,JSON.stringify({on:sheets,tab:sheetKey}))
+            store.setVaultState("sheets-"+editPopup.pid,JSON.stringify({on:sheets,tab:sheetKey}))
     }
     function setSheet(key){
         if(!outline)return
@@ -41,6 +41,26 @@ ColumnLayout {
         tree.afterSheetChange()
     }
     function scanAutoLinks(){if(outline&&tree&&tree.scanVisibleRowsAutoLinks)tree.scanVisibleRowsAutoLinks()}
+    function clearAutoLinks(){if(outline&&tree&&tree.clearAutoLinks)tree.clearAutoLinks()}
+    function triggerUnifiedAutoLinks(forceAi){if(outline&&tree&&tree.triggerUnifiedAutoLinks)tree.triggerUnifiedAutoLinks(forceAi)}
+    readonly property var aiSuggestions: outline&&tree?tree.aiSuggestions:[]
+    readonly property bool aiLinkPending: outline&&tree?tree.manualAiLinkPending:false
+    property alias aiBarOpen: tree.aiBarOpen
+    function requestManualAiLinks(){if(outline&&tree&&tree.requestManualAiLinks)tree.requestManualAiLinks()}
+    function applyAiSuggestion(sug){if(outline&&tree&&tree.applyAiSuggestion)tree.applyAiSuggestion(sug)}
+    function applyAllAiSuggestions(){if(outline&&tree&&tree.applyAllAiSuggestions)tree.applyAllAiSuggestions()}
+    function dismissAiSuggestion(sug){if(outline&&tree&&tree.dismissAiSuggestion)tree.dismissAiSuggestion(sug)}
+    function jumpToAiSuggestion(sug){if(outline&&tree&&tree.jumpToAiSuggestion)tree.jumpToAiSuggestion(sug)}
+    function insertMarkdown(mdText){
+        const text=String(mdText||"")
+        if(!text.trim())return false
+        if(outline&&tree&&tree.insertMarkdownText)return tree.insertMarkdownText(text)
+        const pos=raw.cursorPosition
+        const before=raw.text.slice(0,pos)
+        const prefix=before&&!/\n$/.test(before)?"\n":""
+        raw.insert(pos,prefix+text+"\n")
+        return true
+    }
     function focusSheetForLine(lineIdx){
         if(!outline||!tree||lineIdx<0)return
         if(sheets){

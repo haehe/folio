@@ -9,6 +9,16 @@
 #include <QPointer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <QColor>
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 // All positions are relative to *one* screen's availableGeometry(). On Windows
 // the screen origins are native desktop offsets, its extents are DIPs. Never
@@ -183,6 +193,44 @@ class Desktop : public QObject {
 public:
     Q_INVOKABLE QObject *attach(QWindow *window,bool reader){
         return new WindowPlacement(window,reader?"pdf":"main",reader?QSize(760,940):QSize(1480,950));
+    }
+    // Sync native Windows 10/11 titlebar chrome with app dark/light mode via dynamic dwmapi.dll lookup.
+    Q_INVOKABLE void syncTitleBar(QWindow *window,
+                                  bool dark,
+                                  const QColor &captionColor = QColor(),
+                                  const QColor &textColor = QColor(),
+                                  const QColor &borderColor = QColor()) const {
+#ifdef Q_OS_WIN
+        if(!window)return;
+        HWND hwnd=reinterpret_cast<HWND>(window->winId());
+        if(!hwnd)return;
+        using DwmSetAttrFn=HRESULT (WINAPI *)(HWND,DWORD,LPCVOID,DWORD);
+        static DwmSetAttrFn fn=[]() -> DwmSetAttrFn {
+            HMODULE mod=LoadLibraryW(L"dwmapi.dll");
+            if(!mod)return nullptr;
+            return reinterpret_cast<DwmSetAttrFn>(GetProcAddress(mod,"DwmSetWindowAttribute"));
+        }();
+        if(!fn)return;
+        const BOOL useDark=dark?TRUE:FALSE;
+        constexpr DWORD kDarkMode=20;
+        constexpr DWORD kDarkModeLegacy=19;
+        if(FAILED(fn(hwnd,kDarkMode,&useDark,sizeof(useDark)))){
+            fn(hwnd,kDarkModeLegacy,&useDark,sizeof(useDark));
+        }
+        auto applyColor=[&](DWORD attr,const QColor &c){
+            if(!c.isValid())return;
+            const COLORREF cr=RGB(c.red(),c.green(),c.blue());
+            fn(hwnd,attr,&cr,sizeof(cr));
+        };
+        constexpr DWORD kBorderColor=34;
+        constexpr DWORD kCaptionColor=35;
+        constexpr DWORD kTextColor=36;
+        applyColor(kCaptionColor,captionColor);
+        applyColor(kTextColor,textColor);
+        applyColor(kBorderColor,borderColor);
+#else
+        Q_UNUSED(window);Q_UNUSED(dark);Q_UNUSED(captionColor);Q_UNUSED(textColor);Q_UNUSED(borderColor);
+#endif
     }
     // 多碎片窗口：把新窗口放到锚点窗口左侧（同一屏幕可用区域内），并在遇到已打开窗口时继续向左错开。
     Q_INVOKABLE QVariantMap fragmentLeft(QWindow *anchor,qreal width,qreal height,qreal gap,QVariantList taken){

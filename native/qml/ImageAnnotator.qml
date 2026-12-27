@@ -21,6 +21,7 @@ Window {
 
     property real zoom: 1.0
     property string editingPinId: ""
+    property string selectedPinId: ""
     property string hoveredPinId: ""
     property bool initialFitDone: false
 
@@ -37,13 +38,15 @@ Window {
             text: String(p.text || "")
         })) : []
         editingPinId = ""
+        selectedPinId = ""
         hoveredPinId = ""
         initialFitDone = false
         show()
         raise()
         requestActivate()
-        Qt.callLater(fitToView)
+        Qt.callLater(() => { if (win.syncWindowChrome) win.syncWindowChrome(annotator); fitToView() })
     }
+    onVisibleChanged: if (visible && win.syncWindowChrome) Qt.callLater(() => win.syncWindowChrome(annotator))
 
     function fitToView() {
         if (!img.implicitWidth || !img.implicitHeight) return
@@ -94,12 +97,26 @@ Window {
         persistPins()
     }
 
+    function deletePinById(id) {
+        if (!id) return
+        pins = pins.filter(p => p.id !== id)
+        if (editingPinId === id) editingPinId = ""
+        if (selectedPinId === id) selectedPinId = ""
+        if (hoveredPinId === id) hoveredPinId = ""
+        persistPins()
+    }
+
+    function movePinById(id, rx, ry) {
+        if (!id) return
+        const nx = Math.max(0.01, Math.min(0.99, Number(rx)))
+        const ny = Math.max(0.01, Math.min(0.99, Number(ry)))
+        pins = pins.map(p => p.id === id ? ({ id: p.id, x: nx, y: ny, text: p.text }) : p)
+        persistPins()
+    }
+
     function deleteEditingPin() {
         if (!editingPinId) return
-        const id = editingPinId
-        pins = pins.filter(p => p.id !== id)
-        editingPinId = ""
-        persistPins()
+        deletePinById(editingPinId)
     }
 
     function cancelEditingPin() {
@@ -108,8 +125,15 @@ Window {
         const cur = pins.find(p => p.id === id)
         if (cur && !String(cur.text || "").trim()) {
             pins = pins.filter(p => p.id !== id)
+            if (selectedPinId === id) selectedPinId = ""
         }
         editingPinId = ""
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Delete, "Backspace"]
+        enabled: annotator.visible && !!annotator.selectedPinId && !annotator.editingPinId && !noteInput.activeFocus
+        onActivated: annotator.deletePinById(annotator.selectedPinId)
     }
 
     onClosing: close => {
@@ -142,7 +166,7 @@ Window {
             }
             Text {
                 visible: annotator.width >= 760
-                text: "双击图片添加笔记点 · 悬停查看 · 点击编辑"
+                text: "双击空白添加 · 左键拖动 · 双击编辑 · 右键选中可删除"
                 font.pixelSize: 11
                 color: win.muted
                 textFormat: Text.PlainText
@@ -210,29 +234,45 @@ Window {
             // 双击图片空白处新建半透明白色脉动笔记点
             MouseArea {
                 anchors.fill: parent
-                acceptedButtons: Qt.LeftButton
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: {
+                    annotator.selectedPinId = ""
                     if (annotator.editingPinId) annotator.cancelEditingPin()
                 }
                 onDoubleClicked: m => {
+                    if (m.button !== Qt.LeftButton) return
                     if (img.width <= 0 || img.height <= 0) return
                     annotator.addPinAt(m.x / img.width, m.y / img.height)
                 }
             }
 
-            // 笔记点标记（半透明白色缓慢脉动）
+            // 笔记点标记（左键拖动、双击编辑、右键选中/删除）
             Repeater {
                 id: pinRep
                 model: annotator.pins
                 Item {
                     id: pinItem
                     property var pin: modelData
+                    property bool dragging: false
+                    property real dragRx: 0
+                    property real dragRy: 0
                     readonly property bool isEditing: annotator.editingPinId === pin.id
-                    readonly property bool isHovered: pinMouse.containsMouse || annotator.hoveredPinId === pin.id
-                    x: Math.round(pin.x * img.width - 13)
-                    y: Math.round(pin.y * img.height - 13)
+                    readonly property bool isSelected: annotator.selectedPinId === pin.id
+                    readonly property bool isHovered: !dragging && (pinMouse.containsMouse || annotator.hoveredPinId === pin.id)
+                    x: Math.round((dragging ? dragRx : pin.x) * img.width - 13)
+                    y: Math.round((dragging ? dragRy : pin.y) * img.height - 13)
                     width: 26; height: 26
-                    z: isEditing ? 30 : isHovered ? 20 : 5
+                    z: dragging ? 35 : isEditing ? 30 : isSelected ? 25 : isHovered ? 20 : 5
+
+                    // 选中态外环
+                    Rectangle {
+                        visible: pinItem.isSelected && !pinItem.isEditing
+                        anchors.centerIn: parent
+                        width: 26; height: 26; radius: 13
+                        color: Qt.rgba(0.94, 0.27, 0.27, 0.22)
+                        border.width: 2
+                        border.color: "#ef4444"
+                    }
 
                     // 外圈柔和脉动光晕（亮底和暗底都清晰显眼）
                     Rectangle {
@@ -243,7 +283,7 @@ Window {
                         border.width: 1.5
                         border.color: "#3b82f6"
                         SequentialAnimation {
-                            running: annotator.visible && !win.reduced && !pinItem.isEditing
+                            running: annotator.visible && !win.reduced && !pinItem.isEditing && !pinItem.dragging
                             loops: Animation.Infinite
                             ParallelAnimation {
                                 NumberAnimation { target: pulseRing; property: "scale"; from: 0.92; to: 1.38; duration: 1100; easing.type: Easing.InOutSine }
@@ -256,23 +296,74 @@ Window {
                         }
                     }
 
-                    // 中心高亮蓝点 + 白色描边
+                    // 中心高亮蓝点 + 白色描边（选中态切为醒目红色描边）
                     Rectangle {
                         anchors.centerIn: parent
                         width: 12; height: 12; radius: 6
-                        color: isEditing ? "#2563eb" : "#3b82f6"
+                        color: isEditing ? "#2563eb" : (isSelected ? "#1d4ed8" : "#3b82f6")
                         border.width: 2
-                        border.color: "white"
+                        border.color: isSelected ? "#fef08a" : "white"
                     }
 
                     MouseArea {
                         id: pinMouse
                         anchors.fill: parent
                         hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
+                        preventStealing: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: pinItem.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        property real startStageX: 0
+                        property real startStageY: 0
+                        property real origRx: 0
+                        property real origRy: 0
                         onEntered: annotator.hoveredPinId = pinItem.pin.id
                         onExited: if (annotator.hoveredPinId === pinItem.pin.id) annotator.hoveredPinId = ""
-                        onClicked: annotator.editPin(pinItem.pin)
+                        onPressed: m => {
+                            if (m.button === Qt.RightButton) {
+                                annotator.selectedPinId = pinItem.pin.id
+                                if (annotator.editingPinId && annotator.editingPinId !== pinItem.pin.id) {
+                                    annotator.cancelEditingPin()
+                                }
+                                pinContextMenu.openFor(pinItem.pin, pinItem, m.x, m.y)
+                                return
+                            }
+                            if (m.button === Qt.LeftButton) {
+                                annotator.selectedPinId = pinItem.pin.id
+                                const p = mapToItem(imgStage, m.x, m.y)
+                                startStageX = p.x
+                                startStageY = p.y
+                                origRx = pinItem.pin.x
+                                origRy = pinItem.pin.y
+                                pinItem.dragRx = origRx
+                                pinItem.dragRy = origRy
+                                pinItem.dragging = false
+                            }
+                        }
+                        onPositionChanged: m => {
+                            if (!(m.buttons & Qt.LeftButton)) return
+                            const p = mapToItem(imgStage, m.x, m.y)
+                            const dx = p.x - startStageX
+                            const dy = p.y - startStageY
+                            if (!pinItem.dragging && Math.hypot(dx, dy) < 4) return
+                            pinItem.dragging = true
+                            pinItem.dragRx = Math.max(0.01, Math.min(0.99, origRx + dx / Math.max(1, img.width)))
+                            pinItem.dragRy = Math.max(0.01, Math.min(0.99, origRy + dy / Math.max(1, img.height)))
+                        }
+                        onReleased: m => {
+                            if (m.button === Qt.LeftButton && pinItem.dragging) {
+                                const rx = pinItem.dragRx
+                                const ry = pinItem.dragRy
+                                pinItem.dragging = false
+                                annotator.movePinById(pinItem.pin.id, rx, ry)
+                            }
+                        }
+                        onCanceled: pinItem.dragging = false
+                        onDoubleClicked: m => {
+                            if (m.button === Qt.LeftButton) {
+                                pinItem.dragging = false
+                                annotator.editPin(pinItem.pin)
+                            }
+                        }
                     }
 
                     // 悬停查看笔记气泡（与正文一致的 Content 富文本/公式/双链格式）
@@ -362,6 +453,49 @@ Window {
                         Item { width: Math.max(0, parent.width - 156); height: 1 }
                         Tool { height: 26; size: 11; inset: 8; text: "删除"; tint: "#ef4444"; onClicked: annotator.deleteEditingPin() }
                     }
+                }
+            }
+        }
+    }
+
+    // 右键图注点快捷菜单（编辑 / 删除）
+    Popup {
+        id: pinContextMenu
+        parent: annotator.contentItem
+        width: 146
+        padding: 5
+        z: 200
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Paper { lift: true }
+        property var targetPin: null
+
+        function openFor(pin, anchorItem, mx, my) {
+            if (!pin || !anchorItem) return
+            targetPin = pin
+            const pt = anchorItem.mapToItem(annotator.contentItem, mx, my)
+            x = Math.max(8, Math.min(annotator.width - width - 8, pt.x + 4))
+            y = Math.max(8, Math.min(annotator.height - 80, pt.y + 4))
+            open()
+        }
+
+        contentItem: Column {
+            spacing: 2
+            Tool {
+                width: parent.width; height: 30; aligned: true; size: 12; inset: 10
+                symbol: "pencil"; text: "编辑图注"
+                onClicked: {
+                    const p = pinContextMenu.targetPin
+                    pinContextMenu.close()
+                    if (p) annotator.editPin(p)
+                }
+            }
+            Tool {
+                width: parent.width; height: 30; aligned: true; size: 12; inset: 10
+                symbol: "trash"; text: "删除此图注"; tint: "#ef4444"
+                onClicked: {
+                    const p = pinContextMenu.targetPin
+                    pinContextMenu.close()
+                    if (p) annotator.deletePinById(p.id)
                 }
             }
         }

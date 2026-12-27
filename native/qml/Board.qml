@@ -1,6 +1,8 @@
 import QtQuick
 import QtQuick.Controls
+import Folio.Graph 1.0
 import "Geometry.js" as G
+import "OperatorMeta.js" as OpMeta
 
 Rectangle {
     id:desk
@@ -147,6 +149,7 @@ Rectangle {
     }
     property bool graphFocusFitPending:false
     function fitGraphFocus(){
+        if(win.graph){gpuGraph.fitView();return}
         if(!win.graph||!graphFocusState.centerId)return
         graphBounds()
         const list=tiles()
@@ -173,6 +176,7 @@ Rectangle {
     }
     Timer{id:focusFitTimer;interval:120;repeat:false;onTriggered:{if(desk.graphFocusFitPending)desk.fitGraphFocus()}}
     function updateGraphFocus(reheat){
+        if(win.graph)return
         if(!win.graph){
             if(graphFocusState.centerId)graphFocusState={centerId:"",distById:{},angleById:{},sids:[]}
             graphFocusFitPending=false
@@ -225,7 +229,7 @@ Rectangle {
     onGraphSpotlightCenterIdChanged:if(win.graph)Qt.callLater(()=>updateGraphFocus(true))
     onGraphDepthChanged:if(win.graph)updateGraphFocus(true)
     onLightChanged:lines.requestPaint()
-    onSelectedChanged:lines.requestPaint()
+    onSelectedChanged:{lines.requestPaint();if(desk.knowledge&&!testing)stagedRecTimer.restart()}
     // 关系图状态：节点由力导向自动布局，手工拖动的节点在本次会话内固定；边来自显式关联与正文 [[双链]]。
     property var graphEdges:[]
     property var graphDegrees:({})
@@ -236,9 +240,59 @@ Rectangle {
     // 关系图实时物理模拟状态（速度 + 阻尼 = 惯性；见 graphSetup / graphIntegrate / graphTick）
     property var graphSim:null
     property var graphDragSaved:null
-    // 画布不可见（如长条重排视图）时不计算分组树、不保留卡片委托，避免后台整板重算与双重渲染。
+    // 画布不可见（如长条重排视图）或处于 GPU 关系图模式时不计算分组树、不保留卡片委托。
     readonly property var tree:win.advanced&&!win.graph&&visible?author.run("collapsed",[win.filtered.filter(p=>!knowledge||!p.knowledgeStaged).map(p=>({sid:p.sid,collapsed:p.collapsed})),win.dataSet.links]):null
-    property var groups:visible?G.group(win.filtered.filter(p=>!hidden.includes(p.id)&&!tree?.hidden.includes(p.sid)),knowledge):[]
+    property var groups:(visible&&!win.graph)?G.group(win.filtered.filter(p=>!hidden.includes(p.id)&&!tree?.hidden.includes(p.sid)),knowledge):[]
+    property var activeGhostInfo:null
+    property var activeClusterInfo:null
+    property bool bridgeCardDismissed:false
+    function syncGpuGraph(){
+        if(!win.graph||!desk.visible)return
+        const curDocId=String(win.dataSet?.id||"")
+        const items=(win.filtered||[]).map(p=>p&&p.docId?p:Object.assign({},p,{docId:curDocId}))
+        gpuGraph.setGraphData(items,win.dataSet.links||[])
+        if(!testing&&typeof ai!=="undefined"&&ai&&ai.syncGraphSemantics){
+            ai.syncGraphSemantics(gpuGraph,curDocId)
+        }
+    }
+    function syncGpuSemanticsOnly(){
+        if(!win.graph||!desk.visible||testing)return
+        if(typeof ai!=="undefined"&&ai&&ai.syncGraphSemantics){
+            ai.syncGraphSemantics(gpuGraph,String(win.dataSet?.id||""))
+        }
+    }
+    function dismissGhostPair(sidA,sidB){
+        if(!sidA||!sidB)return
+        const key=sidA<=sidB?(sidA+"|"+sidB):(sidB+"|"+sidA)
+        try{
+            const raw=store.vaultState("graph-dismissed-ghosts-v1","[]")
+            const arr=JSON.parse(raw)
+            const list=Array.isArray(arr)?arr:[]
+            if(!list.includes(key)){
+                list.push(key)
+                store.setVaultState("graph-dismissed-ghosts-v1",JSON.stringify(list))
+            }
+        }catch(e){}
+        syncGpuSemanticsOnly()
+    }
+    function launchGraphQuiz(label,partIds){
+        const ids=win.toArray(partIds).filter(x=>!!x)
+        if(!ids.length){win.notify("当前范围暂无可出题的碎片");return}
+        if(typeof study!=="undefined"&&study){
+            study.quizFormatPref=study.quizFormatPref||"mixed"
+            study.reviewSubTab=2
+            study.quizLoading=true
+            study.quizFinished=false
+            study.quizIdx=0
+            study.activeQuiz=null
+            study.quizStates=({})
+            study.lastGrade=null
+            study.socraticPrompt=""
+        }
+        if(typeof studyOverlay!=="undefined"&&studyOverlay)studyOverlay.open=true
+        ai.generateClusterQuiz(String(label||"语义板块"),ids,4,(typeof study!=="undefined"&&study)?study.quizFormatPref:"mixed")
+        win.notify("正在围绕「"+label+"」生成突击测验…")
+    }
     function rects(list){
         return list.map(t=>({id:t.part.id,sid:t.part.sid,x:t.homeX,y:t.homeY,h:t.height,members:t.members.map(p=>({id:p.id,sid:p.sid}))}))
     }
@@ -361,12 +415,7 @@ Rectangle {
     }
     function autoPlace(local){
         if(win.graph){
-            // 关系图「重新布局」：清空手工固定的节点，按关系重新做力导向布局并适合窗口。
-            graphPins={}
-            graphCache={ref:null,keys:"",sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{}}
-            graphSim=null;graphDragSaved=null;graphTimer.stop()
-            graphFitPending=true
-            Qt.callLater(()=>{layout();fit()})
+            gpuGraph.relayout()
             return
         }
         if(knowledge){
@@ -387,6 +436,7 @@ Rectangle {
         Qt.callLater(fit)
     }
     function fit(){
+        if(win.graph){gpuGraph.fitView();return}
         const spanX=Math.max(1,maxX-minX),spanY=Math.max(1,maxY-minY)
         zoom=G.clamp(Math.min((width-shelfWidth-42)/spanX,(height-108)/spanY),.25,1)
         scroll.contentX=G.clamp(minX*zoom-(width-shelfWidth-spanX*zoom)/2,-scroll.leftMargin,scroll.contentWidth-scroll.width+scroll.rightMargin)
@@ -401,8 +451,21 @@ Rectangle {
     function dropAt(item,x,y,row,stage){
         const dst=item.mapToItem(desk,x,y)
         if(!visible||dst.x<0||dst.y<0||dst.x>width||dst.y>height)return
-        let p=item.mapToItem(page,x,y)
-        if(stage){commit("stage",{id:row.id,value:false,x:p.x,y:p.y})}
+        let p=win.graph?gpuGraph.screenToWorldPoint(dst.x,dst.y):item.mapToItem(page,x,y)
+        if(stage){
+            if(desk.knowledge&&desk.aiDropGuide&&desk.aiDropGuide.draggedId===row.id){
+                const g=desk.aiDropGuide
+                if(desk.aiDropSnapped){
+                    p={x:g.x,y:g.y}
+                }
+            }
+            desk.aiDropGuide=null
+            desk.aiDropSnapped=false
+            desk.draggingStagedId=""
+            commit("stage",{id:row.id,value:false,x:p.x,y:p.y})
+            desk.selected=row.id
+            Qt.callLater(()=>stagedRecTimer.restart())
+        }
         else if(store.apply(row.sid?"reference":"referenceConcept",{sid:row.sid,conceptId:row.id,position:{x:p.x,y:p.y},scatter:win.advanced&&(win.scatter||win.graph)})){
             side.show(win.dataSet.concept,false);win.drawer=false
         }
@@ -410,8 +473,230 @@ Rectangle {
     function ghostAt(item,p,label){
         let loc=item.mapToItem(win.contentItem,p.x,p.y)
         ghost.x=loc.x+12;ghost.y=loc.y+14;ghostText.text=label;ghost.visible=true
+        if(desk.knowledge&&desk.aiDropGuide){
+            const pt=item.mapToItem(page,p.x,p.y)
+            const g=desk.aiDropGuide
+            const pad=56
+            desk.aiDropSnapped=(pt.x>=g.x-pad&&pt.x<=g.x+g.width+pad&&pt.y>=g.y-pad&&pt.y<=g.y+g.height+pad)
+        }else{
+            desk.aiDropSnapped=false
+        }
     }
-    function clearGhost(){ghost.visible=false}
+    function clearGhost(){
+        ghost.visible=false
+        desk.aiDropSnapped=false
+    }
+    // ——— Athena+ 知识梳理辅助：拖出待选卡推荐落位框 + 放下/选中后待选框 Top-2 智能置顶 ———
+    property var aiDropGuide:null
+    property bool aiDropSnapped:false
+    property string draggingStagedId:""
+    property string stagedRecForId:""
+    property var stagedRecList:[]
+    property bool stagedRecLoading:false
+    property int stagedRecSeq:0
+    function stagedRecMeta(cardId){
+        if(!cardId||desk.stagedRecForId!==desk.knowledgeFocusId)return null
+        for(let i=0;i<desk.stagedRecList.length;i++){
+            if(desk.stagedRecList[i].id===cardId)return desk.stagedRecList[i]
+        }
+        return null
+    }
+    function computePlacementBox(anchorTile,side){
+        const w=240,h=118,gap=28
+        let bx=anchorTile.x+anchorTile.width+gap
+        let by=anchorTile.y
+        if(side==="left"){bx=anchorTile.x-w-gap;by=anchorTile.y}
+        else if(side==="below"){bx=anchorTile.x;by=anchorTile.y+anchorTile.height+gap}
+        else if(side==="above"){bx=anchorTile.x;by=anchorTile.y-h-gap}
+        // Lightweight overlap avoidance nudge
+        const placed=tiles()
+        for(let tries=0;tries<8;tries++){
+            let hit=false
+            for(const t of placed){
+                if(bx<t.x+t.width+8&&bx+w+8>t.x&&by<t.y+t.height+8&&by+h+8>t.y){hit=true;break}
+            }
+            if(!hit)break
+            if(side==="right"||side==="left")by+=h+18
+            else bx+=w+18
+        }
+        return {x:bx,y:by,width:w,height:h}
+    }
+    function startStagedDragGuide(row){
+        if(testing||!desk.knowledge||!row||!row.id)return
+        desk.draggingStagedId=row.id
+        desk.aiDropGuide=null
+        desk.aiDropSnapped=false
+        const list=tiles()
+        if(!list.length)return
+        // 1. Instant local link-based anchor guide (0ms)
+        const linked=linkedPartIdsFor(row.id)
+        let localAnchor=null
+        for(const t of list){
+            if(linked[t.part.id]){localAnchor=t;break}
+        }
+        if(localAnchor){
+            const box=computePlacementBox(localAnchor,"right")
+            desk.aiDropGuide={draggedId:row.id,anchorId:localAnchor.part.id,anchorTitle:localAnchor.part.placementTitle||localAnchor.part.title,x:box.x,y:box.y,width:box.width,height:box.height,reason:"双链关联",isAi:false}
+        }
+        // 2. Athena+ AI placement suggestion refines or provides semantic anchor
+        if(ai.configured&&ai.isFeatureEnabled("knowledge_assist")){
+            const placedPayload=[]
+            const placedIds=Object.create(null)
+            for(const t of list){
+                if(placedPayload.length>=45)break
+                placedIds[t.part.id]=true
+                placedPayload.push({
+                    id:t.part.id,
+                    title:t.part.placementTitle||t.part.title||"",
+                    snippet:String(t.part.body||"").replace(/\s+/g," ").slice(0,100)
+                })
+            }
+            const edgeHints=[]
+            for(const k in linked)if(placedIds[k])edgeHints.push([row.id,k,"link"])
+            ai.suggestKnowledgePlacement(win.dataSet.id,{
+                id:row.id,
+                title:row.placementTitle||row.title||"",
+                snippet:String(row.body||"").replace(/\s+/g," ").slice(0,200)
+            },placedPayload,edgeHints)
+        }
+    }
+    function requestStagedTop2(){
+        if(testing||!desk.knowledge||!desk.knowledgeFocusId){
+            desk.stagedRecLoading=false;return
+        }
+        const rawStaged=win.filtered.filter(p=>p.knowledgeStaged)||[]
+        if(!rawStaged.length){
+            desk.stagedRecForId=desk.knowledgeFocusId;desk.stagedRecList=[];desk.stagedRecLoading=false;return
+        }
+        const focusPart=win.dataSet.items.find(p=>p.id===desk.knowledgeFocusId)
+        if(!focusPart){desk.stagedRecLoading=false;return}
+        const linked=linkedPartIdsFor(focusPart.id)
+        if(!ai.configured||!ai.isFeatureEnabled("knowledge_assist")){
+            // Local fallback: bubble up linked cards cleanly without AI call
+            const localRecs=[]
+            for(const p of rawStaged){
+                if(linked[p.id]){localRecs.push({id:p.id,reason:"双链相关",isAi:false});if(localRecs.length>=2)break}
+            }
+            desk.stagedRecForId=focusPart.id;desk.stagedRecList=localRecs;desk.stagedRecLoading=false;return
+        }
+        desk.stagedRecLoading=true
+        const cands=[]
+        const edgeHints=[]
+        for(let i=0;i<rawStaged.length&&i<50;i++){
+            const p=rawStaged[i]
+            const isL=!!linked[p.id]
+            cands.push({id:p.id,title:p.placementTitle||p.title||"",linked:isL,snippet:String(p.body||"").replace(/\s+/g," ").slice(0,110)})
+            if(isL)edgeHints.push([focusPart.id,p.id,"link"])
+        }
+        ai.recommendStagedNeighbors(win.dataSet.id,{
+            id:focusPart.id,
+            title:focusPart.placementTitle||focusPart.title||"",
+            snippet:String(focusPart.body||"").replace(/\s+/g," ").slice(0,240)
+        },cands,edgeHints)
+    }
+    Timer{id:stagedRecTimer;interval:240;onTriggered:desk.requestStagedTop2()}
+    property var aiKeyLinesMap:({})
+    property int aiKeyLinesRev:0
+    property bool aiKeyLinesLoading:false
+    function logicalLinesForAi(s){
+        let rows=[],mode=null
+        const codeOpen=l=>/^\s*"""\s*$/.test(l)
+        const derivOpen=l=>/^\s*(?::::|：：：)\s*$/.test(l)
+        const tableRow=l=>/^\s*\|.*\|\s*$/.test(l)
+        const tableDelim=l=>/^\s*\|\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|\s*$/.test(l)
+        const source=String(s||"").split("\n")
+        for(let i=0;i<source.length;++i){
+            const line=source[i]
+            if(mode){
+                rows[rows.length-1].text+="\n"+line
+                if(mode==="code"&&codeOpen(line))mode=null
+                else if(mode==="deriv"&&derivOpen(line))mode=null
+                else if(mode==="math"&&(line.match(/\$\$/g)||[]).length%2)mode=null
+                continue
+            }
+            if(tableRow(line)&&i+1<source.length&&tableDelim(source[i+1])){
+                const start=i
+                let text=line
+                while(i+1<source.length&&tableRow(source[i+1]))text+="\n"+source[++i]
+                rows.push({n:start,text:text})
+                continue
+            }
+            rows.push({n:i,text:line})
+            if(codeOpen(line))mode="code"
+            else if(derivOpen(line))mode="deriv"
+            else if((line.match(/\$\$/g)||[]).length%2)mode="math"
+        }
+        return rows.filter(r=>r.text.trim()&&!/^\s*[-*+]\s*$/.test(r.text))
+    }
+    function requestAiKeyLines(forceRefresh){
+        if(testing||win.cardDisplayMode!=="ai")return
+        if(!ai.isFeatureEnabled("card_key_info")){
+            win.notify("已使用本地要点精简；如需 AI 提炼要点，请切至 Metis（Lv.2）或在 AI 授权窗口开启")
+            return
+        }
+        if(!ai.configured){
+            win.notify("已使用本地要点精简；配置 DeepSeek API Key 后可启用 AI 提炼要点")
+            return
+        }
+        const items=win.filtered||[]
+        const payload=[]
+        for(let i=0;i<items.length;i++){
+            const p=items[i]
+            if(!p||p.knowledgeStaged||!p.body)continue
+            const ll=logicalLinesForAi(p.body)
+            if(ll.length<=2)continue
+            payload.push({
+                id:p.id,
+                sid:p.sid||p.id,
+                title:p.placementTitle||p.title||"",
+                lines:ll.slice(0,30)
+            })
+        }
+        if(!payload.length){desk.aiKeyLinesLoading=false;return}
+        desk.aiKeyLinesLoading=true
+        boardAiSweep.pulse()
+        ai.extractCardKeyLines(win.dataSet.id,payload,!!forceRefresh)
+    }
+    Connections{
+        target:ai
+        function onCardKeyLinesReady(dId,mapObj,fromCache){
+            if(dId!==win.dataSet.id)return
+            const next=Object.assign({},desk.aiKeyLinesMap||{})
+            if(mapObj){
+                for(const k in mapObj){
+                    next[k]=win.toArray(mapObj[k])
+                }
+            }
+            desk.aiKeyLinesMap=next
+            desk.aiKeyLinesRev++
+            desk.aiKeyLinesLoading=false
+            boardAiSweep.pulse()
+            Qt.callLater(desk.layout)
+        }
+        function onStagedNeighborsReady(dId,focusId,recs,fromCache){
+            if(dId!==win.dataSet.id)return
+            desk.stagedRecLoading=false
+            if(focusId!==desk.knowledgeFocusId)return
+            desk.stagedRecForId=focusId
+            desk.stagedRecList=win.toArray(recs).slice(0,2)
+            if(desk.shelf)shelfAiSweep.pulse()
+        }
+        function onKnowledgePlacementReady(dId,draggedId,anchorId,side,reason,fromCache){
+            if(dId!==win.dataSet.id||draggedId!==desk.draggingStagedId)return
+            const anchorTile=tiles().find(t=>t.part.id===anchorId)
+            if(!anchorTile)return
+            const box=desk.computePlacementBox(anchorTile,side)
+            desk.aiDropGuide={
+                draggedId:draggedId,
+                anchorId:anchorId,
+                anchorTitle:anchorTile.part.placementTitle||anchorTile.part.title||"",
+                x:box.x,y:box.y,width:box.width,height:box.height,
+                reason:reason||"语义相关",
+                isAi:true
+            }
+            if(guideSweep)guideSweep.pulse()
+        }
+    }
     function updatePreMerge(tile,hit,dy,gripY){
         if(!hit){if(preMerge){preMerge=null;requestFxPaint()}return}
         let dist
@@ -538,9 +823,11 @@ Rectangle {
         return set
     }
     readonly property string knowledgeFocusId:(typeof editor!=="undefined"&&editor&&editor.pageOpen&&editor.pid)?editor.pid:selected
-    // 待选框按「长条重排」中的卡片顺序与分段顺序展示（未入列的卡片排在最后）。
+    // 待选框按「推荐 Top-2 优先 → 长条重排顺序」展示（未入列的卡片排在最后）。
     property var staged:{
         const rev=win.stripRevision
+        const recFor=desk.stagedRecForId
+        const recs=desk.stagedRecList
         if(!visible)return []
         let list=win.filtered.filter(p=>p.knowledgeStaged)||[]
         if(onlyLinkedStaged&&knowledgeFocusId){
@@ -548,10 +835,26 @@ Rectangle {
             list=list.filter(p=>!!linked[p.id])
         }
         const rank=win.stripRank()
-        return list.slice().sort((a,b)=>{const ra=rank[a.id],rb=rank[b.id];return (ra===undefined?1e9:ra)-(rb===undefined?1e9:rb)})
+        const recRank={}
+        if(recFor&&recFor===knowledgeFocusId){
+            const rr=win.toArray(recs)
+            for(let i=0;i<rr.length&&i<2;i++)recRank[rr[i].id]=i
+        }
+        return list.slice().sort((a,b)=>{
+            const ria=recRank[a.id]!==undefined?recRank[a.id]:99
+            const rib=recRank[b.id]!==undefined?recRank[b.id]:99
+            if(ria!==rib)return ria-rib
+            const ra=rank[a.id],rb=rank[b.id]
+            return (ra===undefined?1e9:ra)-(rb===undefined?1e9:rb)
+        })
     }
     function tiles(){let items=[];for(let i=0;i<stacks.count;i++)if(stacks.itemAt(i))items.push(stacks.itemAt(i));return items}
     function syncStackModel(){
+        if(win.graph){
+            groupMap={}
+            if(stackModel.count>0)stackModel.clear()
+            return false
+        }
         const keys=groups.map(g=>g.map(p=>p.id).join(","))
         const nextMap={}
         for(let i=0;i<groups.length;i++)nextMap[keys[i]]=groups[i]
@@ -569,8 +872,12 @@ Rectangle {
         if(win.graph){
             graphPins={}
             graphCache={ref:null,keys:"",sig:"",layoutSig:"",pos:{},edges:[],degrees:{},neighbors:{}}
-            graphEdges=[];graphDegrees={};graphNeighbors={};graphFitPending=true
+            graphEdges=[];graphDegrees={};graphNeighbors={};graphFitPending=false
             graphSim=null;graphDragSaved=null;graphTimer.stop()
+            syncStackModel()
+            syncGpuGraph()
+            gpuGraph.resetView()
+            return
         }else{graphFitPending=false;graphSim=null;graphDragSaved=null;graphTimer.stop()}
         Qt.callLater(layout)}
     // Tabbing into an off-screen card must also clear the fixed lower toolbar.
@@ -587,6 +894,7 @@ Rectangle {
         }
     }
     function locate(id){
+        if(win.graph){gpuGraph.focusOn(id);return}
         let t=tiles().find(t=>t.members.some(m=>m.id===id))
         if(!t)return
         if(visible&&!editor.visible)t.forceActiveFocus()
@@ -962,6 +1270,7 @@ Rectangle {
         }
     }
     function layout(){
+        if(win.graph){syncGpuGraph();return}
         if(dragging || frameDrag || page.width<100)return
         let list=tiles(),bounds
         if(win.graph){
@@ -1121,6 +1430,7 @@ Rectangle {
     }
     property var semanticAnchor:null
     function resizeZoom(z,x,y){
+        if(win.graph){gpuGraph.zoomAt(z,x,y);return}
         if(dragging||frameDrag||wire)cancel()
         scroll.cancelFlick()
         let old=zoom,px=(scroll.contentX+x-page.x)/old,py=(scroll.contentY+y)/old
@@ -1154,21 +1464,38 @@ Rectangle {
     function requestLinesPaint(){if(!linesPaintTimer.running)linesPaintTimer.start()}
     function requestFxPaint(){if(!fxPaintTimer.running)fxPaintTimer.start()}
     onWidthChanged:{
-        if(win.graph&&graphSim){
-            if(graphFocusState.centerId){graphFocusFitPending=true;focusFitTimer.restart()}
-            else lines.requestPaint()
-        }else Qt.callLater(layout)
+        if(win.graph)return
+        Qt.callLater(layout)
     }
     onKnowledgeChanged:Qt.callLater(layout)
-    onVisibleChanged:Qt.callLater(layout)
+    onVisibleChanged:if(win.graph)syncGpuGraph();else Qt.callLater(layout)
     Connections {
         target:win
         function onAdvancedChanged(){desk.reset()}
         function onScatterChanged(){desk.reset()}
         function onGraphChanged(){desk.reset()}
+        function onFilteredChanged(){if(win.graph)desk.syncGpuGraph()}
+        function onDataSetChanged(){if(win.graph)desk.syncGpuGraph();else if(win.cardDisplayMode==="ai")desk.requestAiKeyLines(false)}
+        function onCardDisplayModeChanged(){if(win.cardDisplayMode==="ai")desk.requestAiKeyLines(false);Qt.callLater(desk.layout)}
         function onDarkChanged(){lines.requestPaint()}
         function onReducedChanged(){if(win.reduced)for(let t of desk.tiles())t.stop()}
         function onActiveChanged(){if(!win.active){desk.space=false;desk.cancel()}}
+    }
+    Connections {
+        target:ai
+        function onEmbedStatusChanged(){
+            if(win.graph&&desk.visible&&!ai.localEmbedIndexing){
+                desk.syncGpuSemanticsOnly()
+            }
+        }
+    }
+    Connections {
+        target:store
+        function onChanged(){
+            if(win.graph&&desk.visible){
+                Qt.callLater(desk.syncGpuSemanticsOnly)
+            }
+        }
     }
     Keys.onPressed:event=>{
         if(event.key===Qt.Key_Escape){cancel();pan=false;spotlight=false;shelf=false;event.accepted=true}
@@ -1185,8 +1512,150 @@ Rectangle {
             for(let x=10;x<width;x+=20)for(let y=10;y<height;y+=20)c.fillRect(x,y,1.5,1.5)
         }
     }
+    GraphCanvas {
+        id:gpuGraph
+        objectName:"gpuGraph"
+        anchors.fill:parent
+        visible:win.graph
+        dark:win.dark
+        reduced:win.reduced
+        panMode:desk.pan||desk.space
+        depth:desk.graphDepth
+        selectedId:desk.selected
+        focusCenterId:desk.graphSpotlightCenterId
+        fisheyeStrength:prefs.graphFisheyeStrength
+        mouseInfluence:prefs.graphMouseInfluence
+        onNodeClicked:partId=>{
+            if(desk.linking){
+                const from=desk.linking
+                desk.linking=""
+                if(from!==partId)desk.commit("link",{id:from,target:partId})
+                return
+            }
+            desk.selected=partId
+            desk.bridgeCardDismissed=false
+            desk.forceActiveFocus()
+        }
+        onGhostEdgeClicked:(fromId,toId,fromSid,toSid,fromTitle,toTitle,score,sx,sy)=>{
+            desk.activeGhostInfo={
+                fromId:fromId,toId:toId,fromSid:fromSid,toSid:toSid,
+                fromTitle:fromTitle,toTitle:toTitle,score:score,sx:sx,sy:sy
+            }
+            graphGhostPopup.open()
+        }
+        onNodeDoubleClicked:partId=>{
+            const p=(win.dataSet.items||[]).find(x=>x.id===partId)
+            if(p)win.edit(p)
+        }
+        onNodeContextMenu:(partId,sx,sy)=>{
+            const p=(win.dataSet.items||[]).find(x=>x.id===partId)
+            if(p){
+                desk.selected=partId
+                contextMenu.part=p
+                contextMenu.popup(desk,sx,sy)
+            }
+        }
+        onBlankClicked:{
+            desk.selected=""
+            desk.multi=[]
+            desk.linking=""
+            desk.forceActiveFocus()
+        }
+        onBlankDoubleClicked:(wx,wy)=>{
+            win.edit(null,"text",null,"",{x:wx,y:wy})
+        }
+        Item {
+            anchors.fill:parent
+            z:2
+            enabled:false
+            Repeater {
+                model:gpuGraph.labelModel
+                Text {
+                    visible:model.visible
+                    x:Math.round(model.x)
+                    y:Math.round(model.y)
+                    text:model.label
+                    color:model.color
+                    opacity:model.opacity
+                    font.pixelSize:model.bold?13:12
+                    font.bold:model.bold
+                    textFormat:Text.PlainText
+                    elide:Text.ElideRight
+                    width:Math.min(implicitWidth,170)
+                }
+            }
+        }
+        Item {
+            anchors.fill:parent
+            z:3
+            visible:(gpuGraph.overlayMode==="clusters"||gpuGraph.overlayMode==="health")&&!desk.graphSpotlightCenterId
+            Repeater {
+                model:win.toArray(gpuGraph.clusterBadges)
+                Rectangle {
+                    id:clusterPill
+                    x:Math.round(modelData.x - width/2)
+                    y:Math.round(modelData.y - height/2)
+                    height:22
+                    width:clusterPillRow.implicitWidth+16
+                    radius:11
+                    color:win.dark?Qt.rgba(0.10,0.12,0.16,0.88):Qt.rgba(1,1,1,0.92)
+                    border.width:1
+                    border.color:modelData.avgWeakness>0.22?"#ef4444":(modelData.shellCount>0?"#eab308":modelData.color)
+                    HoverHandler{blocking:true}
+                    Row {
+                        id:clusterPillRow
+                        anchors.centerIn:parent
+                        spacing:5
+                        Rectangle{
+                            width:7;height:7;radius:4;anchors.verticalCenter:parent.verticalCenter
+                            color:modelData.avgWeakness>0.22?"#ef4444":(modelData.shellCount>0?"#eab308":modelData.color)
+                        }
+                        Text{
+                            font.pixelSize:11;font.weight:Font.DemiBold
+                            color:win.ink;textFormat:Text.PlainText
+                            text:String(modelData.label||"板块")+" · "+modelData.count
+                            elide:Text.ElideRight;width:Math.min(implicitWidth,120)
+                        }
+                    }
+                    MouseArea{
+                        anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                        onClicked:{
+                            desk.activeClusterInfo=Object.assign({},modelData,{px:clusterPill.x+clusterPill.width/2,py:clusterPill.y+clusterPill.height})
+                            graphClusterPopup.open()
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            objectName:"graphStatusPill"
+            anchors.top:parent.top;anchors.right:parent.right
+            anchors.topMargin:14;anchors.rightMargin:16
+            z:4;enabled:false
+            visible:gpuGraph.settling||gpuGraph.nodeCount>=50||gpuGraph.hasEmbeddings
+            radius:12
+            height:24
+            width:graphPillText.implicitWidth+20
+            color:win.dark?Qt.rgba(0.10,0.12,0.15,0.82):Qt.rgba(1,1,1,0.86)
+            border.width:1
+            border.color:gpuGraph.settling?win.accent:win.line
+            Text {
+                id:graphPillText
+                anchors.centerIn:parent
+                font.pixelSize:11
+                color:gpuGraph.settling?win.accent:win.muted
+                textFormat:Text.PlainText
+                text:gpuGraph.settling
+                    ?("布局收敛中 · "+gpuGraph.nodeCount+" 节点")
+                    :(gpuGraph.nodeCount+" 节点 · "+gpuGraph.edgeCount+" 边"
+                      +(gpuGraph.hasEmbeddings?" · 语义就绪":"")
+                      +(gpuGraph.nodeCount>=600&&!desk.graphSpotlightCenterId?" · 点选节点可按深度聚焦":""))
+            }
+        }
+    }
     Flickable {
         id:scroll;anchors.fill:parent;clip:true;boundsBehavior:Flickable.StopAtBounds
+        visible:!win.graph;enabled:!win.graph
         onWidthChanged:if(win.graph&&desk.graphFocusState.centerId){desk.graphFocusFitPending=true;focusFitTimer.restart()}
         onHeightChanged:if(win.graph&&desk.graphFocusState.centerId){desk.graphFocusFitPending=true;focusFitTimer.restart()}
         leftMargin:win.advanced?Math.max(width,Math.max(0,-desk.minX)*desk.zoom+width*.5):0
@@ -1205,8 +1674,11 @@ Rectangle {
             onScaleChanged:delta=>desk.resizeZoom(desk.zoom*delta,centroid.position.x-scroll.contentX,centroid.position.y-scroll.contentY)
         }
         WheelHandler {
-            target:null;acceptedModifiers:Qt.ControlModifier;grabPermissions:PointerHandler.CanTakeOverFromAnything
+            target:null;acceptedModifiers:Qt.ControlModifier
+            grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
+            enabled:!win.canvasOverlayBlocking&&!win.assistantDragging
             onWheel:event=>{
+                if(win.canvasOverlayBlocking||win.pointOverAssistant(point.scenePosition)){event.accepted=false;return}
                 desk.resizeZoom(desk.zoom*Math.exp(G.clamp((event.pixelDelta.y||event.angleDelta.y)/100,-.1,.1)),event.x-scroll.contentX,event.y-scroll.contentY);event.accepted=true
             }
         }
@@ -1363,7 +1835,7 @@ Rectangle {
                 x:(scroll.contentX-page.x)/desk.zoom;y:scroll.contentY/desk.zoom
                 width:scroll.width;height:scroll.height;scale:1/desk.zoom;transformOrigin:Item.TopLeft
                 z:97
-                visible:true
+                visible:!win.graph&&(!!desk.preMerge||!!desk.mergeTrace)
                 opacity:(desk.preMerge||desk.mergeTrace)?1:0
                 onXChanged:requestPaint()
                 onYChanged:requestPaint()
@@ -1486,6 +1958,83 @@ Rectangle {
                 opacity:hit?1:0
                 Behavior on opacity {NumberAnimation{duration:win.reduced?0:115}}
             }
+            // Athena+ 拖出待选卡时的智能推荐落位框（松手靠近即吸附，远离则按原位放下）
+            Item {
+                id: aiDropBox
+                z: 96
+                visible: desk.knowledge && !!desk.aiDropGuide
+                x: desk.aiDropGuide ? desk.aiDropGuide.x : 0
+                y: desk.aiDropGuide ? desk.aiDropGuide.y : 0
+                width: desk.aiDropGuide ? desk.aiDropGuide.width : 240
+                height: desk.aiDropGuide ? desk.aiDropGuide.height : 118
+                readonly property color gTone: OpMeta.accent(Math.max(2, ai.injectionTier), win.dark)
+                enabled: false
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 10
+                    color: Qt.alpha(aiDropBox.gTone, desk.aiDropSnapped ? (win.dark ? 0.20 : 0.14) : (win.dark ? 0.10 : 0.06))
+                }
+                Canvas {
+                    id: dropDashCanvas
+                    anchors.fill: parent
+                    property bool snapped: desk.aiDropSnapped
+                    property color cTone: aiDropBox.gTone
+                    onSnappedChanged: requestPaint()
+                    onCToneChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.strokeStyle = cTone
+                        ctx.lineWidth = snapped ? 2.4 : 1.6
+                        if (!snapped) ctx.setLineDash([7, 5])
+                        const m = 2, r = 10, w = width - 4, h = height - 4
+                        ctx.beginPath()
+                        ctx.moveTo(m + r, m)
+                        ctx.lineTo(m + w - r, m)
+                        ctx.quadraticCurveTo(m + w, m, m + w, m + r)
+                        ctx.lineTo(m + w, m + h - r)
+                        ctx.quadraticCurveTo(m + w, m + h, m + w - r, m + h)
+                        ctx.lineTo(m + r, m + h)
+                        ctx.quadraticCurveTo(m, m + h, m, m + h - r)
+                        ctx.lineTo(m, m + r)
+                        ctx.quadraticCurveTo(m, m, m + r, m)
+                        ctx.stroke()
+                    }
+                }
+                AiSweepEffect {
+                    id: guideSweep
+                    anchors.fill: parent
+                    tone: aiDropBox.gTone
+                    orientation: "horizontal"
+                }
+                Rectangle {
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 6
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 22
+                    radius: 11
+                    width: guidePillText.implicitWidth + 16
+                    color: desk.aiDropSnapped ? aiDropBox.gTone : (win.dark ? "#1b2432" : "#ffffff")
+                    border.width: 1
+                    border.color: aiDropBox.gTone
+                    Text {
+                        id: guidePillText
+                        anchors.centerIn: parent
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        color: desk.aiDropSnapped ? "#ffffff" : aiDropBox.gTone
+                        textFormat: Text.PlainText
+                        text: desk.aiDropGuide
+                            ? ((desk.aiDropSnapped ? "松手吸附至此 · " : (desk.aiDropGuide.isAi ? "✦ 推荐位置 · " : "双链邻近 · "))
+                                + desk.aiDropGuide.anchorTitle
+                                + (desk.aiDropGuide.reason ? ("（" + desk.aiDropGuide.reason + "）") : ""))
+                            : ""
+                    }
+                }
+            }
         }
     }
     Text {
@@ -1497,27 +2046,32 @@ Rectangle {
         anchors.centerIn:parent;visible:filters.active&&!win.filtered.length
         text:"没有匹配的碎片，清除筛选";fill:win.card;tint:win.link;onClicked:filters.clear()
     }
-    Row {
-        id:modeSwitch;visible:win.advanced;spacing:4;x:16;y:15;z:7
-        Repeater{
-            model:testing?["知识梳理","散点整理"]:["知识梳理","关系图","长条重排"]
-            Tool{
-                objectName:current?"activeCanvas":(index===2?"toStripView":"switchCanvas")
-                readonly property bool current:index<2&&(index===1?(win.scatter||win.graph):(!win.scatter&&!win.graph))
-                text:modelData;hint:index===2?"切换到一维长条重排视图":"切换到"+text;size:12;height:28;inset:10
-                tint:current?"white":win.graphite;Accessible.checked:current
-                fill:current?(win.dark?"#335c94":"#355f56"):win.card
-                onClicked:if(index===2)win.setBoardView("strip");else if(!current)win.switchCanvas(index?(testing?"scatter":"graph"):"knowledge")
-            }
-        }
+    CanvasModeBar {
+        id:modeSwitch
+        visible:win.advanced
+        x:16;y:10;z:7
+        activeMode:(win.scatter||win.graph)?(testing?"scatter":"graph"):"knowledge"
     }
     Column {
-        visible:desk.knowledge;spacing:0;x:15;y:desk.width<590?102:desk.shelf?56:14;z:6
-        Tool{objectName:"toggleShelf";text:"待选框  "+desk.staged.length;symbol:"case";fill:win.card;size:13
+        visible:desk.knowledge;spacing:0;x:16;y:desk.width<590?94:desk.shelf?48:10;z:6
+        Tool{objectName:"toggleShelf";text:"待选框  "+desk.staged.length;symbol:"case";steady:true
+            fill:desk.shelf?(win.dark?"#1e324d":Qt.alpha(win.accent,0.12)):"transparent"
+            tint:desk.shelf?(win.dark?"#f2f2f2":win.ink):win.muted
+            iconTint:desk.shelf?(win.dark?"#76adff":win.accent):win.muted
+            size:12;height:30;inset:9
             x:!desk.shelf&&desk.width>=590?modeSwitch.width+10:0;width:desk.shelf?226:implicitWidth;aligned:desk.shelf;onClicked:desk.toggleShelf()
-            Glyph{visible:desk.shelf;symbol:"close";tint:win.muted;width:14;x:parent.width-26;y:9}}
+            Glyph{visible:desk.shelf;symbol:"close";tint:win.muted;width:14;x:parent.width-26;y:8}}
         Paper {
+            id: shelfPaper
             visible:desk.shelf;width:226;radius:8;height:Math.max(90,desk.shelfWidth?desk.height-parent.y-134:Math.min(desk.height-parent.y-122,Math.max(120,shelfList.height+22)))
+            AiSweepEffect {
+                id: shelfAiSweep
+                anchors.fill: parent
+                z: 8
+                active: desk.stagedRecLoading
+                orientation: "vertical"
+                badgeText: desk.stagedRecLoading ? "✦ 推荐中" : ""
+            }
             Flickable {
                 anchors.fill:parent;anchors.margins:10;clip:true;contentHeight:shelfList.height
                 Column {
@@ -1540,10 +2094,20 @@ Rectangle {
                     Repeater {model:desk.staged
                         Tool{id:stagedCard;objectName:"stage-"+modelData.id;Accessible.name:text;text:modelData.placementTitle;aligned:true;width:shelfList.width;implicitHeight:51;symbol:"plus"
                             property var area:win.dataSet.frames.find(f=>f.memberIds.includes(modelData.id))
+                            readonly property var aiRec:desk.stagedRecMeta(modelData.id)
+                            readonly property color recTone:OpMeta.accent(Math.max(2,ai.injectionTier),win.dark)
                             readonly property color zoneColor:area?(desk.colors[area.color]||desk.colors.blue):"transparent"
-                            fill:area?Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,win.dark?.22:.25):"transparent"
-                            hint:text+"  "+(area?.title||"")+"\n"+(modelData.body||"").slice(0,130)
+                            fill:area?Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,win.dark?.22:.25):(aiRec?Qt.alpha(recTone,win.dark?0.16:0.09):"transparent")
+                            hint:text+(aiRec?("  · 推荐："+aiRec.reason):"")+"  "+(area?.title||"")+"\n"+(modelData.body||"").slice(0,130)
                             topPadding:0;bottomPadding:17
+                            Rectangle{visible:!!aiRec&&!area;x:0;y:4;width:3;height:parent.height-8;radius:2;color:stagedCard.recTone}
+                            Rectangle{
+                                visible:!!aiRec
+                                anchors.top:parent.top;anchors.right:parent.right;anchors.topMargin:3;anchors.rightMargin:5
+                                height:15;radius:4;width:recTagTxt.implicitWidth+8
+                                color:Qt.alpha(stagedCard.recTone,win.dark?0.24:0.13)
+                                Text{id:recTagTxt;anchors.centerIn:parent;text:(aiRec?.isAi?"✦ ":"")+String(aiRec?.reason||"推荐");font.pixelSize:9;color:stagedCard.recTone;textFormat:Text.PlainText}
+                            }
                             Rectangle{visible:!!area;anchors.fill:parent;radius:7;color:"transparent";border.width:1.5;border.color:Qt.rgba(zoneColor.r,zoneColor.g,zoneColor.b,.72)}
                             Rectangle{visible:!!area;x:0;y:0;width:4;height:parent.height;color:zoneColor}
                             Row{
@@ -1561,8 +2125,15 @@ Rectangle {
                                 }
                             }
                             onClicked:store.apply("stage",{id:modelData.id,value:false})
-                            DragHandler{target:null;onActiveChanged:{
-                                if(!active){desk.clearGhost();desk.dropAt(stagedCard,centroid.position.x,centroid.position.y,modelData,true)}
+                            DragHandler{target:null;enabled:!win.canvasOverlayBlocking&&!win.assistantDragging;onActiveChanged:{
+                                if(active){desk.startStagedDragGuide(modelData)}
+                                else{
+                                    desk.clearGhost()
+                                    if(!win.canvasOverlayBlocking)desk.dropAt(stagedCard,centroid.position.x,centroid.position.y,modelData,true)
+                                    desk.aiDropGuide=null
+                                    desk.aiDropSnapped=false
+                                    desk.draggingStagedId=""
+                                }
                             }
                             onCentroidChanged:if(active)desk.ghostAt(stagedCard,centroid.position,modelData.title)}
                         }
@@ -1595,8 +2166,8 @@ Rectangle {
                 objectName:"cardModeMenu"
                 visible:desk.width>=420
                 width:44;height:32;inset:6;text:"";microMotion:true
-                symbol:win.cardDisplayMode==="titles"?"t-titles":win.cardDisplayMode==="checked"?"t-checked":"t-full"
-                hint:"显示模式："+(win.cardDisplayMode==="titles"?"仅显示标题":win.cardDisplayMode==="checked"?"仅显示勾选":"显示全文")+"（点击切换）"
+                symbol:win.cardDisplayMode==="titles"?"t-titles":win.cardDisplayMode==="checked"?"t-checked":win.cardDisplayMode==="ai"?"star":"t-full"
+                hint:"显示模式："+(win.cardDisplayMode==="titles"?"仅显示标题":win.cardDisplayMode==="checked"?"仅显示勾选":win.cardDisplayMode==="ai"?"AI 推荐要点":"显示全文")+"（点击切换）"
                 tint:win.advanced?"#e3eaeb":win.ink
                 onClicked:cardModePopup.open()
             }
@@ -1693,9 +2264,336 @@ Rectangle {
                 }
             }
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"relationEdit";visible:testing&&win.advanced&&!win.scatter&&desk.width>515;symbol:"t-link";hint:"编辑关联";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.selected;onClicked:relations.begin(win.dataSet.items.find(p=>p.id===desk.selected))}
+            Tool{
+                objectName:"graphSoftBtn"
+                visible:win.graph
+                height:32;size:11;inset:8;steady:true;symbol:"star"
+                text:"软聚合"
+                tint:(gpuGraph.softCluster&&gpuGraph.showMissingLinks)?"#fbbf24":"#e3eaeb"
+                fill:(gpuGraph.softCluster&&gpuGraph.showMissingLinks)?Qt.rgba(245/255,158/255,11/255,0.22):(hovered?"#455359":"transparent")
+                hint:"向量孤岛归巢 + 聚焦显示虚线漏链（0 Token 本地离线）"
+                onClicked:{
+                    const next=!(gpuGraph.softCluster&&gpuGraph.showMissingLinks)
+                    gpuGraph.softCluster=next
+                    gpuGraph.showMissingLinks=next
+                }
+            }
+            Tool{
+                id:graphLayerBtn
+                objectName:"graphLayerBtn"
+                visible:win.graph
+                height:32;size:11;inset:8;steady:true;symbol:"sheets"
+                text:gpuGraph.overlayMode==="clusters"?"语义板块"
+                    :gpuGraph.overlayMode==="health"?"体检热力"
+                    :gpuGraph.overlayMode==="bridges"?"跨文档桥梁":"图层"
+                tint:gpuGraph.overlayMode!=="standard"?"#60a5fa":"#e3eaeb"
+                fill:gpuGraph.overlayMode!=="standard"?Qt.rgba(59/255,130/255,246/255,0.22):(hovered||graphLayerPopup.visible?"#455359":"transparent")
+                hint:"切换关系图诊断图层：标准 / 语义板块 / 体检热力 / 跨文档桥梁"
+                onClicked:graphLayerPopup.visible?graphLayerPopup.close():graphLayerPopup.open()
+            }
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"cluster";visible:desk.knowledge;symbol:"t-cluster";hint:"理顺当前簇";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:!!desk.activePart;onClicked:desk.autoPlace(true)}
-            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.graph?"重新布局":win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:desk.groups.length>0;onClicked:desk.autoPlace()}
+            Tool{width:32;height:32;inset:6;text:"";microMotion:true;objectName:"autoLayout";visible:win.advanced;symbol:"t-layout";hint:win.graph?"重新布局":win.scatter?"自动排列":"全局理序";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";enabled:win.graph?gpuGraph.nodeCount>0:desk.groups.length>0;onClicked:desk.autoPlace()}
             Tool{width:32;height:32;inset:6;text:"";microMotion:true;visible:win.advanced;symbol:"t-fit";hint:"适合窗口";tint:"#e3eaeb";fill:hovered?"#455359":"transparent";onClicked:desk.fit()}
+        }
+    }
+    Popup{
+        id:graphLayerPopup
+        parent:win.contentItem
+        objectName:"graphLayerPopup"
+        width:220;padding:6;modal:false;focus:false
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:{
+            const pt=graphLayerBtn.mapToItem(win.contentItem,graphLayerBtn.width/2-width/2,0)
+            x=Math.max(8,Math.min(win.width-width-8,pt.x))
+            y=Math.max(8,pt.y-height-8)
+        }
+        background:Rectangle{
+            radius:10;color:win.surface;border.width:1;border.color:win.writerLine
+            Shade{blur:20;rise:6;strength:win.dark?.30:.12}
+        }
+        contentItem:Column{
+            spacing:2
+            Repeater{
+                model:[
+                    {key:"standard",label:"标准视图",sub:"纯双链拓扑 + 聚光"},
+                    {key:"clusters",label:"语义板块",sub:gpuGraph.hasEmbeddings?"向量自动聚类光晕":"需先完成本地向量化"},
+                    {key:"health",label:"体检热力",sub:"空壳 "+gpuGraph.shellCount+" · 薄弱 "+gpuGraph.weakCount},
+                    {key:"bridges",label:"跨文档桥梁",sub:"桥梁节点 "+gpuGraph.bridgeNodeCount+" 个"}
+                ]
+                Tool{
+                    objectName:"graphLayer-"+modelData.key
+                    width:208;height:40;aligned:true;steady:true
+                    text:modelData.label
+                    topPadding:0;bottomPadding:13
+                    tint:gpuGraph.overlayMode===modelData.key?win.accent:win.ink
+                    fill:gpuGraph.overlayMode===modelData.key?(win.dark?"#1e324d":Qt.alpha(win.accent,0.12)):"transparent"
+                    Text{
+                        x:12;y:22;font.pixelSize:10;color:win.muted;textFormat:Text.PlainText
+                        text:modelData.sub
+                    }
+                    Glyph{
+                        anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter
+                        width:13;symbol:"check";visible:gpuGraph.overlayMode===modelData.key;tint:win.accent
+                    }
+                    onClicked:{
+                        gpuGraph.overlayMode=modelData.key
+                        graphLayerPopup.close()
+                    }
+                }
+            }
+        }
+    }
+    Popup{
+        id:graphGhostPopup
+        parent:win.contentItem
+        objectName:"graphGhostPopup"
+        width:276;padding:12;modal:false;focus:false
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:{
+            const gi=desk.activeGhostInfo
+            const sx=gi?gi.sx:win.width/2
+            const sy=gi?gi.sy:win.height/2
+            x=Math.max(10,Math.min(win.width-width-10,sx-width/2))
+            y=Math.max(10,Math.min(win.height-height-10,sy-height-12))
+        }
+        background:Rectangle{
+            radius:10;color:win.surface;border.width:1;border.color:"#f59e0b"
+            Shade{blur:22;rise:6;strength:win.dark?.32:.14}
+        }
+        contentItem:Column{
+            id:ghostPopCol
+            spacing:8
+            readonly property var gi:desk.activeGhostInfo
+            Row{
+                width:parent.width;spacing:6
+                Rectangle{width:8;height:8;radius:4;color:"#f59e0b";anchors.verticalCenter:parent.verticalCenter}
+                Text{
+                    font.pixelSize:12;font.bold:true;color:win.ink;textFormat:Text.PlainText
+                    text:"潜在漏链 · 语义契合 "+Math.round(Number(ghostPopCol.gi?.score||0)*100)+"%"
+                }
+            }
+            Text{
+                width:parent.width;wrapMode:Text.Wrap;font.pixelSize:12;color:win.muted;textFormat:Text.PlainText
+                text:(ghostPopCol.gi?.fromTitle||"")+"  ↔  "+(ghostPopCol.gi?.toTitle||"")
+            }
+            Row{
+                width:parent.width;spacing:6
+                Tool{
+                    height:28;size:11;inset:8;steady:true
+                    text:"写入 [[双链]]"
+                    fill:win.accent;tint:"#ffffff"
+                    onClicked:{
+                        const g=desk.activeGhostInfo
+                        graphGhostPopup.close()
+                        if(g){
+                            store.apply("insertWikiLink",{id:g.fromId,target:g.toId,targetTitle:g.toTitle})
+                            win.notify("已写入 [["+g.toTitle+"]]")
+                            Qt.callLater(desk.syncGpuGraph)
+                        }
+                    }
+                }
+                Tool{
+                    height:28;size:11;inset:8;steady:true
+                    text:"画布连线"
+                    fill:win.soft;tint:win.ink
+                    onClicked:{
+                        const g=desk.activeGhostInfo
+                        graphGhostPopup.close()
+                        if(g){
+                            desk.commit("link",{id:g.fromId,target:g.toId})
+                            Qt.callLater(desk.syncGpuGraph)
+                        }
+                    }
+                }
+                Tool{
+                    height:28;size:11;inset:8;steady:true
+                    text:"忽略"
+                    fill:"transparent";tint:win.muted
+                    onClicked:{
+                        const g=desk.activeGhostInfo
+                        graphGhostPopup.close()
+                        if(g)desk.dismissGhostPair(g.fromSid,g.toSid)
+                    }
+                }
+            }
+        }
+    }
+    Popup{
+        id:graphClusterPopup
+        parent:win.contentItem
+        objectName:"graphClusterPopup"
+        width:264;padding:12;modal:false;focus:false
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        onAboutToShow:{
+            const ci=desk.activeClusterInfo
+            const px=ci?ci.px:win.width/2
+            const py=ci?ci.py:win.height/2
+            x=Math.max(10,Math.min(win.width-width-10,px-width/2))
+            y=Math.max(10,Math.min(win.height-height-10,py+8))
+        }
+        background:Rectangle{
+            radius:10;color:win.surface;border.width:1;border.color:win.writerLine
+            Shade{blur:22;rise:6;strength:win.dark?.32:.14}
+        }
+        contentItem:Column{
+            id:clusterPopCol
+            spacing:8
+            readonly property var ci:desk.activeClusterInfo
+            Row{
+                width:parent.width;spacing:6
+                Rectangle{
+                    width:8;height:8;radius:4;anchors.verticalCenter:parent.verticalCenter
+                    color:clusterPopCol.ci?.color||win.accent
+                }
+                Text{
+                    width:parent.width-14;elide:Text.ElideRight
+                    font.pixelSize:13;font.bold:true;color:win.ink;textFormat:Text.PlainText
+                    text:String(clusterPopCol.ci?.label||"语义板块")
+                }
+            }
+            Text{
+                font.pixelSize:11;color:win.muted;textFormat:Text.PlainText
+                text:(clusterPopCol.ci?.count||0)+" 张碎片 · 空壳 "+(clusterPopCol.ci?.shellCount||0)+" 张"
+            }
+            Flow{
+                width:parent.width;spacing:4
+                Repeater{
+                    model:win.toArray(clusterPopCol.ci?.previewItems)
+                    Rectangle{
+                        height:22;radius:6;width:Math.min(clusterPopCol.width,chipTxt.implicitWidth+12)
+                        color:modelData.isShell?Qt.rgba(234/255,179/255,8/255,0.18):win.soft
+                        Text{
+                            id:chipTxt;anchors.centerIn:parent;width:Math.min(implicitWidth,clusterPopCol.width-12)
+                            elide:Text.ElideRight;font.pixelSize:11;color:win.ink;textFormat:Text.PlainText
+                            text:(modelData.isShell?"○ ":"")+String(modelData.title||"")
+                        }
+                        MouseArea{
+                            anchors.fill:parent;cursorShape:Qt.PointingHandCursor
+                            onClicked:{
+                                const p=(win.dataSet.items||[]).find(x=>x.id===modelData.id)
+                                if(p){graphClusterPopup.close();win.edit(p)}
+                            }
+                        }
+                    }
+                }
+            }
+            Row{
+                width:parent.width;spacing:6
+                Tool{
+                    visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("recall_quiz"))
+                    height:28;size:11;inset:10;steady:true;symbol:"star"
+                    text:"针对该板块出题"
+                    fill:win.accent;tint:"#ffffff"
+                    onClicked:{
+                        const ci=desk.activeClusterInfo
+                        graphClusterPopup.close()
+                        if(ci)desk.launchGraphQuiz(ci.label,ci.memberIds)
+                    }
+                }
+                Tool{
+                    height:28;size:11;inset:8;steady:true
+                    text:"聚光聚焦"
+                    fill:win.soft;tint:win.ink
+                    onClicked:{
+                        const ci=desk.activeClusterInfo
+                        graphClusterPopup.close()
+                        if(ci&&ci.centerId){desk.selected=ci.centerId;desk.spotlight=true}
+                    }
+                }
+            }
+        }
+    }
+    Paper{
+        objectName:"graphHealthCard"
+        visible:win.graph&&gpuGraph.overlayMode==="health"
+        x:16;y:52;z:7;width:228;radius:9
+        height:healthCol.implicitHeight+20
+        MouseArea{anchors.fill:parent;acceptedButtons:Qt.AllButtons;onPressed:e=>e.accepted=true}
+        HoverHandler{blocking:true}
+        Column{
+            id:healthCol
+            anchors.fill:parent;anchors.margins:10;spacing:6
+            Text{text:"知识体检 · 薄弱热力";font.pixelSize:12;font.bold:true;color:win.ink;textFormat:Text.PlainText}
+            Grid{
+                columns:2;columnSpacing:12;rowSpacing:4;width:parent.width
+                Row{spacing:5;Rectangle{width:8;height:8;radius:4;color:"#ef4444";anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:"薄弱/疑问 ("+gpuGraph.weakCount+")";font.pixelSize:11;color:win.muted}}
+                Row{spacing:5;Rectangle{width:8;height:8;radius:4;color:"#eab308";anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:"空壳待补 ("+gpuGraph.shellCount+")";font.pixelSize:11;color:win.muted}}
+                Row{spacing:5;Rectangle{width:8;height:8;radius:4;color:"#a855f7";anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:"高相关孤岛";font.pixelSize:11;color:win.muted}}
+                Row{spacing:5;Rectangle{width:8;height:8;radius:4;color:"#10b981";anchors.verticalCenter:parent.verticalCenter}
+                    Text{text:"已掌握";font.pixelSize:11;color:win.muted}}
+            }
+            Tool{
+                width:parent.width;height:28;size:11;steady:true;symbol:"star"
+                text:gpuGraph.weakCount>0?"薄弱点突击出题 ("+gpuGraph.weakCount+")":"暂无薄弱/疑问标记"
+                enabled:gpuGraph.weakCount>0
+                fill:gpuGraph.weakCount>0?"#dc2626":win.soft
+                tint:gpuGraph.weakCount>0?"#ffffff":win.muted
+                onClicked:desk.launchGraphQuiz("薄弱盲区突击",gpuGraph.weakPartIds())
+            }
+        }
+    }
+    Paper{
+        id:graphBridgeCard
+        objectName:"graphBridgeCard"
+        readonly property var bridges:win.toArray(gpuGraph.activeBridges)
+        visible:win.graph&&!desk.bridgeCardDismissed&&bridges.length>0&&(gpuGraph.overlayMode==="bridges"||!!desk.selected)
+        x:16;y:(win.graph&&gpuGraph.overlayMode==="health")?(52+130):52;z:7;width:258;radius:9
+        height:bridgeCol.implicitHeight+20
+        MouseArea{anchors.fill:parent;acceptedButtons:Qt.AllButtons;onPressed:e=>e.accepted=true}
+        HoverHandler{blocking:true}
+        Column{
+            id:bridgeCol
+            anchors.fill:parent;anchors.margins:10;spacing:6
+            Row{
+                width:parent.width
+                Text{
+                    width:parent.width-20;font.pixelSize:12;font.bold:true;color:win.dark?"#22d3ee":"#0e7490";textFormat:Text.PlainText
+                    text:"跨文档语义桥梁 ("+graphBridgeCard.bridges.length+")"
+                }
+                Tool{
+                    width:18;height:18;inset:2;symbol:"close";text:"";tint:win.muted
+                    onClicked:desk.bridgeCardDismissed=true
+                }
+            }
+            Repeater{
+                model:graphBridgeCard.bridges
+                Rectangle{
+                    width:bridgeCol.width;height:44;radius:6;color:win.soft
+                    Column{
+                        anchors.left:parent.left;anchors.leftMargin:8;anchors.right:bridgeActs.left;anchors.rightMargin:6;anchors.verticalCenter:parent.verticalCenter
+                        spacing:1
+                        Text{
+                            width:parent.width;elide:Text.ElideRight;font.pixelSize:11;font.bold:true;color:win.ink;textFormat:Text.PlainText
+                            text:String(modelData.title||"")
+                        }
+                        Text{
+                            width:parent.width;elide:Text.ElideRight;font.pixelSize:10;color:win.muted;textFormat:Text.PlainText
+                            text:String(modelData.docTitle||"其他文档")+" · "+Math.round(Number(modelData.score||0)*100)+"%"
+                        }
+                    }
+                    Row{
+                        id:bridgeActs
+                        anchors.right:parent.right;anchors.rightMargin:6;anchors.verticalCenter:parent.verticalCenter;spacing:3
+                        Tool{
+                            height:22;size:10;inset:6;steady:true;text:"跳转"
+                            fill:win.dark?"#1e324d":Qt.alpha(win.accent,0.12);tint:win.accent
+                            onClicked:win.openFragmentAt(modelData.docId,modelData.partId,-1)
+                        }
+                        Tool{
+                            height:22;size:10;inset:6;steady:true;text:"+链"
+                            fill:win.dark?"#1f3a3d":Qt.alpha("#06b6d4",0.14);tint:win.dark?"#22d3ee":"#0e7490"
+                            onClicked:{
+                                store.apply("insertWikiLink",{id:modelData.sourceId,targetTitle:modelData.title})
+                                win.notify("已写入跨文档双链 [["+modelData.title+"]]")
+                                Qt.callLater(desk.syncGpuGraph)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     Popup{
@@ -1740,17 +2638,49 @@ Rectangle {
                 Glyph{anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;width:14;symbol:"check";visible:win.cardDisplayMode==="checked";tint:win.accent}
                 onClicked:{win.cardDisplayMode="checked";cardModePopup.close()}
             }
+            Tool{
+                visible:!testing&&((ai.featureCatalog||[]).length>=0&&ai.isFeatureEnabled("card_key_info"))
+                objectName:"cardMode-ai";width:158;height:34;aligned:true;steady:true;symbol:"star";text:"AI 推荐要点"
+                Accessible.checked:win.cardDisplayMode==="ai"
+                tint:win.cardDisplayMode==="ai"?win.accent:win.ink
+                fill:win.cardDisplayMode==="ai"?(win.dark?"#1e324d":"#e4eeea"):"transparent"
+                Glyph{anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;width:14;symbol:"check";visible:win.cardDisplayMode==="ai";tint:win.accent}
+                onClicked:{
+                    const already=win.cardDisplayMode==="ai"
+                    win.cardDisplayMode="ai"
+                    cardModePopup.close()
+                    desk.requestAiKeyLines(already)
+                }
+            }
         }
     }
+    AiSweepEffect{
+        id:boardAiSweep
+        anchors.fill:parent
+        z:60
+        orientation:"vertical"
+        active:desk.aiKeyLinesLoading
+        badgeText:desk.aiKeyLinesLoading?"✦ AI 正在提炼卡片关键要点…":""
+    }
     Paper {
-        visible:win.advanced&&desk.groups.length&&desk.width>560;objectName:"map";width:110;height:69;radius:9;x:parent.width-width-20;y:parent.height-95
+        visible:win.advanced&&(win.graph?gpuGraph.nodeCount>0:desk.groups.length>0)&&desk.width>560;objectName:"map";width:110;height:69;radius:9;x:parent.width-width-20;y:parent.height-95
         Canvas{
             id:mini;anchors.fill:parent;anchors.margins:6
-            property int revision:desk.generation
+            property int revision:win.graph?gpuGraph.layoutRevision:desk.generation
             onRevisionChanged:requestPaint()
             onVisibleChanged:requestPaint()
             onPaint:{
                 let c=getContext("2d");c.reset()
+                if(win.graph){
+                    const pts=gpuGraph.minimapPoints()
+                    for(let i=0;i<pts.length;i++){
+                        const p=pts[i]
+                        c.fillStyle=p.active?"#3b82f6":(desk.colors[p.color]||desk.colors.blue)
+                        const s=p.active?4:2.5
+                        c.fillRect(p.nx*(width-s),p.ny*(height-s),s,s)
+                    }
+                    return
+                }
                 const spanX=Math.max(1,desk.maxX-desk.minX),spanY=Math.max(1,desk.maxY-desk.minY)
                 let k=Math.min(width/spanX,height/spanY)
                 c.translate((width-spanX*k)/2-desk.minX*k,(height-spanY*k)/2-desk.minY*k)
@@ -1768,9 +2698,9 @@ Rectangle {
         objectName:"zoomTools";visible:desk.toolsVisible;width:110;height:38;radius:11;x:win.advanced&&parent.width>=600?16:parent.width-width-(parent.width<600?8:20);y:parent.height-63
         Row {
             anchors.centerIn:parent
-            Tool {symbol:"minus";hint:"缩小画布";onClicked:desk.resizeZoom(desk.zoom-.1,desk.width/2,desk.height/2)}
-            Tool {width:43;size:12;text:Math.round(desk.zoom*100)+"%";hint:"重置缩放";onClicked:desk.resizeZoom(1,desk.width/2,desk.height/2)}
-            Tool {symbol:"plus";hint:"放大画布";onClicked:desk.resizeZoom(desk.zoom+.1,desk.width/2,desk.height/2)}
+            Tool {symbol:"minus";hint:"缩小画布";onClicked:desk.resizeZoom((win.graph?gpuGraph.zoom:desk.zoom)-.15,desk.width/2,desk.height/2)}
+            Tool {width:43;size:12;text:Math.round((win.graph?gpuGraph.zoom:desk.zoom)*100)+"%";hint:"重置缩放";onClicked:desk.resizeZoom(1,desk.width/2,desk.height/2)}
+            Tool {symbol:"plus";hint:"放大画布";onClicked:desk.resizeZoom((win.graph?gpuGraph.zoom:desk.zoom)+.15,desk.width/2,desk.height/2)}
         }
     }
 }

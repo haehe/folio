@@ -20,10 +20,21 @@ Rectangle {
     onRowsChanged:Qt.callLater(layoutResults)
     onQueryChanged:Qt.callLater(layoutResults)
     property string query:filter.text.trim().toLowerCase()
-    property var hits:query&&win.dataSet.id?store.search(query).filter(h=>!stars||settings.favorites.includes(h.doc)):[]
+    property int favRev:0
+    property var favoriteDocList:{
+        const r=favRev
+        const d=win.dataSet?.id
+        if(testing)return []
+        try{
+            const raw=store.vaultState("library-favorites","[]")
+            const arr=JSON.parse(raw||"[]")
+            return Array.isArray(arr)?arr:[]
+        }catch(e){return []}
+    }
+    property var hits:query&&win.dataSet.id?store.search(query).filter(h=>!stars||favoriteDocList.includes(h.doc)):[]
     property var rows: {
         let all=win.dataSet.docs
-        let docs=all.filter(d=>!stars||settings.favorites.includes(d.id))
+        let docs=all.filter(d=>!stars||favoriteDocList.includes(d.id))
         if(query)return docs.filter(d=>[d.title,d.description,d.label].some(t=>t&&t.toLowerCase().includes(query)))
             .concat(hits.slice(0,limit))
         if(concepts)return docs.filter(d=>d.concept)
@@ -45,11 +56,32 @@ Rectangle {
         if(ws.length&&ungrouped.length)out.push({section:"ungrouped",title:"未分组笔记"})
         return out.concat(ungrouped)
     }
-    Settings {id:settings;category:store.profile+"/library";property list<string> favorites:[];property string openWorkspaces:""}
+    Settings {id:settings;category:store.profile+"/library";property string openWorkspaces:""}
+    Connections{target:store;function onLibraryChanged(){library.favRev++}}
     function wsOpen(id){return !settings.openWorkspaces.split(",").includes(id)}
     function toggleWs(id){
         let closed=settings.openWorkspaces.split(",").filter(Boolean)
         settings.openWorkspaces=wsOpen(id)?closed.concat(id).join(","):closed.filter(k=>k!==id).join(",")
+    }
+    readonly property bool pointerInside: libraryHover.hovered
+    readonly property bool keepOpen: (filter.activeFocus && filter.text.trim().length > 0) || wsMenu.visible || docMenu.visible || wsDialog.visible || wsNoteDialog.visible || vaultPopup.visible
+    function clearSearchFocus(){ if (filter.activeFocus) filter.focus = false }
+    onKeepOpenChanged: if (!keepOpen && !pointerInside) win.scheduleSideClose()
+    HoverHandler {
+        id: libraryHover
+        blocking: !testing && win.floatingSide && win.sideDrawerOpen
+        onHoveredChanged: {
+            if (hovered) sideCloseTimer.stop()
+            else win.scheduleSideClose()
+        }
+    }
+    MouseArea {
+        anchors.fill: parent
+        z: -1
+        enabled: !testing && win.floatingSide && win.sideDrawerOpen
+        acceptedButtons: Qt.AllButtons
+        onPressed: e => e.accepted = true
+        onWheel: e => e.accepted = true
     }
     function search(){filter.forceActiveFocus();filter.selectAll()}
     function findTag(name){win.catalog=false;concepts=false;stars=false;filter.forceActiveFocus();filter.text="#[["+name+"]]"}
@@ -66,6 +98,7 @@ Rectangle {
         win.hideSidePanels()
         show(d.concept,false)
         win.drawer=false
+        win.sideHoverOpen=false
         win.manuscript=false
         if(id!==win.dataSet.id){filters.clear();win.titlesOnly=false;inspector.close()}
         store.select(id)
@@ -100,7 +133,7 @@ Rectangle {
         if(row.section==="inbox"){
             if(store.apply("openInbox",{})){
                 win.navTrail=[]
-                win.hideSidePanels();show(false,false);win.drawer=false;win.advanced=false;win.manuscript=false;board.reset();board.selected="";board.forceActiveFocus()
+                win.hideSidePanels();show(false,false);win.drawer=false;win.sideHoverOpen=false;win.advanced=false;win.manuscript=false;board.reset();board.selected="";board.forceActiveFocus()
             }
             return
         }
@@ -108,28 +141,60 @@ Rectangle {
         win.navTrail=[]
         go(row.doc||row.id,row.doc?row.id:"")
     }
-    function favorite(id){return settings.favorites.includes(id)}
+    function favorite(id){return favoriteDocList.includes(id)}
     function toggleStar(id){
-        settings.favorites=settings.favorites.includes(id)?settings.favorites.filter(k=>k!==id):[...settings.favorites,id]
+        const cur=favoriteDocList.slice()
+        const next=cur.includes(id)?cur.filter(k=>k!==id):[...cur,id]
+        store.setVaultState("library-favorites",JSON.stringify(next))
+        favRev++
     }
     function addReference(sid,conceptId){
         if(store.apply(sid?"reference":"referenceConcept",{sid:sid,conceptId:conceptId})){
-            show(win.dataSet.concept,false);win.drawer=false;board.forceActiveFocus()
+            show(win.dataSet.concept,false);win.drawer=false;win.sideHoverOpen=false;board.forceActiveFocus()
         }
     }
     Keys.onEscapePressed:e=>{
         if(query||stars||concepts){show(false,false);search()}
-        else if(win.drawer){win.drawer=false;board.forceActiveFocus()}
+        else if(win.drawer||win.sideHoverOpen){win.drawer=false;win.sideHoverOpen=false;board.forceActiveFocus()}
         else {filter.focus=false;board.forceActiveFocus()}
     }
-    Rectangle{anchors.right:parent.right;width:1;height:parent.height;color:win.line}
+    Rectangle{anchors.right:parent.right;width:1;height:parent.height;color:win.floatingSide&&win.sideDrawerOpen?win.syncedLineAt(width):win.line}
+    Shade{
+        visible:win.floatingSide&&win.sideDrawerOpen
+        x:parent.width;y:0;width:18;height:parent.height
+        curve:0;blur:18;rise:0;strength:win.dark?0.42:0.16
+    }
     Row {
         x:20;y:win.bar/2-10;spacing:8
         Glyph{symbol:"brand";width:27;tint:win.dark?win.ink:"#263531"}
         Text {text:"嵌念";font.pixelSize:18;font.bold:true;color:win.ink}
         Text {text:"Tessera";font.family:"Cambria";font.italic:true;font.pixelSize:18;color:win.graphite;anchors.verticalCenter:parent.verticalCenter}
     }
-    Tool {objectName:"collapseSide";x:parent.width-46;y:win.bar/2-16;symbol:"side";hint:"收起文库";onClicked:win.toggle()}
+    Tool {
+        objectName:"pinSide";x:parent.width-78;y:win.bar/2-16;symbol:"pin"
+        visible:!testing&&!win.overlaySide&&(win.solo||win.detached)
+        tint:prefs.sidebarPinned?win.accent:win.muted
+        fill:prefs.sidebarPinned?Qt.alpha(win.accent,0.14):"transparent"
+        hint:prefs.sidebarPinned?"取消固定（移开鼠标自动收回）":"固定左侧栏常驻"
+        onClicked:win.toggleSidebarPin()
+    }
+    Tool {
+        objectName:"collapseSide";x:parent.width-46;y:win.bar/2-16;symbol:"side"
+        tint:win.muted
+        fill:"transparent"
+        hint:"收起文库"
+        onClicked:{
+            if(testing||win.overlaySide){win.toggle();return}
+            if(win.floatingSide&&win.sideDrawerOpen){
+                library.clearSearchFocus()
+                sideOpenTimer.stop();sideCloseTimer.stop()
+                win.sideHoverOpen=false;win.drawer=false
+                board.forceActiveFocus()
+            }else{
+                win.toggleSidebarPin()
+            }
+        }
+    }
     TextField {
         id:filter;objectName:"librarySearch";Accessible.name:"搜索文库"
         x:16;y:win.bar+9;width:parent.width-33;height:34;leftPadding:34;rightPadding:30;placeholderText:"搜索文库…";placeholderTextColor:win.muted;color:win.ink
@@ -149,18 +214,18 @@ Rectangle {
     Column {
         id:nav;x:12;y:filter.y+filter.height+18;width:parent.width-25
         Tool {objectName:"allDocs";aligned:true;width:parent.width;height:36;text:"文档工作台";symbol:"library"
-            onClicked:{win.hideSidePanels();library.show(false,false);win.drawer=false;library.revealCurrent()}}
+            onClicked:{win.hideSidePanels();library.show(false,false);win.drawer=false;win.sideHoverOpen=false;library.revealCurrent()}}
         Tool {objectName:"conceptDocs";aligned:true;width:parent.width;height:36;text:testing?"核心碎片":"概念整理";symbol:"concept"
             tint:win.catalog?win.link:win.ink;fill:win.catalog?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.catalog
-            onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.catalog=next}}
+            onClicked:{const next=!win.catalog;win.hideSidePanels();library.show(next,false);win.drawer=false;win.sideHoverOpen=false;win.catalog=next}}
         Tool {objectName:"favoriteDocs";visible:!testing;aligned:true;width:parent.width;height:36;text:"收藏文档";symbol:"filledStar";iconTint:"#eab308"
             tint:win.favoritesOpen?win.link:win.ink;fill:win.favoritesOpen?Qt.alpha(win.link,.09):"transparent";Accessible.checked:win.favoritesOpen
-            onClicked:{const next=!win.favoritesOpen;win.hideSidePanels();win.drawer=false;win.catalog=false;win.favoritesOpen=next}}
+            onClicked:{const next=!win.favoritesOpen;win.hideSidePanels();win.drawer=false;win.sideHoverOpen=false;win.catalog=false;win.favoritesOpen=next}}
         Tool {objectName:"readPaper";aligned:true;Accessible.checked:reader.visible&&!win.detached&&!win.catalog
-            fill:Accessible.checked?Qt.alpha(win.link,.09):"transparent";width:parent.width;height:36;text:"阅读 PDF";symbol:"pdf";iconTint:"#c6533d";onClicked:win.goToPaper()}
+            fill:Accessible.checked?Qt.alpha(win.link,.09):"transparent";width:parent.width;height:36;text:"阅读 PDF";symbol:"pdf";iconTint:"#c6533d";onClicked:{win.sideHoverOpen=false;win.goToPaper()}}
         Tool {objectName:"showStudy";aligned:true;width:parent.width;height:36;text:"学习伴侣";symbol:"clock";Accessible.checked:study.visible
             tint:study.visible?win.link:win.ink;fill:study.visible?Qt.alpha(win.link,.09):"transparent"
-            onClicked:{win.drawer=false;if(study.visible)study.close();else study.openTab(0)}}
+            onClicked:{win.drawer=false;win.sideHoverOpen=false;if(study.visible)study.close();else study.openTab(0)}}
         Item {
             width:parent.width;height:60
             Text{x:10;y:32;text:library.query?"搜索结果":library.concepts?"我的概念":library.stars?"星标文档":"我的文档";font.pixelSize:12;color:win.muted}
@@ -188,7 +253,7 @@ Rectangle {
                     readonly property bool isHeader:!!row.section
                     property bool current:isInbox?(!!row.id&&row.id===win.dataSet.id):(!isHeader&&!row.doc&&row.id===win.dataSet.id)
                     property bool canPull:!!library.query&&!!row.concept&&!row.doc&&!current
-                    property bool favorite:!isHeader&&!row.doc&&settings.favorites.includes(row.id)
+                    property bool favorite:!isHeader&&!row.doc&&library.favoriteDocList.includes(row.id)
                     property bool expanded:isWs?library.wsOpen(row.wsId):row.section==="paper"?library.papersOpen:library.notesOpen
                     width:list.width;height:isUngrouped?28:isHeader?36:row.doc?50:34
                     HoverHandler{id:hoverRow}

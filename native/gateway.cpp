@@ -79,10 +79,10 @@ QVariantMap Gateway::enqueueAsk(QVariantMap payload){
 
 static QString norm(QString s){return s.trimmed().normalized(QString::NormalizationForm_C).toCaseFolded();}
 static QString findConcept(const Library &lib,QString name){
-    if(lib.docs.value(name).conceptPage())return name;
-    for(auto id:lib.order){
-        const auto &doc=lib.docs[id];
-        if(doc.conceptPage()&&norm(doc.title)==norm(name))return id;
+    if(lib.doc(name).conceptPage())return name;
+    for(const auto &id:lib.order()){
+        const auto d=lib.doc(id);
+        if(d.conceptPage()&&norm(d.title)==norm(name))return id;
     }
     return {};
 }
@@ -126,18 +126,18 @@ Response Gateway::handle(const LocalRequest &req){
         return error(409,"Active document changed");
     auto state=[&]{
         QJsonArray docs;
-        for(auto id:lib.order)if(!lib.docs[id].conceptPage())docs.append(Json{{"id",id},{"title",lib.docs[id].title}});
-        return Json{{"documents",docs},{"activeDocumentId",lib.docs[doc].conceptPage()?QString():doc},
+        for(const auto &id:lib.order())if(!lib.doc(id).conceptPage())docs.append(Json{{"id",id},{"title",lib.doc(id).title}});
+        return Json{{"documents",docs},{"activeDocumentId",lib.doc(doc).conceptPage()?QString():doc},
             {"streamEnabled",lib.meta("documents",doc)["pdfStreamSession"].toObject()["enabled"].toBool()}};
     };
-    if(path=="/v1/context"&&!post)return Json{{"docTitle",lib.docs[doc].title},{"page",session.pdf->number},
+    if(path=="/v1/context"&&!post)return Json{{"docTitle",lib.doc(doc).title},{"page",session.pdf->number},
         {"hasActivePdf",session.pdf->count>0},{"pdfPath",session.readerSource()["path"]}};
     if(path=="/v1/state"){
         if(!post)return state();
         if((body.contains("activeDocumentId")&&!body["activeDocumentId"].isString())||
            (body.contains("streamEnabled")&&!body["streamEnabled"].isBool()))return error(400,"Invalid state");
         auto to=body["activeDocumentId"].toString(doc);
-        if(!lib.docs.contains(to)||lib.docs[to].conceptPage()||(!body["activeDocumentId"].isString()&&!body["streamEnabled"].isBool()))
+        if(!lib.hasDoc(to)||lib.doc(to).conceptPage()||(!body["activeDocumentId"].isString()&&!body["streamEnabled"].isBool()))
             return error(400,"Invalid state");
         if(body["streamEnabled"].isBool()&&!session.commit([&](Library &w){
             w.stream(to,body["streamEnabled"].toBool());
@@ -183,7 +183,7 @@ Response Gateway::handle(const LocalRequest &req){
             auto meta=QStringList{provider,origin};meta.removeAll("");
             text="> "+meta.join(" · ")+"\n\n"+text;
         }
-        if(lib.docs[doc].conceptPage())return error(409,"Select a notebook first");
+        if(lib.doc(doc).conceptPage())return error(409,"Select a notebook first");
         bool stream=state()["streamEnabled"].toBool()&&!busyEditing;
         if(stream){
             QString focus,ocr;
@@ -215,9 +215,10 @@ Response Gateway::handle(const LocalRequest &req){
                 focus=w.create(doc,title,text,image?"image":"text",src);
                 if(image&&body["cropMode"]!="chart"){
                     w.formula(focus,asset,source);
-                    for(auto v:w.index.value("formulaAttachments").toObject())if(v.toObject()["cardId"]==w.parts[focus].segment)
-                        ocr=v.toObject()["id"].toString();
-                    if(!session.ocrAvailable()){
+                    const auto focusSid=w.part(focus).segment;
+                    for(const auto &v:w.docFormulas(doc))if(v["cardId"]==focusSid)
+                        ocr=v["id"].toString();
+                    if(!session.ocrAvailable()&&!ocr.isEmpty()){
                         auto info=w.meta("formulaAttachments",ocr);info["ocrStatus"]="failed";
                         w.setMeta("formulaAttachments",ocr,info);ocr.clear();
                     }
@@ -254,13 +255,13 @@ Response Gateway::handle(const LocalRequest &req){
             id=w.createDocument(title,true);
             auto description=body["description"].toString().trimmed();
             require(!description.contains("<!-- chenxi:")&&!description.contains("\n## ")&&!description.startsWith("## "),"Invalid description");
-            if(!description.isEmpty())w.docs[id].header+="\n\n"+description;
+            if(!description.isEmpty())w.mutateDoc(id,true).doc.header+="\n\n"+description;
             auto sheet=body["initialSheetTitle"].toString().trimmed();
             if(!text.isEmpty()||!sheet.isEmpty())w.create(id,sheet.isEmpty()?title:sheet,text,"text");
         }))return error(409,"Unable to save");
         auto detail=session.queryConcept({{"action","get"},{"id",id}}).value("body").toMap();
         // A committed creation must never be reported as an unsuccessful write.
-        if(detail.isEmpty())detail={{"ok",true},{"concept",QVariantMap{{"id",id},{"title",lib.docs[id].title}}}};
+        if(detail.isEmpty())detail={{"ok",true},{"concept",QVariantMap{{"id",id},{"title",lib.doc(id).title}}}};
         detail["created"]=created;
         return Response(Json::fromVariantMap(detail),Code(created?201:200));
     }
@@ -272,13 +273,13 @@ Response Gateway::handle(const LocalRequest &req){
         if(post && !match.captured(2).isEmpty()){
             if(title.isEmpty()||!body["body"].isString())return error(400,"Missing sheet data");
             QString pid;
-            for(auto p:lib.docs[id].order)if(norm(lib.parts[p].title)==norm(title))pid=p;
+            for(const auto &p:lib.doc(id).order)if(norm(lib.part(p).title)==norm(title))pid=p;
             bool created=pid.isEmpty();
             if(!session.commit([&](Library &w){
                 if(created)pid=w.create(id,title,text,"text");
                 else {
-                    auto prev=w.parts[pid].body;
-                    title=w.parts[pid].title;
+                    auto prev=w.part(pid).body;
+                    title=w.part(pid).title;
                     if(body["mode"]=="append"){
                         while(!prev.isEmpty()&&prev.back().isSpace())prev.chop(1);
                         if(!prev.isEmpty())text=prev+(text.isEmpty()?"":"\n\n"+text);
@@ -286,7 +287,7 @@ Response Gateway::handle(const LocalRequest &req){
                     w.update(id,pid,title,text);
                 }
             }))return error(409,"Unable to save");
-            Json sheet{{"id",lib.parts[pid].segment},{"title",title},{"body",text}};
+            Json sheet{{"id",lib.part(pid).segment},{"title",title},{"body",text}};
             return Response(Json{{"ok",true},{"created",created},{"conceptId",id},{"sheet",sheet}},Code(created?201:200));
         }
     }

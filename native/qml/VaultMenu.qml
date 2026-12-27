@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 Popup {
-    id:dialog;objectName:"libraryManager";modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent
+    id:dialog;objectName:"libraryManager";modal:true;focus:true;parent:win.contentItem;anchors.centerIn:parent;z:200
     width:Math.min(520,win.width-30);padding:18;background:Paper{lift:true}
     property string action:""
     property var plan:null

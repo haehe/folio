@@ -28,6 +28,11 @@ FocusScope {
     property string sheetKey:""
     function clear(){
         items=[];current=0;input=null;folds=[];selected=[];past=[];future=[];proposal=-1;editGroup=-1;sourceId="";codeRowFocus="";recentFocusRow=-1;recentFocusAt=0;recentFocusX=0;recentFocusY=0
+        rowAutoLinks=({})
+        const curPid=hasEditor?String(editPopup.pid||""):""
+        if(!curPid||curPid!==scannedPartId){
+            clearAutoLinks()
+        }
     }
     readonly property bool hasEditor: typeof editPopup !== "undefined" && !!editPopup
     function subtreeEndAt(i){
@@ -124,7 +129,7 @@ FocusScope {
         if(testing||!writer.pageMode||!hasEditor)return null
         const pid=editPopup.pid
         if(!pid)return null
-        const raw=views.value("folds-"+pid,"")
+        const raw=store.vaultState("folds-"+pid,"")
         if(raw===""||raw===undefined||raw===null)return null
         try{const a=JSON.parse(raw);return Array.isArray(a)?a:null}catch(e){return null}
     }
@@ -132,7 +137,7 @@ FocusScope {
         if(testing||!writer.pageMode||!hasEditor)return
         const pid=editPopup.pid
         if(!pid)return
-        views.setValue("folds-"+pid,JSON.stringify(foldKeys()))
+        store.setVaultState("folds-"+pid,JSON.stringify(foldKeys()))
     }
     // 表格列宽：按「同级序号路径」为键随碎片保存在 views 设置中（表格内容可在正文里修改，列宽不写入 Markdown）。
     function siblingPath(i){
@@ -155,7 +160,7 @@ FocusScope {
         const pid=editPopup.pid
         if(!pid)return []
         try{
-            const raw=views.value("tables-"+pid,"")
+            const raw=store.vaultState("tables-"+pid,"")
             const map=raw?JSON.parse(raw):{}
             const w=map[siblingPath(i)]
             return Array.isArray(w)?w:[]
@@ -166,10 +171,10 @@ FocusScope {
         const pid=editPopup.pid
         if(!pid)return
         try{
-            const raw=views.value("tables-"+pid,"")
+            const raw=store.vaultState("tables-"+pid,"")
             const map=raw?JSON.parse(raw):{}
             map[siblingPath(i)]=values
-            views.setValue("tables-"+pid,JSON.stringify(map))
+            store.setVaultState("tables-"+pid,JSON.stringify(map))
         }catch(e){}
     }
     // 表格单元格逐一修改后，把新的 Markdown 表格写回当前大纲行（沿用 typing 的撤销分组与自动保存）。
@@ -213,55 +218,214 @@ FocusScope {
         if(bestRow>=0){current=bestRow;Qt.callLater(reveal)}
     }
     property var rowAutoLinks:({})
-    property var autoLinkQueue:[]
-    property var autoLinkJob:null
+    property var scannedAutoLinks:[]
+    property string scannedPartId:""
+    property bool aiFilterApplied:false
+    property int lastRejectedCount:0
+    property var aiSuggestions:[]
+    property bool manualAiLinkPending:false
+    property bool aiBarOpen:false
+    property bool pendingRunAiFilter:false
+    property bool pendingForceAiFilter:false
+    function clearAutoLinks(){
+        autoLinkDebounce.stop()
+        pendingRunAiFilter=false
+        pendingForceAiFilter=false
+        if(typeof ai!=="undefined"&&ai&&ai.cancelAutoLinkScan)ai.cancelAutoLinkScan()
+        scannedAutoLinks=[]
+        scannedPartId=""
+        aiFilterApplied=false
+        lastRejectedCount=0
+        aiSuggestions=[]
+        rowAutoLinks=({})
+        aiBarOpen=false
+        manualAiLinkPending=false
+    }
+    function scheduleAutoLinkScan(runAi,forceAi,delayMs){
+        if(testing||!prefs.autoLinkSuggest||!hasEditor||!editPopup.pid)return
+        pendingRunAiFilter=pendingRunAiFilter||!!runAi
+        pendingForceAiFilter=pendingForceAiFilter||!!forceAi
+        autoLinkDebounce.interval=(delayMs!==undefined&&delayMs>0)?delayMs:2200
+        autoLinkDebounce.restart()
+    }
+    function triggerUnifiedAutoLinks(forceAi){
+        if(testing||!hasEditor||!editPopup.pid)return
+        const useAi=!!(ai.configured&&(forceAi||prefs.aiAutoLinkOnSave))
+        if(forceAi)manualAiLinkPending=true
+        scheduleAutoLinkScan(useAi,!!forceAi,forceAi?120:2200)
+    }
+    Connections{
+        target:prefs
+        function onAutoLinkSuggestChanged(){
+            if(!prefs.autoLinkSuggest)treeRoot.clearAutoLinks()
+        }
+    }
     Timer{
-        id:autoLinkTimer
-        interval:180;repeat:false
-        onTriggered:treeRoot.pumpAutoLinkScan()
-    }
-    function enqueueAutoLinkScan(rowId,text,partId){
-        if(!rowId||!text||!String(text).trim())return
-        const q=autoLinkQueue.filter(x=>x.rowId!==rowId)
-        q.push({rowId:rowId,text:String(text),partId:String(partId||"")})
-        autoLinkQueue=q
-        if(!autoLinkTimer.running){
-            autoLinkTimer.interval=180
-            autoLinkTimer.start()
+        id:autoLinkDebounce
+        interval:2200;repeat:false
+        onTriggered:{
+            if(testing||!prefs.autoLinkSuggest||!treeRoot.hasEditor||!editPopup.pid)return
+            const runAi=treeRoot.pendingRunAiFilter&&ai.configured
+            const forceAi=treeRoot.pendingForceAiFilter&&runAi
+            treeRoot.pendingRunAiFilter=false
+            treeRoot.pendingForceAiFilter=false
+            const liveBody=(typeof writer!=="undefined"&&writer&&writer.field)?String(writer.field.text||""):""
+            ai.scanAutoLinks(editPopup.pid,liveBody,win.dismissedAutoLinks(editPopup.pid),runAi,forceAi,!treeRoot.manualAiLinkPending)
         }
     }
-    function pumpAutoLinkScan(){
-        try{
-            if(!autoLinkJob){
-                if(!autoLinkQueue.length)return
-                const q=autoLinkQueue.slice()
-                const item=q.shift()
-                autoLinkQueue=q
-                const scan=win.prepareAutoLinkScan(item.text,item.partId)
-                if(!scan){
-                    if(autoLinkQueue.length){autoLinkTimer.interval=20;autoLinkTimer.restart()}
-                    return
+    function rowSheetKey(idx){
+        if(!sheetMode||idx<0||idx>=items.length)return ""
+        const units=sheetUnits
+        for(let u=0;u<units.length;u++){
+            if(idx>=units[u].start&&idx<units[u].end)return units[u].hasChildren?units[u].title:"__overview__"
+        }
+        return ""
+    }
+    function matchPhraseInProse(rawText,phrase){
+        const stripped=String(rawText||"").replace(/\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|\$[^$\n]+\$|`[^`\n]*`/g," ")
+        const strippedLow=stripped.toLowerCase()
+        const pLow=String(phrase||"").trim().toLowerCase()
+        if(!pLow)return false
+        if(strippedLow.indexOf(pLow)>=0)return true
+        return strippedLow.replace(/\*\*/g,"").replace(/__/g,"").indexOf(pLow)>=0
+    }
+    function rebuildRowAutoLinks(){
+        if(!prefs.autoLinkSuggest){
+            rowAutoLinks=({})
+            aiSuggestions=[]
+            return
+        }
+        const pid=hasEditor?String(editPopup.pid||""):""
+        if(!pid||scannedPartId!==pid||!Array.isArray(scannedAutoLinks)||!scannedAutoLinks.length){
+            rowAutoLinks=({})
+            aiSuggestions=[]
+            return
+        }
+        const dismissed=win.dismissedAutoLinks(pid)
+        const merged=Object.create(null)
+        const suggs=[]
+        const seenSug=Object.create(null)
+
+        for(let i=0;i<items.length;i++){
+            const row=items[i]
+            if(!row||!row.id)continue
+            const raw=String(row.text||"")
+            if(!raw.trim()||isBlockText(raw)||isTableBlock(raw))continue
+
+            const list=[]
+            const seen=Object.create(null)
+            const sk=rowSheetKey(i)
+            const isVis=!hidden(i)
+            for(let hi=0;hi<scannedAutoLinks.length;hi++){
+                const h=scannedAutoLinks[hi]
+                if(!h||!h.phrase||!h.targetTitle)continue
+                const ph=String(h.phrase).trim()
+                const tg=String(h.targetTitle).trim()
+                const pk=ph.toLowerCase()
+                if(!ph||!tg||dismissed.includes(pk)||seen[pk])continue
+                if(!matchPhraseInProse(raw,ph))continue
+                seen[pk]=true
+                const src=String(h.source||"local")
+                const rsn=String(h.reason||"")
+                list.push({phrase:ph,targetTitle:tg,reason:rsn,source:src})
+                const sugKey=pk+"|"+tg.toLowerCase()
+                if(!seenSug[sugKey]){
+                    seenSug[sugKey]=true
+                    suggs.push({
+                        rowIndex:i,
+                        rowId:row.id,
+                        phrase:ph,
+                        targetTitle:tg,
+                        reason:rsn,
+                        source:src,
+                        sheetKey:sk,
+                        sheetTitle:(sk==="__overview__"?"概览":sk),
+                        inCurrentSheet:isVis
+                    })
                 }
-                autoLinkJob={rowId:item.rowId,text:item.text,scan:scan}
             }
-            const done=win.stepAutoLinkScan(autoLinkJob.scan,20)
-            if(!done){
-                autoLinkTimer.interval=20
-                autoLinkTimer.restart()
-                return
-            }
-            const hits=win.finishAutoLinkScan(autoLinkJob.scan)
-            const rid=autoLinkJob.rowId
-            autoLinkJob=null
-            if(items.some(x=>x&&x.id===rid)){
-                const copy=Object.assign({},rowAutoLinks)
-                copy[rid]=hits
-                rowAutoLinks=copy
-            }
-            if(autoLinkQueue.length){autoLinkTimer.interval=40;autoLinkTimer.restart()}
-        }catch(e){
-            autoLinkJob=null
+            if(list.length)merged[row.id]=list
         }
+        rowAutoLinks=merged
+        aiSuggestions=suggs
+    }
+    function requestManualAiLinks(){
+        if(!hasEditor||!editPopup.pid)return
+        manualAiLinkPending=true
+        win.notify("正在后台扫描并调用 AI 滤除无关撞词…")
+        scheduleAutoLinkScan(true,true,80)
+    }
+    function jumpToAiSuggestion(sug){
+        if(!sug)return
+        let idx=items.findIndex(r=>r&&r.id===sug.rowId)
+        if(idx<0&&sug.rowIndex>=0&&sug.rowIndex<items.length)idx=sug.rowIndex
+        if(idx<0)return
+        const sk=rowSheetKey(idx)
+        if(sheetMode&&sk&&sk!==writer.sheetKey)writer.setSheet(sk)
+        Qt.callLater(()=>{
+            current=idx
+            reveal()
+        })
+    }
+    function applyAiSuggestion(sug){
+        if(!sug)return
+        let idx=items.findIndex(r=>r&&r.id===sug.rowId)
+        if(idx<0&&sug.rowIndex>=0&&sug.rowIndex<items.length)idx=sug.rowIndex
+        if(idx<0)return
+        applyAutoLink(idx,sug.phrase,sug.targetTitle)
+        win.notify("已建立双链 → 「"+sug.targetTitle+"」")
+    }
+    function applyAllAiSuggestions(){
+        const list=aiSuggestions.slice()
+        if(!list.length)return
+        let applied=0
+        const next=items.slice()
+        const escRe=x=>x.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+        for(let s=0;s<list.length;s++){
+            const sug=list[s]
+            let idx=next.findIndex(r=>r&&r.id===sug.rowId)
+            if(idx<0)continue
+            const row=next[idx]
+            const text=String(row.text||"")
+            const phrase=String(sug.phrase||"")
+            const targetTitle=String(sug.targetTitle||"")
+            const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
+            const re=isAscii
+                ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(phrase)+")(?![A-Za-z0-9_])","i")
+                :new RegExp("("+escRe(phrase)+")","i")
+            let replaced=false
+            const nextText=text.split(/(\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?|`[^`\n]*`|\$[^$\n]+\$)/g).map((seg,k)=>{
+                if(k%2===1||replaced)return seg
+                if(isAscii){
+                    return seg.replace(re,(full,pre,m)=>{
+                        replaced=true
+                        return pre+(m.toLowerCase()===targetTitle.toLowerCase()?("[["+targetTitle+"]]"):("[["+targetTitle+"|"+m+"]]"))
+                    })
+                }
+                return seg.replace(re,m=>{
+                    replaced=true
+                    return m.toLowerCase()===targetTitle.toLowerCase()?("[["+targetTitle+"]]"):("[["+targetTitle+"|"+m+"]]")
+                })
+            }).join("")
+            if(replaced){
+                next[idx]=Object.assign({},row,{text:nextText})
+                applied++
+            }
+        }
+        if(applied>0){
+            change(next,current,0,true)
+            scannedAutoLinks=[]
+            rebuildRowAutoLinks()
+            aiBarOpen=false
+            win.notify("已批量建立 "+applied+" 处疑似双链")
+        }
+    }
+    function dismissAiSuggestion(sug){
+        if(!sug)return
+        if(hasEditor&&editPopup.pid)win.dismissAutoLink(editPopup.pid,sug.phrase)
+        const pLow=String(sug.phrase||"").toLowerCase()
+        scannedAutoLinks=scannedAutoLinks.filter(x=>String(x?.phrase||"").toLowerCase()!==pLow)
+        rebuildRowAutoLinks()
     }
     property bool ctrlHeld:false
     property var selLinkTarget:null
@@ -275,20 +439,8 @@ FocusScope {
         }
     }
     function scanVisibleRowsAutoLinks(){
-        if(testing||!prefs.autoLinkSuggest||!items||!items.length)return
-        autoLinkTimer.stop()
-        autoLinkJob=null
-        const pid=hasEditor?editPopup.pid:""
-        const q=[]
-        for(let i=0;i<items.length&&q.length<60;i++){
-            if(hidden(i))continue
-            const row=items[i]
-            if(!row||!row.id||!String(row.text||"").trim())continue
-            if(isBlockText(row.text)||isTableBlock(row.text))continue
-            q.push({rowId:row.id,text:String(row.text),partId:String(pid||"")})
-        }
-        autoLinkQueue=q
-        if(q.length){autoLinkTimer.interval=220;autoLinkTimer.restart()}
+        if(testing||!prefs.autoLinkSuggest||!hasEditor||!editPopup.pid)return
+        scheduleAutoLinkScan(!!(ai.configured&&prefs.aiAutoLinkOnSave),false,650)
     }
     function applyAutoLink(idx,phrase,targetTitle){
         if(idx<0||idx>=items.length)return
@@ -317,17 +469,56 @@ FocusScope {
             list[idx]=Object.assign({},row,{text:nextText})
             change(list,idx,0,true)
         }
-        const copy=Object.assign({},rowAutoLinks)
-        copy[row.id]=(copy[row.id]||[]).filter(x=>x.phrase.toLowerCase()!==phrase.toLowerCase())
-        rowAutoLinks=copy
+        const pLow=String(phrase||"").toLowerCase()
+        scannedAutoLinks=scannedAutoLinks.filter(x=>String(x?.phrase||"").toLowerCase()!==pLow)
+        rebuildRowAutoLinks()
     }
     function dismissRowAutoLink(idx,phrase){
         if(idx<0||idx>=items.length)return
-        const row=items[idx]
         if(hasEditor&&editPopup.pid)win.dismissAutoLink(editPopup.pid,phrase)
-        const copy=Object.assign({},rowAutoLinks)
-        copy[row.id]=(copy[row.id]||[]).filter(x=>x.phrase.toLowerCase()!==phrase.toLowerCase())
-        rowAutoLinks=copy
+        const pLow=String(phrase||"").toLowerCase()
+        scannedAutoLinks=scannedAutoLinks.filter(x=>String(x?.phrase||"").toLowerCase()!==pLow)
+        rebuildRowAutoLinks()
+    }
+    Connections{
+        target:ai
+        function onLocalAutoLinksReady(partId,hits){
+            if(!treeRoot.hasEditor||editPopup.pid!==partId||!prefs.autoLinkSuggest)return
+            const list=win.toArray(hits)
+            treeRoot.scannedPartId=partId
+            treeRoot.scannedAutoLinks=list
+            treeRoot.aiFilterApplied=false
+            treeRoot.lastRejectedCount=0
+            treeRoot.rebuildRowAutoLinks()
+        }
+        function onAutoLinksReady(partId,hits,fromCache,rejectedCount){
+            if(!treeRoot.hasEditor||editPopup.pid!==partId||!prefs.autoLinkSuggest)return
+            const list=win.toArray(hits)
+            treeRoot.scannedPartId=partId
+            treeRoot.scannedAutoLinks=list
+            treeRoot.aiFilterApplied=true
+            treeRoot.lastRejectedCount=rejectedCount||0
+            treeRoot.rebuildRowAutoLinks()
+            const wasManual=treeRoot.manualAiLinkPending
+            treeRoot.manualAiLinkPending=false
+            const count=treeRoot.aiSuggestions.length
+            if(wasManual){
+                const filteredTip=(rejectedCount>0)?("（AI 滤除 "+rejectedCount+" 处无关撞词）"):"（无误匹配）"
+                if(count>0){
+                    treeRoot.aiBarOpen=true
+                    win.notify("疑似双链：保留 "+count+" 处"+filteredTip)
+                }else{
+                    win.notify("疑似双链：暂无有效关联"+filteredTip)
+                }
+            }else if(!fromCache&&rejectedCount>0){
+                win.notify("AI 已滤除 "+rejectedCount+" 处无关撞词")
+            }
+        }
+        function onAiFailed(msg){
+            if(treeRoot.manualAiLinkPending){
+                treeRoot.manualAiLinkPending=false
+            }
+        }
     }
     // 切换 sheet 标签后不自动进入第一行编辑，保持阅读/浏览态。
     function afterSheetChange(){
@@ -335,6 +526,7 @@ FocusScope {
         current=first>=0?first:0
         input=null;selected=[];codeRowFocus="";sourceId=""
         if(writer.pageMode&&typeof sheet!=="undefined"&&sheet&&sheet.rest)sheet.rest()
+        rebuildRowAutoLinks()
         Qt.callLater(reveal)
         if(!testing&&prefs.autoLinkSuggest)Qt.callLater(scanVisibleRowsAutoLinks)
     }
@@ -1132,9 +1324,9 @@ FocusScope {
             const prevRowText=field?field.text.slice(0,field.selectionStart):(items[i]?.text||"")
             if(proposal>=0||items[i].mode)derive(proposal>=0?proposal:i)
             else split(i,field?field.selectionStart:items[i].text.length,field?field.selectionEnd:items[i].text.length)
-            // 先立即完成换行，再异步分片扫描上一行的疑似双链，不阻塞输入线程。
-            if(!testing&&prefs.autoLinkSuggest&&field&&prevRowId&&prevRowText.trim()&&!isBlockText(prevRowText)&&!isTableBlock(prevRowText))
-                enqueueAutoLinkScan(prevRowId,prevRowText,hasEditor?editPopup.pid:"")
+            // 先立即完成换行，再在后台线程防抖扫描疑似双链（不阻塞 UI 线程）。
+            if(!testing&&prefs.autoLinkSuggest&&field&&prevRowText.trim()&&!isBlockText(prevRowText)&&!isTableBlock(prevRowText))
+                scheduleAutoLinkScan(!!(ai.configured&&prefs.aiAutoLinkOnSave),false,2200)
             return true
         }
         if(k===Qt.Key_Up||k===Qt.Key_Down){
@@ -1320,6 +1512,27 @@ FocusScope {
         change(list,at-1,0)
         return true
     }
+    function insertMarkdownText(mdText){
+        const cleaned=normalizePastedLatex(String(mdText||"")).trim()
+        if(!cleaned)return false
+        const parsed=author.run("parseBody",[cleaned,[]])||[]
+        if(!parsed.length)return false
+        let baseIdx=(current>=0&&current<items.length)?current:Math.max(0,items.length-1)
+        let baseDepth=items[baseIdx]?.depth||0
+        if(sheetMode&&sheetView.active&&!sheetView.overview)baseDepth=Math.max(1,baseDepth)
+        const list=items.slice()
+        const replaceCur=list.length>0&&!String(list[baseIdx]?.text||"").trim()
+        let at=replaceCur?baseIdx:Math.min(list.length,baseIdx+1)
+        if(replaceCur)list.splice(baseIdx,1)
+        for(let n=0;n<parsed.length;n++){
+            const r=parsed[n]
+            const t=r.text||""
+            const block=isBlockText(t)||isTableBlock(t)
+            list.splice(at++,0,author.run("newRow",[t,Math.max(0,baseDepth+(r.depth||0)),r.marker||(block?"":"- ")]))
+        }
+        change(list,Math.max(0,at-1),0,true)
+        return true
+    }
     Rectangle{visible:!writer.pageMode;anchors.fill:parent;radius:7;border.color:win.line;color:win.tools}
     Flickable{
         id:flick;anchors.fill:parent;anchors.margins:writer.pageMode?0:5;clip:!writer.pageMode;interactive:!writer.pageMode;boundsBehavior:Flickable.StopAtBounds
@@ -1364,7 +1577,7 @@ FocusScope {
                     height:!visible?0
                         :preview?Math.max(29,(tableRow?tableBlock.height:(derivBlock?derivPreview.height:display.height))+5)
                         :blockNormal?Math.max(page?29:38,(codeRow?codeBox.height+codeBox.y:derivBox.y+derivBox.height+(derivLive?8+derivPreview.height+16:0))+(page?4:8))
-                        :Math.max(page?29:38,area.height+(liveMath?livePanel.height+8:0))
+                        :Math.max(page?29:38,area.height)
                     radius:6;color:treeRoot.selected.includes(modelData.id)||writer.targetLine===sourceLine?Qt.alpha(win.accent,.15):(area.activeFocus||codeArea.activeFocus||derivArea.activeFocus||(tableRow&&tableBlock.active))||hover.hovered?Qt.alpha(win.hover,page?.55:1):"transparent"
                     border.color:win.accent;border.width:writer.targetLine===sourceLine?1:0
                     HoverHandler{id:hover}
@@ -1525,7 +1738,7 @@ FocusScope {
                         opacity:row.preview?0:1;z:row.preview?-1:1
                         activeFocusOnPress:!row.preview
                         x:row.indent+(row.page?35:60)+row.gutter;width:row.width-x-(modelData.mode?62:0)
-                        padding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:(treeRoot.isTableBlock(modelData.text)||row.source)?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
+                        leftPadding:row.page?2:8;rightPadding:row.page?6:8;topPadding:row.page?3:8;bottomPadding:row.page?2:8;color:row.page?win.writerInk:win.ink;font.family:(treeRoot.isTableBlock(modelData.text)||row.source)?"Consolas":win.font.family;font.pixelSize:Math.round(15*win.fontScale);selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         background:null;text:modelData.text;placeholderText:index?"继续书写":"输入正文，回车新增，Tab 缩进"
                         property int blockIndex:index
                         onActiveFocusChanged:{
@@ -1646,16 +1859,18 @@ FocusScope {
                             }
                         }
                     }
-                    // 边打边渲染预览框（Electron 的 .wp-math-live）。
+                    // 边打边渲染浮层预览框（悬浮于编辑行下方，不撑大行高、不顶动下方文字）。
                     Rectangle{
                         id:livePanel;objectName:"mathLive"+index
                         visible:row.liveMath
+                        z:35
                         x:area.x+2;y:area.height+4
                         width:Math.max(1,area.width-4)
                         height:liveDoc.height+16
                         radius:7
                         color:win.dark?"#1f1f1f":"#fafaf7"
                         border.width:1;border.color:win.writerLine
+                        Shade{blur:14;rise:4;strength:win.dark?0.34:0.12}
                         Content{
                             id:liveDoc
                             x:12;y:8;width:Math.max(1,parent.width-24)

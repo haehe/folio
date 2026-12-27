@@ -15,7 +15,7 @@ QString checksum(const QString &file){
 }
 QVariantMap encoded(const Library &lib){
     QVariantMap out;
-    const auto files=lib.encode();
+    const auto files=lib.encodeBundleV1();
     for(auto it=files.cbegin();it!=files.cend();++it)out[it.key()]=QString::fromUtf8(it.value());
     return out;
 }
@@ -72,26 +72,30 @@ struct Import {
         for(auto i=generated.cbegin();i!=generated.cend();++i)files[i.key()]=i.value().toString().toUtf8();
         result=replace&&renamed.isEmpty()?incoming:Library::decode(files);
         if(!replace){
-            for(auto it=lib.parts.cbegin();it!=lib.parts.cend();++it){
-                const auto &old=it.value();auto p=result.parts.value(it.key());
+            for(const auto &pid:lib.allPartIds()){
+                const auto old=lib.part(pid);
+                auto p=result.part(pid);
                 require(p.id==old.id&&p.segment==old.segment&&p.reference==old.reference&&p.body==old.body&&p.title==old.title,"合并会改变已有碎片，已中止");
-                result.parts[it.key()]=old;
+                result.mutatePart(pid,true)=old;
             }
-            for(const auto &d:lib.docs){
-                auto id=QFileInfo(d.key).completeBaseName();
-                if(result.docs.contains(id))result.docs[id].header=d.header;
+            for(const auto &id:lib.order()){
+                const auto d=lib.doc(id);
+                if(result.hasDoc(id))result.mutateDoc(id,true).doc.header=d.header;
             }
-            for(const auto &k:lib.index.keys())if(!result.index.contains(k))result.index[k]=lib.index[k];
+            if(!lib.manifest->vaultState.isEmpty())
+                result.mutateManifest().vaultState=lib.manifest->vaultState;
+            for(auto it=lib.manifest->extra.constBegin();it!=lib.manifest->extra.constEnd();++it){
+                if(!result.manifest->extra.contains(it.key()))
+                    result.mutateManifest().extra[it.key()]=it.value();
+            }
         }
         report=plan;
-        report["derivedConcepts"]=replace?0:result.docs.size()-lib.docs.size()-plan["addedDocs"].toInt();
-        // The JSON file alone does not identify the preview. Bind the confirmation
-        // to the destination revision and colliding assets, independently of new IDs.
+        report["derivedConcepts"]=replace?0:result.docSlices.size()-lib.docSlices.size()-plan["addedDocs"].toInt();
         QCryptographicHash signature(QCryptographicHash::Sha256);
         signature.addData(fingerprint.toLatin1());
         signature.addData(vault.folder().toUtf8());
         signature.addData(QJsonDocument(existing).toJson(QJsonDocument::Compact));
-        const auto snapshot=lib.encode();
+        const auto snapshot=lib.encodeBundleV1();
         for(auto it=snapshot.cbegin();it!=snapshot.cend();++it){
             signature.addData(it.key().toUtf8());
             signature.addData(QCryptographicHash::hash(it.value(),QCryptographicHash::Sha256));
@@ -100,7 +104,7 @@ struct Import {
         auto token=[&](bool mode){return QString::fromLatin1(QCryptographicHash::hash(base+(mode?"replace":"merge"),QCryptographicHash::Sha256).toHex());};
         report["fileFingerprint"]=fingerprint;
         report["mergeFingerprint"]=token(false);
-        report["fingerprint"]=token(replace);report["docs"]=incoming.docs.size();report["parts"]=incoming.parts.size();
+        report["fingerprint"]=token(replace);report["docs"]=incoming.docSlices.size();report["parts"]=incoming.partDoc.size();
         report["missing"]=missing;report["bytes"]=size;report["assets"]=inventory.size();report["conflicts"]=renamed.size();
     }
 };
@@ -115,12 +119,13 @@ QVariant Session::plugin(QString slot,QString id,QString sid){
     return rules->run("invokePlugin",{slot,id,encoded(lib),current,sid});
 }
 QVariantMap Session::previewBundle(QUrl file,bool replace){
-    try{return Import(rules,vault,lib,file,replace).report;}
+    try{vault.flushSync();return Import(rules,vault,lib,file,replace).report;}
     catch(std::exception &e){emit failed(QString::fromUtf8(e.what()));return {};}
 }
 bool Session::useBundle(QUrl file,bool replace,QString expected){
     if(committing)return false;
     try{
+        vault.flushSync();
         require(!queued()&&!external,"请先等待识别结束或重新载入外部修改");
         Import plan(rules,vault,lib,file,replace);
         require(plan.report["fingerprint"]==expected&&plan.report["missing"].toStringList().isEmpty(),"数据包已变或附件缺失，保留原库");
@@ -129,7 +134,7 @@ bool Session::useBundle(QUrl file,bool replace,QString expected){
         for(auto i=plan.copies.cbegin();i!=plan.copies.cend();++i)
             require(QFile::copy(i.value(),i.key()),"附件复制失败，原笔记未替换");
         for(auto i=plan.hashes.cbegin();i!=plan.hashes.cend();++i)require(checksum(i.key())==i.value(),"附件校验失败");
-        if(!commit([&](Library &w){w=plan.result;}))return false;
+        if(!commit([&](Library &w){w=plan.result;},{},false,true))return false;
         clips.clear();clipResults.clear();setup();emit libraryChanged();emit draftsChanged();refresh();emit notice("导入完成，整库备份 "+backup);return true;
     }catch(std::exception &e){emit failed(QString::fromUtf8(e.what()));return false;}
 }

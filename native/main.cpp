@@ -14,7 +14,9 @@
 #include "gateway.h"
 #include "companion.h"
 #include "services.h"
+#include "ai_service.h"
 #include "capabilities_host.h"
+#include "graph_view.h"
 #include <QElapsedTimer>
 #include <QEvent>
 #ifdef FOLIO_CHECK
@@ -83,6 +85,7 @@ int main(int argc,char **argv) {
         std::unique_ptr<Gateway> bridge;
         Author author;
         std::unique_ptr<Services> services;
+        std::unique_ptr<AiService> aiService;
         std::unique_ptr<CapabilitiesHost> capabilities;
         std::unique_ptr<Companion> companion;
         Desktop desktop;
@@ -98,6 +101,8 @@ int main(int argc,char **argv) {
         session.setRules(&author);
         services=std::make_unique<Services>(session,author);
         engine.rootContext()->setContextProperty("services",services.get());
+        aiService=std::make_unique<AiService>(session);
+        engine.rootContext()->setContextProperty("ai",aiService.get());
         capabilities=std::make_unique<CapabilitiesHost>(services->worker());
         engine.rootContext()->setContextProperty("capabilities",capabilities.get());
         companion=std::make_unique<Companion>(session);
@@ -121,6 +126,7 @@ int main(int argc,char **argv) {
 #else
         engine.rootContext()->setContextProperty("testing",false);
 #endif
+        qmlRegisterType<GraphCanvas>("Folio.Graph",1,0,"GraphCanvas");
         engine.load(QUrl("qrc:/qml/Main.qml"));
         if(engine.rootObjects().isEmpty())return 2;
         if(qEnvironmentVariableIsSet("FOLIO_TEST_LIFECYCLE")){

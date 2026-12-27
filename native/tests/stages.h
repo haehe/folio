@@ -67,7 +67,7 @@
     auto incomingPath=folio::Vault::create(independent.path(),"incoming");
     folio::Vault incoming(incomingPath);
     auto blank=incoming.load(),notes=blank;
-    auto id=notes.order.first();notes.create(id,"导入正文","![](assets/rotation-steps.svg)","image");
+    auto id=notes.order().first();notes.create(id,"导入正文","![](assets/rotation-steps.svg)","image");
     incoming.save(blank,notes);
     QFile asset(incomingPath+"/assets/rotation-steps.svg");
     require(asset.open(QIODevice::WriteOnly)&&asset.write("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><circle cx=\"10\" cy=\"10\" r=\"6\"/></svg>")>6,"collision asset");asset.close();

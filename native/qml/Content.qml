@@ -73,11 +73,13 @@ Column {
                     const target=String(item?.targetTitle||"").trim()
                     if(!phrase||!target)continue
                     const isRed=phrase.toLowerCase()===content.dismissingAutoLink
-                    const hlBg=isRed?"#dc2626":(win.dark?"#6b3e16":"#ffedd5")
-                    const hlFg=isRed?"#ffffff":(win.dark?"#fed7aa":"#9a3412")
+                    const isAi=(String(item?.source||"")==="ai")
+                    const reason=String(item?.reason||"")
+                    const hlBg=isRed?"#dc2626":(isAi?(win.dark?"#312e81":"#e0e7ff"):(win.dark?"#6b3e16":"#ffedd5"))
+                    const hlFg=isRed?"#ffffff":(isAi?(win.dark?"#c7d2fe":"#3730a3"):(win.dark?"#fed7aa":"#9a3412"))
                     const ep=escapeText(phrase)
                     const isAscii=/^[A-Za-z0-9 _-]+$/.test(phrase)
-                    const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")
+                    const href="autolink:"+encodeURIComponent(phrase).replace(/'/g,"%27")+"|"+encodeURIComponent(target).replace(/'/g,"%27")+"|"+encodeURIComponent(isAi?"ai":"local").replace(/'/g,"%27")+"|"+encodeURIComponent(reason).replace(/'/g,"%27")
                     const re=isAscii
                         ?new RegExp("(^|[^A-Za-z0-9_])("+escRe(ep)+")(?![A-Za-z0-9_])","gi")
                         :new RegExp("("+escRe(ep)+")","gi")
@@ -93,35 +95,55 @@ Column {
             }catch(e){return rawHtml}
         }
         let tokens=s.split(/(\x60[^\x60\n]*\x60|\$[^$\n]+\$|\[\[[^\]\n]+\]\]|\?\?[^?\n]+?\?\?)/g)
-        return tokens.map((t,i)=>{
+        let rendered=[]
+        let proseWithPh=""
+        for(let i=0;i<tokens.length;i++){
+            const t=tokens[i]
             if(i%2===0){
-                let v=keepIndent(escapeText(t),i===0)
-                // GFM 表格单元格里的 <br> 换行标记按换行渲染（其余 HTML 标签仍按纯文本转义显示）。
-                v=v.replace(/&lt;br\s*\/?&gt;/gi,"<br/>")
-                if(emphasis&&!/[<>&]/.test(emphasis))v=v.replace(emphasis,"<u>"+emphasis+"</u>")
-                v=v.replace(/\*\*(.+?)\*\*|__(.+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
-                return applyAutoLinks(v)
+                proseWithPh+=t
+                continue
             }
+            let h=""
             if(t.startsWith("??")&&t.endsWith("??")&&t.length>4){
                 const bg=win.dark?"#854d0e":"#fef08a",fg=win.dark?"#fef08a":"#1c1917"
-                return "<span style='background-color:"+bg+";color:"+fg+";'>"+escapeText(t.slice(2,-2))+"</span>"
-            }
-            if(t.startsWith("\x60"))return "<code>"+escapeText(t.slice(1,-1))+"</code>"
-            if(t.startsWith("[[")){
+                h="<span style='background-color:"+bg+";color:"+fg+";'>"+escapeText(t.slice(2,-2))+"</span>"
+            }else if(t.startsWith("\x60")){
+                h="<code>"+escapeText(t.slice(1,-1))+"</code>"
+            }else if(t.startsWith("[[")){
                 let key=t.slice(2,-2).split("|")
-                let href="folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")
-                if(/#L\d+$/i.test(key[0])){
-                    let inner=renderLineLinkInner(key.slice(1).join("|"))
-                    const lineColor=win.dark?"#7aa2f7":"#3b82f6"
-                    return "<a href='"+href+"' style='text-decoration:underline;color:"+lineColor+";'><font color='"+lineColor+"'><u>"+inner+"</u></font></a>"
+                if(key[0].startsWith("pdfcite:")){
+                    const hlId=key[0].slice(8)
+                    const label=key.slice(1).join("|")||hlId
+                    const citeColor=win.dark?"#fbbf24":"#d97706"
+                    h="<a href='pdfcite:"+hlId+"' style='text-decoration:none;color:"+citeColor+";'><font color='"+citeColor+"'>"+escapeText(label)+"</font></a>"
+                }else{
+                    let href="folio:"+encodeURIComponent(key[0]).replace(/'/g,"%27")
+                    if(/#L\d+$/i.test(key[0])){
+                        let inner=renderLineLinkInner(key.slice(1).join("|"))
+                        const lineColor=win.dark?"#7aa2f7":"#3b82f6"
+                        h="<a href='"+href+"' style='text-decoration:underline;color:"+lineColor+";'><font color='"+lineColor+"'><u>"+inner+"</u></font></a>"
+                    }else{
+                        h="<a href='"+href+"'>"+escapeText(key.pop())+"</a>"
+                    }
                 }
-                return "<a href='"+href+"'>"+escapeText(key.pop())+"</a>"
+            }else{
+                const latex=t.slice(1,-1),size=graphicMetrics.measure(latex)
+                const ratio=Math.min(scaled/38,Math.max(px*2,width-5)/Math.max(1,size.width))
+                const w=Math.max(1,Math.round(size.width*ratio)),hPx=Math.max(1,Math.round(size.height*ratio))
+                h="<img src='"+win.math(latex,true,ink).replace(/'/g,"%27")+"' width='"+w+"' height='"+hPx+"' align='middle'/>"
             }
-            const latex=t.slice(1,-1),size=graphicMetrics.measure(latex)
-            const ratio=Math.min(scaled/38,Math.max(px*2,width-5)/Math.max(1,size.width))
-            const w=Math.max(1,Math.round(size.width*ratio)),h=Math.max(1,Math.round(size.height*ratio))
-            return "<img src='"+win.math(latex,true,ink).replace(/'/g,"%27")+"' width='"+w+"' height='"+h+"' align='middle'/>"
-        }).join("")
+            const idx=rendered.length
+            rendered.push(h)
+            proseWithPh+="\uE000"+idx+"\uE001"
+        }
+        let v=keepIndent(escapeText(proseWithPh),true)
+        // GFM 表格单元格里的 <br> 换行标记按换行渲染（其余 HTML 标签仍按纯文本转义显示）。
+        v=v.replace(/&lt;br\s*\/?&gt;/gi,"<br/>")
+        if(emphasis&&!/[<>&]/.test(emphasis))v=v.replace(emphasis,"<u>"+emphasis+"</u>")
+        v=v.replace(/\*\*([^\n]+?)\*\*|__([^\n]+?)__/g,"<b>$1$2</b>").replace(/\*([^*\n]+)\*/g,"<i>$1</i>").replace(/\n/g,"<br/>")
+        v=applyAutoLinks(v)
+        v=v.replace(/\uE000(\d+)\uE001/g,(_,idx)=>rendered[Number(idx)]||"")
+        return v
     }
     // 段落内行内公式图片的最大显示高度（像素）。固定行距的段落按它加高，避免分式等较高的公式压住上下行。
     function inlineImageHeight(s){
@@ -298,14 +320,28 @@ Column {
                 font.weight: content.strong||parent.heading?Font.DemiBold:Font.Normal
                 color: modelData.quote?win.link:content.ink
                 linkColor: win.link
+                readonly property bool useRich: modelData.type===0&&(String(modelData.value||"").includes("??")||String(modelData.value||"").includes("pdfcite:")||(content.autoLinks&&content.autoLinks.length>0))
                 readonly property real naturalLine: Math.round(content.scaled*(content.pageText?1.78:content.reading?(width<490?1.82:1.9):content.excerpt?1.38:1.57))
-                // 行内有较高的公式图片时加高行距，避免压住相邻行。
-                lineHeight: Math.max(naturalLine,content.inlineImageHeight(parent.heading?modelData.value.slice(parent.heading.length+1):modelData.value)+Math.round(content.scaled*.4))
-                lineHeightMode: Text.FixedHeight
-                textFormat: (modelData.type===0&&(String(modelData.value||"").includes("??")||(content.autoLinks&&content.autoLinks.length>0)))?Text.RichText:Text.StyledText
+                // RichText 模式使用比例行距，避免 Qt6 QTextDocument 对较高分式等行内公式发生上下行重叠。
+                lineHeight: useRich
+                    ? (content.pageText?1.52:content.reading?1.50:1.42)
+                    : Math.max(naturalLine,content.inlineImageHeight(parent.heading?modelData.value.slice(parent.heading.length+1):modelData.value)+Math.round(content.scaled*.4))
+                lineHeightMode: useRich ? Text.ProportionalHeight : Text.FixedHeight
+                textFormat: useRich ? Text.RichText : Text.StyledText
                 wrapMode: Text.Wrap
                 property string hoveredAutoLink:""
+                property int hoveredPdfCiteId: -1
                 onLinkActivated: link=>{
+                    if(String(link||"").startsWith("pdfcite:")){
+                        content.linkUnderMouse=true
+                        win.clearPreview(paragraph)
+                        const hlId=Number(String(link).slice(8))
+                        if(hlId>0&&typeof reader!=="undefined"&&reader&&reader.spotlightAiHighlight){
+                            paragraph.hoveredPdfCiteId=hlId
+                            reader.spotlightAiHighlight(hlId,true,false)
+                        }
+                        return
+                    }
                     if(String(link||"").startsWith("autolink:")){
                         paragraph.hoveredAutoLink=""
                         win.hideAutoLinkHint(paragraph)
@@ -313,7 +349,7 @@ Column {
                         Qt.callLater(content.releaseLink)
                         const parts=String(link).slice(9).split("|")
                         const phrase=decodeURIComponent(parts[0]||"")
-                        const target=decodeURIComponent(parts.slice(1).join("|")||"")
+                        const target=decodeURIComponent(parts[1]||"")
                         if(phrase&&target)content.acceptAutoLink(phrase,target)
                         return
                     }
@@ -321,12 +357,15 @@ Column {
                     Qt.callLater(content.releaseLink)
                     win.openLink(link,content.lineNumber)
                 }
-                TapHandler{
+                MouseArea{
+                    anchors.fill:parent
                     acceptedButtons:Qt.RightButton
                     enabled:paragraph.text.includes("autolink:")
-                    onTapped:ev=>{
-                        const tok=paragraph.linkAt(ev.position.x,ev.position.y)||paragraph.hoveredAutoLink
+                    propagateComposedEvents:true
+                    onPressed:m=>{
+                        const tok=paragraph.hoveredAutoLink||paragraph.linkAt(m.x,m.y)
                         if(tok&&tok.startsWith("autolink:")){
+                            m.accepted=true
                             const phrase=decodeURIComponent(tok.slice(9).split("|")[0]||"")
                             if(phrase){
                                 paragraph.hoveredAutoLink=""
@@ -335,39 +374,88 @@ Column {
                                 dismissRedTimer.phrase=phrase
                                 dismissRedTimer.restart()
                             }
+                        }else{
+                            m.accepted=false
                         }
                     }
                 }
                 HoverHandler {
                     id:pointer
                     enabled:paragraph.text.includes("href=")
-                    onHoveredChanged:if(!hovered){paragraph.hoveredAutoLink="";win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)}
+                    onHoveredChanged:if(!hovered){
+                        paragraph.hoveredAutoLink=""
+                        if(paragraph.hoveredPdfCiteId>0){
+                            paragraph.hoveredPdfCiteId=-1
+                            if(typeof reader!=="undefined"&&reader&&reader.clearAiSpotlight)reader.clearAiSpotlight()
+                        }
+                        win.clearPreview(paragraph);win.hideAutoLinkHint(paragraph)
+                    }
                     onPointChanged:if(hovered){
                         const p=point.position
-                        const token=paragraph.linkAt(p.x,p.y)
+                        const token=paragraph.linkAt(p.x,p.y)||paragraph.hoveredAutoLink
                         if(token&&token.startsWith("autolink:")){
+                            if(paragraph.hoveredPdfCiteId>0){
+                                paragraph.hoveredPdfCiteId=-1
+                                if(typeof reader!=="undefined"&&reader&&reader.clearAiSpotlight)reader.clearAiSpotlight()
+                            }
                             paragraph.hoveredAutoLink=token
                             win.clearPreview(paragraph)
-                            const target=decodeURIComponent(token.slice(9).split("|").slice(1).join("|")||"")
-                            win.showAutoLinkHint(target,paragraph,p)
+                            const parts=token.slice(9).split("|")
+                            const target=decodeURIComponent(parts[1]||"")
+                            const src=decodeURIComponent(parts[2]||"")
+                            const reason=decodeURIComponent(parts.slice(3).join("|")||"")
+                            win.showAutoLinkHint(target,paragraph,p,src,reason)
+                        }else if(token&&token.startsWith("pdfcite:")){
+                            paragraph.hoveredAutoLink=""
+                            win.clearPreview(paragraph)
+                            win.hideAutoLinkHint(paragraph)
+                            const hlId=Number(token.slice(8))
+                            if(hlId>0&&hlId!==paragraph.hoveredPdfCiteId&&typeof reader!=="undefined"&&reader&&reader.spotlightAiHighlight){
+                                paragraph.hoveredPdfCiteId=hlId
+                                reader.spotlightAiHighlight(hlId,true,true)
+                            }
                         }else if(token){
+                            if(paragraph.hoveredPdfCiteId>0){
+                                paragraph.hoveredPdfCiteId=-1
+                                if(typeof reader!=="undefined"&&reader&&reader.clearAiSpotlight)reader.clearAiSpotlight()
+                            }
                             paragraph.hoveredAutoLink=""
                             win.hideAutoLinkHint(paragraph)
                             win.previewLink(token,paragraph,p)
                         }else{
-                            paragraph.hoveredAutoLink=""
+                            if(paragraph.hoveredPdfCiteId>0){
+                                paragraph.hoveredPdfCiteId=-1
+                                if(typeof reader!=="undefined"&&reader&&reader.clearAiSpotlight)reader.clearAiSpotlight()
+                            }
                             win.clearPreview(paragraph)
                             win.hideAutoLinkHint(paragraph)
                         }
                     }
                 }
                 onLinkHovered: link=>{
+                    if(String(link||"").startsWith("pdfcite:")){
+                        content.linkUnderMouse=true
+                        win.clearPreview(paragraph)
+                        const hlId=Number(String(link).slice(8))
+                        if(hlId>0&&hlId!==paragraph.hoveredPdfCiteId&&typeof reader!=="undefined"&&reader&&reader.spotlightAiHighlight){
+                            paragraph.hoveredPdfCiteId=hlId
+                            reader.spotlightAiHighlight(hlId,true,true)
+                        }
+                        return
+                    }
+                    if(paragraph.hoveredPdfCiteId>0){
+                        paragraph.hoveredPdfCiteId=-1
+                        if(typeof reader!=="undefined"&&reader&&reader.clearAiSpotlight)reader.clearAiSpotlight()
+                    }
                     if(String(link||"").startsWith("autolink:")){
                         paragraph.hoveredAutoLink=String(link)
                         content.linkUnderMouse=true
                         win.clearPreview(paragraph)
-                        const target=decodeURIComponent(String(link).slice(9).split("|").slice(1).join("|")||"")
-                        win.showAutoLinkHint(target,paragraph,pointer.point.position)
+                        const parts=String(link).slice(9).split("|")
+                        const target=decodeURIComponent(parts[1]||"")
+                        const src=decodeURIComponent(parts[2]||"")
+                        const reason=decodeURIComponent(parts.slice(3).join("|")||"")
+                        win.showAutoLinkHint(target,paragraph,pointer.point.position,src,reason)
                         return
                     }
                     paragraph.hoveredAutoLink=""

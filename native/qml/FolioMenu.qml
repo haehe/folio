@@ -3,6 +3,7 @@ import QtQuick.Controls
 
 Menu {
     id:popupMenu
+    z:300
     property string symbol:""
     padding:6
     margins:8

@@ -43,6 +43,11 @@ Pdf::Pdf():QQuickImageProvider(Image),dll(local("pdfium")){
     API(findClose,"Text_FindClose");
     API(countRects,"Text_CountRects");
     API(getRect,"Text_GetRect");
+    bmFirstChild=reinterpret_cast<decltype(bmFirstChild)>(dll.resolve("FPDFBookmark_GetFirstChild"));
+    bmNextSibling=reinterpret_cast<decltype(bmNextSibling)>(dll.resolve("FPDFBookmark_GetNextSibling"));
+    bmTitle=reinterpret_cast<decltype(bmTitle)>(dll.resolve("FPDFBookmark_GetTitle"));
+    bmDest=reinterpret_cast<decltype(bmDest)>(dll.resolve("FPDFBookmark_GetDest"));
+    destPageIndex=reinterpret_cast<decltype(destPageIndex)>(dll.resolve("FPDFDest_GetDestPageIndex"));
     API(init,"_InitLibrary");
 #undef API
     init();
@@ -188,13 +193,77 @@ QString Pdf::selected(QRectF r){
     freeText(layer);
     return text;
 }
+QVariantList Pdf::extractOutline(int maxItems) const {
+    QVariantList out;
+    if (!document || !bmFirstChild || !bmNextSibling || !bmTitle || !bmDest || !destPageIndex || maxItems <= 0) {
+        return out;
+    }
+    auto readTitle = [&](Handle bm) -> QString {
+        const unsigned long bytes = bmTitle(bm, nullptr, 0);
+        if (bytes < 4) return {};
+        QVector<ushort> buf(static_cast<int>(bytes / 2 + 1), 0);
+        bmTitle(bm, buf.data(), bytes);
+        return QString::fromUtf16(reinterpret_cast<const char16_t *>(buf.data())).trimmed();
+    };
+    std::function<void(Handle, int)> walk = [&](Handle node, int level) {
+        int guard = 0;
+        while (node && out.size() < maxItems && ++guard < 500) {
+            const QString title = readTitle(node);
+            int pageIdx = -1;
+            if (Handle dest = bmDest(document, node)) {
+                pageIdx = destPageIndex(document, dest);
+            }
+            if (!title.isEmpty()) {
+                out.append(QVariantMap{
+                    {"level", level},
+                    {"title", title},
+                    {"page", pageIdx >= 0 ? pageIdx + 1 : 0}
+                });
+            }
+            if (level < 4 && out.size() < maxItems) {
+                if (Handle child = bmFirstChild(document, node)) walk(child, level + 1);
+            }
+            node = bmNextSibling(document, node);
+        }
+    };
+    if (Handle root = bmFirstChild(document, nullptr)) walk(root, 0);
+    return out;
+}
+
+QString Pdf::extractPageText(int pageNumber) const {
+    if (!document || count <= 0) return {};
+    const int targetNum = pageNumber <= 0 ? number : pageNumber;
+    if (targetNum < 1 || targetNum > count) return {};
+    const bool temporary = (targetNum != number || !page);
+    Handle target = temporary ? loadPage(document, targetNum - 1) : page;
+    if (!target) return {};
+    auto done = qScopeGuard([&] { if (temporary) closePage(target); });
+    auto layer = textPage(target);
+    if (!layer) return {};
+    auto freeLayer = qScopeGuard([&] { freeText(layer); });
+    const int chars = countChars(layer);
+    if (chars <= 0) return {};
+    const int len = qMin(chars, 60000);
+    QVector<unsigned short> buf(len * 2 + 2);
+    const int n = readRange(layer, 0, len, buf.data());
+    if (n <= 1 || n > buf.size()) return {};
+    return QString::fromUtf16(reinterpret_cast<const char16_t *>(buf.data()), n - 1)
+        .replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
+        .trimmed();
+}
 QVariantMap Pdf::selectRange(double x1,double y1,double x2,double y2){
     if(!page)return {};
     auto layer=textPage(page);
     if(!layer)return {};
     auto clean=qScopeGuard([&]{freeText(layer);});
     double w=widthOf(page),h=heightOf(page);
-    auto a=hitIndex(layer,x1*w,(1-y1)*h,4,5),b=hitIndex(layer,x2*w,(1-y2)*h,4,5);
+    auto hitAt=[&](double px,double py){
+        int idx=hitIndex(layer,px,py,4,5);
+        if(idx<0)idx=hitIndex(layer,px,py,18,10);
+        if(idx<0)idx=hitIndex(layer,px,py,80,14);
+        return idx;
+    };
+    auto a=hitAt(x1*w,(1-y1)*h),b=hitAt(x2*w,(1-y2)*h);
     if(a<0||b<0)return {};
     if(a>b)std::swap(a,b);
     const int length=b-a+1;
@@ -240,6 +309,125 @@ QVariantList Pdf::matches(int n,const QString &query){
     if(layer)freeText(layer);
     closePage(other);
     return hits;
+}
+QVariantMap Pdf::locateQuote(int pageNumber, const QString &quote) {
+    QVariantMap miss{{"found", false}, {"page", pageNumber}};
+    if (!document || pageNumber < 1 || pageNumber > count || !findStart || !findNext || !resultIndex || !matchLength || !findClose)
+        return miss;
+    QString raw = quote.trimmed();
+    if (raw.size() < 3) return miss;
+
+    auto other = loadPage(document, pageNumber - 1);
+    if (!other) return miss;
+    auto layer = textPage(other);
+    double w = widthOf(other), h = heightOf(other);
+    auto cleanup = qScopeGuard([&] {
+        if (layer) freeText(layer);
+        closePage(other);
+    });
+    if (!layer || w <= 0 || h <= 0) return miss;
+
+    auto searchFirst = [&](const QString &needle) -> QPair<QVariantList, QRectF> {
+        const QString s = needle.trimmed();
+        if (s.size() < 3 || s.size() > 300) return {};
+        auto search = findStart(layer, s.utf16(), 0, 0);
+        if (!search) return {};
+        auto doneS = qScopeGuard([&] { findClose(search); });
+        if (!findNext(search)) return {};
+        const int idx = resultIndex(search);
+        const int len = matchLength(search);
+        const int boxes = countRects(layer, idx, len);
+        QVariantList lines;
+        QRectF bounds;
+        for (int i = 0; i < boxes; ++i) {
+            double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            if (!getRect(layer, i, &x1, &y1, &x2, &y2)) continue;
+            const QRectF r = QRectF(x1 / w, 1.0 - y1 / h, (x2 - x1) / w, (y1 - y2) / h).normalized().intersected({0, 0, 1, 1});
+            if (r.isEmpty()) continue;
+            lines.append(QVariant(QVariantList{r.x(), r.y(), r.width(), r.height()}));
+            bounds |= r;
+        }
+        return {lines, bounds};
+    };
+
+    auto finishHit = [&](const QVariantList &lines, const QRectF &bounds) -> QVariantMap {
+        return {
+            {"found", true},
+            {"page", pageNumber},
+            {"boxes", lines},
+            {"rect", QVariantList{bounds.x(), bounds.y(), bounds.width(), bounds.height()}}
+        };
+    };
+
+    // Stage 1: Exact quote match.
+    {
+        auto h1 = searchFirst(raw);
+        if (!h1.first.isEmpty()) return finishHit(h1.first, h1.second);
+    }
+
+    // Stage 2: Normalize whitespace, curly quotes, surrounding brackets / leading bullets.
+    QString norm = raw;
+    norm.replace(QChar(0x201C), QLatin1Char('"')).replace(QChar(0x201D), QLatin1Char('"'));
+    norm.replace(QChar(0x2018), QLatin1Char('\'')).replace(QChar(0x2019), QLatin1Char('\''));
+    norm.replace(QRegularExpression(R"(^\s*(?:[-*+•]\s*)+)"), QString());
+    norm.replace(QRegularExpression(R"(^[\s"'`“”‘’\[\(]+|[\s"'`“”‘’\]\)]+$)"), QString());
+    norm = norm.simplified();
+    if (norm.size() >= 3 && norm != raw) {
+        auto h2 = searchFirst(norm);
+        if (!h2.first.isEmpty()) return finishHit(h2.first, h2.second);
+    }
+
+    // Stage 3: Sliding word-window (Latin) and char-window (CJK) anchor fallback.
+    const QStringList words = norm.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (words.size() >= 3) {
+        QPair<QVariantList, QRectF> bestStart;
+        QPair<QVariantList, QRectF> bestEnd;
+        for (int winLen : {6, 4, 3}) {
+            if (words.size() < winLen) continue;
+            if (bestStart.first.isEmpty()) {
+                for (int start = 0; start <= std::min<int>(2, words.size() - winLen); ++start) {
+                    const QString chunk = words.mid(start, winLen).join(QLatin1Char(' '));
+                    auto hit = searchFirst(chunk);
+                    if (!hit.first.isEmpty()) { bestStart = hit; break; }
+                }
+            }
+            if (bestEnd.first.isEmpty() && words.size() > winLen + 1) {
+                const QString tailChunk = words.mid(words.size() - winLen, winLen).join(QLatin1Char(' '));
+                auto hit = searchFirst(tailChunk);
+                if (!hit.first.isEmpty()) bestEnd = hit;
+            }
+            if (!bestStart.first.isEmpty()) break;
+        }
+        if (!bestStart.first.isEmpty()) {
+            QVariantList combined = bestStart.first;
+            QRectF bounds = bestStart.second;
+            if (!bestEnd.first.isEmpty()) {
+                const double dy = std::abs(bestEnd.second.center().y() - bestStart.second.center().y());
+                if (dy < 0.22 && !bestStart.second.contains(bestEnd.second)) {
+                    for (const auto &v : bestEnd.first) combined.append(v);
+                    bounds |= bestEnd.second;
+                }
+            }
+            return finishHit(combined, bounds);
+        }
+        // Middle fallback
+        const int midWin = std::min<int>(3, words.size());
+        const int midPos = std::max(0, (static_cast<int>(words.size()) - midWin) / 2);
+        auto hMid = searchFirst(words.mid(midPos, midWin).join(QLatin1Char(' ')));
+        if (!hMid.first.isEmpty()) return finishHit(hMid.first, hMid.second);
+    }
+
+    // CJK / compact string char-window fallback.
+    QString compact = norm;
+    compact.remove(QRegularExpression(R"([\s,.;:!?，。；：！？、\-—]+)") );
+    for (int clen : {12, 8, 6, 4}) {
+        if (compact.size() < clen) continue;
+        for (int pos = 0; pos <= std::min<int>(compact.size() - clen, 16); pos += 2) {
+            auto hit = searchFirst(compact.mid(pos, clen));
+            if (!hit.first.isEmpty()) return finishHit(hit.first, hit.second);
+        }
+    }
+    return miss;
 }
 Graphics::Graphics():QQuickImageProvider(Image),typesetter(std::make_unique<MathLayout>()){
     QFile f(":/out/icons.json"); f.open(QFile::ReadOnly);

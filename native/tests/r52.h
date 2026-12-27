@@ -123,7 +123,7 @@
         QByteArray bytes;QBuffer buf(&bytes);buf.open(QIODevice::WriteOnly);capture.save(&buf,"PNG");
         auto second=isolated.putPng(bytes);
         auto originalBody="![]("+first+")\n中间保留\n  1. ![]("+second+")";
-        auto pid=lib.create(lib.order.first(),"两行公式",originalBody,"image");
+        auto pid=lib.create(lib.order().first(),"两行公式",originalBody,"image");
         lib.formula(pid,second,{});lib.formula(pid,first,{});
         isolated.save(base,lib);
         auto url=QUrl::fromLocalFile(path);

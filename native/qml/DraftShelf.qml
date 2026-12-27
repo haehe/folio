@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 Popup{
-    id:shelf;parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true
+    id:shelf;parent:win.contentItem;anchors.centerIn:parent;modal:true;focus:true;z:200
     width:Math.min(win.width-20,560);height:Math.min(win.height-36,465);padding:20
     background:Paper{lift:true}
     readonly property bool supported:typeof store.drafts==="function"
