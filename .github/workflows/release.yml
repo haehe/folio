@@ -1,4 +1,4 @@
-name: Release
+name: Release Native
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
+      version:
+        description: Release version (without leading v, e.g. 0.8.1)
+        required: true
+        type: string
       prerelease:
         description: Publish as prerelease
         required: true
@@ -20,20 +24,104 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+
+      - uses: actions/setup-python@v5
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - name: Publish prerelease build
-        if: ${{ github.event_name == 'push' || inputs.prerelease }}
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart('v')
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart('v')
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Cache native toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/.tools/cache
+            native/.tools/qt
+          key: tessera-native-qt683-${{ hashFiles('native/tools/setup.ps1', 'native/tools/editor-setup.ps1') }}
+
+      - name: Setup native toolchain (Qt 6.8.3 + QuickJS + esbuild)
+        shell: pwsh
+        run: pwsh -File native/tools/setup.ps1 -WithoutOcr
+
+      - name: Build editor JS bundle
+        shell: pwsh
+        run: pwsh -File native/tools/editor-build.ps1
+
+      - name: Configure and build native app
+        shell: pwsh
+        run: |
+          . native/env.ps1
+          New-Item -ItemType Directory -Path native/out/seed -Force | Out-Null
+          cmake -S native -B native/out/ci-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOLIO_OCR=OFF -Wno-deprecated
+          cmake --build native/out/ci-build --parallel 4 --target Folio authorcheck roundtrip
+
+      - name: Run core checks
+        shell: pwsh
+        run: |
+          . native/env.ps1
+          Push-Location native
+          try {
+            & ./out/ci-build/authorcheck.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $rt = Join-Path $env:TEMP ("tessera-ci-rt-" + [guid]::NewGuid())
+            Copy-Item -LiteralPath "out/seed" -Destination $rt -Recurse -Force
+            New-Item -ItemType Directory -Path (Join-Path $rt ".chenxi") -Force | Out-Null
+            [System.IO.File]::WriteAllBytes((Join-Path $rt ".chenxi/native-sample"), [Text.Encoding]::UTF8.GetBytes("FolioNative-1`n"))
+            & ./out/ci-build/roundtrip.exe $rt
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Package portable zip and Windows installer
+        shell: pwsh
+        run: |
+          pwsh -File native/packaging/package-release.ps1 `
+            -Version "${{ steps.ver.outputs.version }}" `
+            -BuildDir "native/out/ci-build" `
+            -OutputDir "release-out"
+
+      - name: Publish release assets (non-clobbering)
+        shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --x64 --publish always
-      - name: Publish release build
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.prerelease }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --x64 --publish always --config.publish.releaseType=release
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $setupName = "Tessera-Setup-$ver-win-x64.exe"
+          $exists = gh release view $tag --json assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $assets = ($exists | ConvertFrom-Json).assets | ForEach-Object { $_.name }
+            if ($assets -contains $setupName) {
+              Write-Host "Release $tag already contains $setupName; skipping upload to avoid overwriting full-embed build."
+              exit 0
+            }
+            gh release upload $tag `
+              "release-out/$setupName" `
+              "release-out/$setupName.sha256" `
+              "release-out/Tessera-$ver-win-x64.zip" `
+              "release-out/Tessera-$ver-win-x64.zip.sha256"
+          } else {
+            $preFlag = if ("${{ github.event_name }}" -eq "push" -or "${{ inputs.prerelease }}" -eq "true") { "--prerelease" } else { "" }
+            $args = @("release", "create", $tag,
+              "--title", "嵌念 · Tessera v$ver（Windows 原生版）",
+              "--generate-notes",
+              "release-out/$setupName",
+              "release-out/$setupName.sha256",
+              "release-out/Tessera-$ver-win-x64.zip",
+              "release-out/Tessera-$ver-win-x64.zip.sha256")
+            if ($preFlag) { $args += $preFlag }
+            & gh @args
+          }

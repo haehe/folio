@@ -653,10 +653,10 @@ Popup{
                 }
                 Column{
                     width:parent.width;visible:settingsPage.tab===10;spacing:12
-                    Heading{objectName:"noticeHeading";text:"拾序 Folio  R12"}
-                    LineText{width:parent.width;color:win.muted;text:services.worker?"Windows x64    离线公式识别版":"Windows x64    轻量版"}
-                    LineText{width:parent.width;text:"本程序动态链接 Qt 6.8.3，使用 GNU LGPL 第 3 版授权。你可以替换兼容的 Qt 库，也可以为调试修改后的库进行逆向工程。"}
-                    LineText{width:parent.width;text:"Qt 对应源码随本版单独提供。获取方式、构建与替换说明见下方文件。原版 Folio 的 MIT 许可和各组件的许可分别适用。"}
+                    Heading{objectName:"noticeHeading";text:"嵌念 · Tessera  v"+services.appVersion}
+                    LineText{width:parent.width;color:win.muted;text:(services.installed?"Windows x64    标准安装版":"Windows x64    便携免安装版")+(services.worker?"    含离线公式识别":"")}
+                    LineText{width:parent.width;text:"本软件本体代码采用 GNU AGPLv3 与商业双重许可，涵盖完整本地离线核心与全部 BYOK（用户自填 Key）AI 工作流。历史 v0.7.0 及以前代码适用原 MIT 许可。"}
+                    LineText{width:parent.width;text:"本程序动态链接未修改的 Qt 6.8.3，使用 GNU LGPL 第 3 版授权。你可以替换兼容的 Qt 库，也可以为调试修改后的库进行逆向工程；对应源码获取、构建与替换说明见下方 Qt/SOURCE.txt。"}
                     LineText{width:parent.width;visible:services.worker;text:"公式识别使用 Pix2Text 模型和 ONNX Runtime。DirectML 适用微软软件许可，其中包含数据收集说明。"}
                     Repeater{
                         model:[["README.txt","第三方声明与使用条款"],["Qt/SOURCE.txt","Qt 源码与替换说明"],["components.json","组件与版本清单"],["","打开许可文件夹"]]
@@ -668,19 +668,41 @@ Popup{
                 }
                 Column{
                     width:parent.width;visible:settingsPage.tab===5;spacing:10
-                    Heading{text:"Folio Native  R12    Windows x64"}
-                    LineText{width:parent.width;text:"功能基线 v0.7.0。此便携版只提示上游版本，不自动安装或替换程序。";color:win.muted}
-                    Option{text:"启动时检查上游版本";checked:prefs.releasesAtStartup;onApplied:prefs.releasesAtStartup=checked}
-                    Option{text:"包含预发布版本";checked:prefs.preRelease;onApplied:prefs.preRelease=checked}
-                    InkField{width:parent.width;placeholderText:"可选的 HTTPS 镜像前缀";text:prefs.mirror;onTextEdited:prefs.mirror=text.trim()}
-                    Flow{width:parent.width
+                    Heading{text:"嵌念 · Tessera  v"+services.appVersion+"    Windows x64"}
+                    LineText{width:parent.width;color:win.muted
+                        text:services.installed?"标准安装版 · 支持后台下载、SHA-256 校验与一键静默安装升级。"
+                            :(services.localTest?"本地测试通道 · 可手动检查并原地升级，自动保留 profile 与笔记库。"
+                            :"便携免安装版 · 支持在线下载、SHA-256 校验与保留数据原地升级。")}
+                    Option{text:"启动时自动检查更新";checked:prefs.releasesAtStartup;onApplied:prefs.releasesAtStartup=checked}
+                    Option{text:"发现新版本后自动静默下载";checked:prefs.autoDownloadUpdate;onApplied:prefs.autoDownloadUpdate=checked}
+                    Option{text:"包含预发布版本（内测通道）";checked:prefs.preRelease;onApplied:prefs.preRelease=checked}
+                    InkField{width:parent.width;placeholderText:"可选的 HTTPS 加速镜像前缀（如 https://gh-proxy.com）";text:prefs.mirror;onTextEdited:prefs.mirror=text.trim()}
+                    Flow{width:parent.width;spacing:6
                         Tool{text:"检查更新";enabled:!services.busy;fill:win.hover;onClicked:services.check(prefs.preRelease,prefs.mirror)}
+                        Tool{visible:services.canAutoUpdate&&services.updateState!=="ready"&&services.updateState!=="downloading"&&!services.busy
+                            text:"下载更新 v"+(services.info.version||"");fill:win.accent;tint:"#ffffff"
+                            onClicked:services.downloadUpdate(prefs.mirror)}
+                        Tool{visible:services.busy&&services.updateState==="downloading"
+                            text:"停止下载";onClicked:services.cancel()}
+                        Tool{visible:services.updateState==="ready"
+                            text:"立即重启并安装 v"+(services.info.version||"");fill:win.accent;tint:"#ffffff"
+                            onClicked:services.installDownloadedUpdate()}
                         Tool{visible:!!services.info.releaseUrl;text:"查看发布页";onClicked:Qt.openUrlExternally(services.info.releaseUrl)}
                     }
+                    Rectangle{
+                        visible:services.updateState==="downloading"||services.updateState==="verifying"||services.updateState==="ready"
+                        width:parent.width;height:6;radius:3;color:win.hover
+                        Rectangle{
+                            height:parent.height;radius:3
+                            width:parent.width*Math.max(0,Math.min(1,services.updatePercent))
+                            color:services.updateState==="ready"?"#10b981":win.accent
+                        }
+                    }
+                    LineText{visible:services.updateStatus.length>0;width:parent.width;font.pixelSize:12;color:services.updateState==="error"?"#ef4444":win.muted;text:services.updateStatus}
                     LineText{width:parent.width;text:services.release+(services.checkedAt?"    "+services.checkedAt:"")}
-                    LineText{width:parent.width;text:services.info.releaseNotes||""}
+                    LineText{visible:(services.info.releaseNotes||"").length>0;width:parent.width;text:services.info.releaseNotes||""}
                     Divider{}
-                    Heading{Accessible.role:Accessible.StaticText;Accessible.name:text;text:"上游版本日志"}
+                    Heading{Accessible.role:Accessible.StaticText;Accessible.name:text;text:"版本更新日志"}
                     LineText{width:parent.width;text:services.changelog;lineHeight:1.45}
                 }
                 LineText{visible:settingsPage.tab===6;width:parent.width;lineHeight:1.8

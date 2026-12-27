@@ -38,7 +38,8 @@ function invokePlugin(slot:any,id:string,files:any,documentId:string,segmentId?:
   return plugins.actions(slot).find(p=>p.id===id)?.run(context)
 }
 function pluginRender(body:string){return plugins.renderers().find(r=>r.match(body))?.render(body)??null}
-function releaseInfo(list:any[],preview:boolean){
+function releaseInfo(list:any[],preview:boolean,currentVersion?:string){
+  const cur=(typeof currentVersion==='string'&&currentVersion.trim())?currentVersion.trim():'0.8.0'
   const result=pickLatestRelease(list,{allowPrerelease:preview})
   if(!result)return null
   // Use exactly the selected release. Never accept an asset from another tag,
@@ -48,7 +49,12 @@ function releaseInfo(list:any[],preview:boolean){
   const assets=Array.isArray(source)?source.filter(a=>typeof a?.name==='string'&&a.name.length<=200&&
     /^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(a.name)&&Number.isSafeInteger(a.size)&&a.size>0&&
     typeof a.digest==='string'&&/^sha256:[0-9a-f]{64}$/i.test(a.digest))
-    .map(a=>({name:a.name,size:a.size,sha256:a.digest.slice(7).toLowerCase()})):[]
-  return {...result,newer:compareSemver(result.version,'0.7.0')>0,assets}
+    .map(a=>({
+      name:a.name,
+      size:a.size,
+      sha256:a.digest.slice(7).toLowerCase(),
+      url:(typeof a.browser_download_url==='string'&&a.browser_download_url.startsWith('https://'))?a.browser_download_url:''
+    })):[]
+  return {...result,newer:compareSemver(result.version,cur)>0,assets}
 }
 export const extensions={install,invokePlugin,pluginRender,releaseInfo,clipSource,emitPlugin:(name:any,data:any)=>{plugins.emit(name,data);return true}}

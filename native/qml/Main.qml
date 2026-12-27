@@ -492,7 +492,8 @@ ApplicationWindow {
         property bool avoidEdges:true
         property bool extension:false
         property bool palette:false
-        property bool releasesAtStartup:false
+        property bool releasesAtStartup:true
+        property bool autoDownloadUpdate:false
         property bool preRelease:true
         property string mirror:""
         property bool hfMirror:false
@@ -2370,4 +2371,12 @@ ApplicationWindow {
         Timer{id:dismiss;interval:3600;onTriggered:toast.close()}
     }
     SplashOverlay { id: splashOverlay; parent: Overlay.overlay; anchors.fill: parent; z: 2000 }
+    Connections {
+        target: services
+        function onUpdateAvailable(ver) {
+            if (!testing && prefs.autoDownloadUpdate && services.canAutoUpdate && !services.busy && services.updateState === "available") {
+                services.downloadUpdate(prefs.mirror)
+            }
+        }
+    }
 }

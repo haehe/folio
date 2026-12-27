@@ -7,6 +7,7 @@
 #include <QFontDatabase>
 #include <QTimer>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QCryptographicHash>
 #include "session.h"
 #include "windowplacement.h"
@@ -59,14 +60,27 @@ int main(int argc,char **argv) {
 #ifdef FOLIO_CHECK
     app.setApplicationName("FolioNativeCheck");
 #endif
-    // Portable builds and isolated test processes must never share settings with an older EXE.
+    // Installed builds store user profile/settings under %APPDATA% and default vault under Documents/Tessera/Sample.
+    // Portable builds, local test copies, and isolated test processes keep everything self-contained beside the EXE.
     QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,app.applicationDirPath()+"/profile");
+#ifdef FOLIO_CHECK
+    const bool installedMode = false;
+#else
+    const bool installedMode = QFileInfo::exists(app.applicationDirPath() + "/installed.marker");
+#endif
+    QString profileDir = app.applicationDirPath() + "/profile";
+    if (installedMode) {
+        profileDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/profile";
+        QDir().mkpath(profileDir);
+    }
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profileDir);
     app.setWindowIcon(QIcon(":/brand.svg"));
     QQuickStyle::setStyle("Basic");
     auto args=app.arguments();
     QString base=app.applicationDirPath();
-    QString folder=base+"/Sample";
+    QString folder = installedMode
+        ? (QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Tessera/Sample")
+        : (base + "/Sample");
     const auto lastKey="launch/"+QString::fromLatin1(QCryptographicHash::hash(base.toUtf8(),QCryptographicHash::Sha256).toHex());
     try {
         QVariantMap wakeup;
@@ -79,7 +93,10 @@ int main(int argc,char **argv) {
         } else if(args.size()==1){
             auto last=QSettings().value(lastKey).toString();
             if(!last.isEmpty()&&QFileInfo::exists(last+"/.chenxi/native-sample"))folder=last;
-            if(!QFileInfo::exists(folder))folio::Vault::copy(base+"/seed",folder);
+            if(!QFileInfo::exists(folder)){
+                if(installedMode)QDir().mkpath(QFileInfo(folder).absolutePath());
+                folio::Vault::copy(base+"/seed",folder);
+            }
         } else throw std::runtime_error("Folio.exe [--vault copy | --copy source newFolder]");
         std::unique_ptr<Session> owner;
         std::unique_ptr<Gateway> bridge;

@@ -1,7 +1,7 @@
 // 版本信息与版本日志（结构化数据，供偏好设置弹窗展示）。
 // 与根目录 CHANGELOG.md 保持同步；package.json 的 version 字段同为当前版本号。
 
-export const APP_VERSION = '0.7.0'
+export const APP_VERSION = '0.8.0'
 
 export interface ChangelogEntry {
   version: string
@@ -10,6 +10,17 @@ export interface ChangelogEntry {
 }
 
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '0.8.0',
+    title: '原生 C++20 架构、三层存储、离线语义检索、BYOK AI 与安装器自动更新',
+    items: [
+      '全面切换至 Native 单主线本体（C++20 + Qt 6.8.3 QML + QuickJS-NG + PDFium + SQLite WAL/FTS5），彻底弃用 Electron 壳。',
+      '三层分离存储：纯文本 Markdown 与分片元数据、可重建 FTS5 索引（cache.db）及独立 AI 资产与提案库（ai.db），支持后台增量原子保存与文档级撤销。',
+      '内置离线 ONNX 语义检索（RAG）、语义软聚合关系图、图片展开与独立图注标注窗口。',
+      '完整 BYOK AI 工作流（10+ 兼容厂商与本地 Ollama）：SSE 流式 PDF 金色角标引用、Grill-Me 向导、性格预设与确认式提案。',
+      '新增 Windows 标准安装包（Inno Setup）与便携免安装版双形态分发，内置在线检查、SHA-256 校验与一键重启升级。',
+    ],
+  },
   {
     version: '0.7.0',
     title: '碎片画布散点/知识双模、全局概念检索与纯指针悬停预览',
