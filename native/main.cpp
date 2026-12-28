@@ -79,8 +79,11 @@ int main(int argc,char **argv) {
     auto args=app.arguments();
     QString base=app.applicationDirPath();
     QString folder = installedMode
-        ? (QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Tessera/Sample")
-        : (base + "/Sample");
+        ? (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/Tutorial")
+        : (QFileInfo::exists(base + "/Sample/.chenxi/native-sample") ? (base + "/Sample") : (base + "/Tutorial"));
+    const QString builtInTemplate = QFileInfo::exists(base + "/tutorial/.chenxi/native-sample")
+        ? (base + "/tutorial")
+        : (base + "/seed");
     const auto lastKey="launch/"+QString::fromLatin1(QCryptographicHash::hash(base.toUtf8(),QCryptographicHash::Sha256).toHex());
     try {
         QVariantMap wakeup;
@@ -95,7 +98,7 @@ int main(int argc,char **argv) {
             if(!last.isEmpty()&&QFileInfo::exists(last+"/.chenxi/native-sample"))folder=last;
             if(!QFileInfo::exists(folder)){
                 if(installedMode)QDir().mkpath(QFileInfo(folder).absolutePath());
-                folio::Vault::copy(base+"/seed",folder);
+                folio::Vault::copy(builtInTemplate,folder);
             }
         } else throw std::runtime_error("Folio.exe [--vault copy | --copy source newFolder]");
         std::unique_ptr<Session> owner;

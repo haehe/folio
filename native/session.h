@@ -39,6 +39,8 @@ class Session : public QObject {
     Q_PROPERTY(QVariantMap reader READ reader NOTIFY pageChanged)
     Q_PROPERTY(QString folder READ folder NOTIFY libraryChanged)
     Q_PROPERTY(QString profile READ profile NOTIFY libraryChanged)
+    Q_PROPERTY(bool isTutorial READ isTutorial NOTIFY libraryChanged)
+    Q_PROPERTY(bool hasPreviousVault READ hasPreviousVault NOTIFY libraryChanged)
     Q_PROPERTY(bool stale MEMBER external NOTIFY diskChanged)
     Q_PROPERTY(int queued READ queued NOTIFY queueChanged)
     Q_PROPERTY(int pendingSaves READ pendingSaves NOTIFY savingChanged)
@@ -138,6 +140,10 @@ public:
     Q_INVOKABLE QVariantMap previewBundle(QUrl file,bool replace=false);
     Q_INVOKABLE bool useBundle(QUrl file,bool replace,QString expected);
     Q_INVOKABLE bool manage(QString action,QUrl source,QUrl destination,QString name,QString expected={});
+    bool isTutorial() const;
+    bool hasPreviousVault() const;
+    Q_INVOKABLE bool openTutorial(bool resetFresh = false);
+    Q_INVOKABLE bool exitTutorialToPrevious();
     Q_INVOKABLE QString exportNote(QUrl parent,QVariantList chapters={});
     Q_INVOKABLE QVariantMap inspect(QString pid) const;
     Q_INVOKABLE QVariantList backlinks(QString pid) const;

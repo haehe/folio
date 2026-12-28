@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 500" width="920" height="500">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="l1" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="l2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="l3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="920" height="500" rx="20" fill="url(#bg)"/>
+  <text x="48" y="60" fill="#f8fafc" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="28" font-weight="bold">Tessera 三层分离本地架构</text>
+  <text x="48" y="90" fill="#94a3b8" font-family="Microsoft YaHei UI, Segoe UI, sans-serif" font-size="15">右键此图片 → 转化为图注模式，可在任意坐标双击添加闪烁笔记点</text>
+
+  <!-- Layer 1 -->
+  <rect x="48" y="128" width="824" height="96" rx="14" fill="#064e3b" fill-opacity="0.45" stroke="#10b981" stroke-width="2"/>
+  <rect x="66" y="146" width="136" height="60" rx="10" fill="url(#l1)"/>
+  <text x="134" y="173" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="16" font-weight="bold">Layer 1</text>
+  <text x="134" y="194" text-anchor="middle" fill="#d1fae5" font-family="Microsoft YaHei UI, sans-serif" font-size="13">人类真相源</text>
+  <text x="228" y="168" fill="#ecfdf5" font-family="Microsoft YaHei UI, sans-serif" font-size="18" font-weight="bold">Markdown 正文 + manifest.json + docs/*.json</text>
+  <text x="228" y="196" fill="#a7f3d0" font-family="Microsoft YaHei UI, sans-serif" font-size="14">100% 纯文本，Git / 网盘同步友好，后台增量原子写</text>
+
+  <!-- Layer 2 -->
+  <rect x="48" y="250" width="824" height="96" rx="14" fill="#1e3a8a" fill-opacity="0.45" stroke="#38bdf8" stroke-width="2"/>
+  <rect x="66" y="268" width="136" height="60" rx="10" fill="url(#l2)"/>
+  <text x="134" y="295" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="16" font-weight="bold">Layer 2</text>
+  <text x="134" y="316" text-anchor="middle" fill="#dbeafe" font-family="Microsoft YaHei UI, sans-serif" font-size="13">本地高速索引</text>
+  <text x="228" y="290" fill="#eff6ff" font-family="Microsoft YaHei UI, sans-serif" font-size="18" font-weight="bold">SQLite WAL + FTS5 全文倒排（cache.db）</text>
+  <text x="228" y="318" fill="#bfdbfe" font-family="Microsoft YaHei UI, sans-serif" font-size="14">零成本可重建，支撑万级碎片秒搜、双链反查与增量指纹同步</text>
+
+  <!-- Layer 3 -->
+  <rect x="48" y="372" width="824" height="96" rx="14" fill="#4c1d95" fill-opacity="0.45" stroke="#a855f7" stroke-width="2"/>
+  <rect x="66" y="390" width="136" height="60" rx="10" fill="url(#l3)"/>
+  <text x="134" y="417" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, sans-serif" font-size="16" font-weight="bold">Layer 3</text>
+  <text x="134" y="438" text-anchor="middle" fill="#f3e8ff" font-family="Microsoft YaHei UI, sans-serif" font-size="13">AI 资产与提案</text>
+  <text x="228" y="412" fill="#faf5ff" font-family="Microsoft YaHei UI, sans-serif" font-size="18" font-weight="bold">向量库 + 异步任务 + 安全提案区（ai.db）</text>
+  <text x="228" y="440" fill="#e9d5ff" font-family="Microsoft YaHei UI, sans-serif" font-size="14">AI 绝不直接覆写正文；所有变更须经用户确认并支持一键撤销</text>
+
+  <!-- Connector arrows -->
+  <path d="M460 224 L460 250 M460 346 L460 372" stroke="#64748b" stroke-width="3" stroke-dasharray="5,4"/>
+</svg>

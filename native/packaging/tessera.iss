@@ -1,15 +1,15 @@
 ; Inno Setup 6 installer script for 嵌念 · Tessera / 拾序 · Folio (Windows x64 Native)
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.0"
+  #define MyAppVersion "1.0.0"
 #endif
 #ifndef SourceDir
-  #define SourceDir "..\out\release-0.8.0\Tessera-0.8.0-win-x64"
+  #define SourceDir "..\out\release-1.0.0\Tessera-1.0.0-win-x64"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\out\release-0.8.0"
+  #define OutputDir "..\out\release-1.0.0"
 #endif
 #ifndef MarkerFile
-  #define MarkerFile "..\out\release-0.8.0\installed.marker"
+  #define MarkerFile "..\out\release-1.0.0\installed.marker"
 #endif
 
 [Setup]

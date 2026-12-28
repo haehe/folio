@@ -39,7 +39,7 @@ function invokePlugin(slot:any,id:string,files:any,documentId:string,segmentId?:
 }
 function pluginRender(body:string){return plugins.renderers().find(r=>r.match(body))?.render(body)??null}
 function releaseInfo(list:any[],preview:boolean,currentVersion?:string){
-  const cur=(typeof currentVersion==='string'&&currentVersion.trim())?currentVersion.trim():'0.8.0'
+  const cur=(typeof currentVersion==='string'&&currentVersion.trim())?currentVersion.trim():'1.0.0'
   const result=pickLatestRelease(list,{allowPrerelease:preview})
   if(!result)return null
   // Use exactly the selected release. Never accept an asset from another tag,

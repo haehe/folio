@@ -494,6 +494,7 @@ ApplicationWindow {
         property bool palette:false
         property bool releasesAtStartup:true
         property bool autoDownloadUpdate:false
+        property bool tutorialDismissed:false
         property bool preRelease:true
         property string mirror:""
         property bool hfMirror:false
@@ -802,7 +803,41 @@ ApplicationWindow {
         Qt.callLater(win.syncAllWindowChromes)
         Qt.callLater(side.revealCurrent)
         Qt.callLater(()=>{editor.recover();if(wakeRequest.action&&win.free)study.wakeup(wakeRequest.action,wakeRequest)})
+        if(!testing&&store.isTutorial&&!prefs.tutorialDismissed)Qt.callLater(()=>tutorialGuide.start(0))
         if(!testing&&dataSet.docs&&dataSet.docs.some(d=>d.concept))Qt.callLater(()=>store.apply("migrateConcepts",{}))
+    }
+    property string lastNoticeText:""
+    function openInteractiveTutorial(resetFresh){
+        if(store.openTutorial(!!resetFresh)){
+            prefs.tutorialDismissed=false
+            win.updateView()
+            tutorialGuide.start(0)
+        }
+    }
+    function captureFeedbackContext(){
+        const viewLabel = win.mode===1 ? "全页成文"
+            : win.mode===2 ? "历史时间线"
+            : (win.stripView ? "长条重排" : (win.canvasMode==="graph" ? ("关系图(深度"+win.graphDepth+")") : win.canvasMode==="knowledge" ? "知识梳理" : "自由画布"))
+        const pdfPart = (reader.visible && !win.detached) ? (" + PDF第"+(store.reader.page||1)+"页") : (win.detached ? " + 独立PDF窗" : "")
+        const docCount = (win.dataSet.docs||[]).length
+        const partCount = (win.dataSet.items||[]).length
+        const aiDesc = aiSidebar.expanded ? ("展开·"+OpMeta.info(ai.injectionTier).name) : ("收起·"+OpMeta.info(ai.injectionTier).name)
+        return {
+            view: viewLabel + pdfPart,
+            vaultType: (store.isTutorial ? "内置教程库" : "用户笔记库") + " · " + docCount + "文档 / 当前" + partCount + "碎片",
+            theme: (win.dark ? "黑蓝" : "纸白") + " · " + win.width + "×" + win.height,
+            aiState: aiDesc,
+            lastNotice: lastNoticeText
+        }
+    }
+    function openFeedbackBox(){
+        const ctx = captureFeedbackContext()
+        win.contentItem.grabToImage(function(res){
+            const path = store.folder + "/.chenxi/local/feedback-shot.png"
+            let saved = ""
+            if(res && res.saveToFile(path)) saved = path
+            feedbackDialog.openWithCapture(ctx, saved)
+        })
     }
     onModeChanged:{if(ready&&pet.online)sendFocus.restart();if(ready&&!testing&&mode!==2)views.setValue(dataSet.id,mode);if(ready)inspector.close()}
     onReducedChanged:if(ready&&!testing)prefs.reduced=reduced
@@ -1449,7 +1484,7 @@ ApplicationWindow {
     onActiveChanged:if(ready&&!active){clearPreview();editor.flushPage();comparison.close()}
     onWidthChanged:if(ready)clearPreview()
     onHeightChanged:if(ready)clearPreview()
-    function notify(message){toastText.text=message;toast.open();dismiss.restart()}
+    function notify(message){lastNoticeText=String(message||"");toastText.text=message;toast.open();dismiss.restart()}
     Connections {
         target:store
         function onLibraryChanged(){
@@ -1747,6 +1782,34 @@ ApplicationWindow {
                         ToolTip.text:"AI 介入等级："+OpMeta.info(ai.injectionTier).name+" · "+OpMeta.info(ai.injectionTier).zhRole+"\n今日 Token："+ai.todayTotalTokens
                         HoverHandler{id:tierHover}
                     }
+                    Rectangle {
+                        id: feedbackPill
+                        objectName: "feedbackPill"
+                        visible: !testing
+                        height: 26; width: fbRow.implicitWidth + 18; radius: 13; y: 1
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: fbHover.hovered ? "#fb923c" : "#f97316" }
+                            GradientStop { position: 1.0; color: fbHover.hovered ? "#f472b6" : "#ec4899" }
+                        }
+                        border.width: 1
+                        border.color: Qt.alpha("#ffffff", 0.35)
+                        Row {
+                            id: fbRow
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Text { text: "✉"; font.pixelSize: 12; color: "#ffffff"; anchors.verticalCenter: parent.verticalCenter }
+                            Text { text: "意见箱"; font.pixelSize: 11; font.bold: true; color: "#ffffff"; anchors.verticalCenter: parent.verticalCenter }
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.openFeedbackBox()
+                        }
+                        HoverHandler { id: fbHover }
+                        ToolTip.visible: fbHover.hovered; ToolTip.delay: 200
+                        ToolTip.text: "随时提意见或报 Bug（自动截取当前画面与非隐私界面状态）"
+                    }
                     Tool {
                         id: topAiToggle
                         objectName: "topAiToggle"
@@ -1844,6 +1907,8 @@ ApplicationWindow {
                             MenuRule{}
                             FolioOption{objectName:"menuTheme";symbol:win.dark?"sun":"moon";text:win.dark?"切换纸白":"切换黑蓝";onTriggered:win.dark=!win.dark}
                             FolioOption{objectName:"preferencesMenu";symbol:"settings";text:"偏好设置";shortcutLabel:"Ctrl+,";onTriggered:{optionsPage.tab=0;optionsPage.open()}}
+                            FolioOption{objectName:"menuTutorial";symbol:"book";visible:!testing;text:"交互式使用教程";onTriggered:win.openInteractiveTutorial(false)}
+                            FolioOption{objectName:"menuFeedback";symbol:"star";visible:!testing;text:"意见箱 · 反馈与建议";onTriggered:win.openFeedbackBox()}
                             FolioOption{objectName:"menuShortcuts";symbol:"keyboard";text:"快捷键帮助";onTriggered:{optionsPage.tab=6;optionsPage.open()}}
                             MenuRule{}
                             FolioOption{objectName:"menuDelete";symbol:"trash";destructive:true;text:win.dataSet.concept?"删除概念…":"删除当前文档…";enabled:win.dataSet.docs.length>1;onTriggered:{removal.target=null;removal.open()}}
@@ -2371,6 +2436,8 @@ ApplicationWindow {
         Timer{id:dismiss;interval:3600;onTriggered:toast.close()}
     }
     SplashOverlay { id: splashOverlay; parent: Overlay.overlay; anchors.fill: parent; z: 2000 }
+    TutorialGuide { id: tutorialGuide; visible: !testing && (open || exitBarOpen) }
+    FeedbackDialog { id: feedbackDialog }
     Connections {
         target: services
         function onUpdateAvailable(ver) {

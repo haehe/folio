@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.8.0',
+    [string]$Version = '1.0.0',
     [string]$BuildDir = '',
     [string]$EmbedDir = '',
     [string]$OutputDir = '',
@@ -91,12 +91,13 @@ if ($mingwBin) {
 $qtTest = Join-Path $stageDir 'Qt6Test.dll'
 if (Test-Path $qtTest) { Remove-Item -LiteralPath $qtTest -Force }
 
-# Copy seed sample vault and Chrome companion extension.
-$seedSrc = Join-Path $nativeDir 'out\seed'
-if (-not (Test-Path $seedSrc)) { $seedSrc = Join-Path $BuildDir 'seed' }
-if (Test-Path $seedSrc) {
-    Copy-Item -LiteralPath $seedSrc -Destination (Join-Path $stageDir 'seed') -Recurse -Force
+# Ship the built-in interactive tutorial vault as BOTH tutorial/ and seed/ (never the old academic paper).
+$tutorialSrc = Join-Path $nativeDir 'tutorial'
+if (-not (Test-Path $tutorialSrc)) {
+    throw "Built-in tutorial vault missing at $tutorialSrc. Run native/tools/make_tutorial_vault.py first."
 }
+Copy-Item -LiteralPath $tutorialSrc -Destination (Join-Path $stageDir 'tutorial') -Recurse -Force
+Copy-Item -LiteralPath $tutorialSrc -Destination (Join-Path $stageDir 'seed') -Recurse -Force
 $extSrc = Join-Path $repoRoot 'extensions\folio-chrome-companion'
 if (Test-Path $extSrc) {
     Copy-Item -LiteralPath $extSrc -Destination (Join-Path $stageDir 'folio-chrome-companion') -Recurse -Force

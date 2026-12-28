@@ -1,0 +1,102 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 7 0 R >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 8 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+7 0 obj
+<< /Length 2229 >>
+stream
+0.231 0.510 0.965 RG 2 w 56 718 m 539 718 l S
+0.945 0.961 0.980 rg 56 576 483 34 re f
+0.15 0.17 0.21 rg
+0.231 0.510 0.965 RG 1.2 w 56 576 483 34 re S 0.12 0.14 0.18 rg
+0.92 0.94 0.97 rg 56 176 483 140 re f
+0.35 0.45 0.62 RG 1 w 86 218 112 56 re S 242 218 112 56 re S 398 218 112 56 re S
+0.23 0.51 0.96 RG 1.5 w 198 246 m 242 246 l S 354 246 m 398 246 l S
+0.12 0.14 0.18 rg BT /F2 10 Tf 103 243 Td (PDF Page) Tj ET
+0.12 0.14 0.18 rg BT /F2 10 Tf 264 243 Td (Excerpt) Tj ET
+0.12 0.14 0.18 rg BT /F2 10 Tf 416 243 Td (Canvas Card) Tj ET
+0.38 0.43 0.50 rg BT /F1 9 Tf 180 192 Td (Workflow: Select -> Ctrl+Enter -> Jump Back Anytime) Tj ET
+0.12 0.14 0.18 rg
+BT /F2 20 Tf 56 756 Td (Tessera Interactive PDF Companion) Tj ET
+BT /F1 11 Tf 56 732 Td (Built-in tutorial guide - Page 1 of 2  |  Searchable & Selectable PDF) Tj ET
+BT /F2 14 Tf 56 682 Td (1. Split Reading & Precision Excerpting) Tj ET
+BT /F1 11 Tf 56 658 Td (Select any sentence on this page with your mouse and press Ctrl+Enter to) Tj ET
+BT /F1 11 Tf 56 641 Td (excerpt it straight onto your canvas with an exact page-and-rect backlink.) Tj ET
+BT /F1 11 Tf 56 616 Td (Key quote to try selecting:) Tj ET
+BT /F2 11 Tf 68 594 Td (Active knowledge connects notes, PDFs, formulas, and visual anchors.) Tj ET
+BT /F2 14 Tf 56 540 Td (2. Live Golden Citations & Cross-Page Preview) Tj ET
+BT /F1 11 Tf 56 516 Td (When the AI sidebar reads this page, answers show clickable golden numbers) Tj ET
+BT /F1 11 Tf 56 499 Td (\(1\) \(2\) \(3\). Hover any number to spotlight the source sentence right here;) Tj ET
+BT /F1 11 Tf 56 482 Td (hovering a citation on another page previews it and returns automatically.) Tj ET
+BT /F2 14 Tf 56 428 Td (3. Try Keyboard & Window Actions) Tj ET
+BT /F1 11 Tf 56 404 Td (- Ctrl+F: Search words such as "formula" or "graph" inside this PDF.) Tj ET
+BT /F1 11 Tf 56 387 Td (- Ctrl+Wheel: Smooth zoom centered on your mouse pointer.) Tj ET
+BT /F1 11 Tf 56 370 Td (- Ctrl+Shift+P: Pop out PDF into a detached window with its own AI sidebar.) Tj ET
+BT /F1 11 Tf 56 353 Td (- Shift+Drag: Crop a diagram or formula image cleanly into your canvas.) Tj ET
+BT /F1 10 Tf 56 130 Td (Tip: Click backlink in your canvas card 'PDF Companion Demo' to jump here.) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Length 2103 >>
+stream
+0.063 0.725 0.506 RG 2 w 56 718 m 539 718 l S
+0.945 0.961 0.980 rg 56 468 483 56 re f
+0.15 0.17 0.21 rg
+0.92 0.94 0.97 rg 56 176 483 140 re f
+0.16 0.62 0.48 RG 1.2 w 80 258 435 34 re S
+0.23 0.51 0.96 RG 1.2 w 80 214 435 34 re S
+0.62 0.40 0.95 RG 1.2 w 80 170 435 34 re S
+0.12 0.14 0.18 rg BT /F2 10 Tf 94 271 Td (L1  Markdown + JSON   -   Human Source of Truth) Tj ET
+0.12 0.14 0.18 rg BT /F2 10 Tf 94 227 Td (L2  SQLite FTS5       -   Instant Search & Backlinks) Tj ET
+0.12 0.14 0.18 rg BT /F2 10 Tf 94 183 Td (L3  Local AI Store    -   Vectors & Safe Proposals) Tj ET
+0.12 0.14 0.18 rg
+BT /F2 20 Tf 56 756 Td (Formulas, Graphs & Local-First Storage) Tj ET
+BT /F1 11 Tf 56 732 Td (Built-in tutorial guide - Page 2 of 2  |  Newton's Second Law & Architecture) Tj ET
+BT /F2 14 Tf 56 682 Td (4. Physics Sheet Example: Newton's Second Law) Tj ET
+BT /F1 11 Tf 56 658 Td (The acceleration of an object depends directly on the net force acting upon) Tj ET
+BT /F1 11 Tf 56 641 Td (it and inversely on its mass:  F = m * a   or   a = sum\(F\) / m.) Tj ET
+BT /F1 11 Tf 56 616 Td (In Tessera, a single concept card can hold separate Sheet tabs for its) Tj ET
+BT /F1 11 Tf 56 599 Td (definition, formula derivation, and runnable Python code snippets.) Tj ET
+BT /F2 14 Tf 56 540 Td (5. Three-Layer Local-First Storage) Tj ET
+BT /F1 11 Tf 56 516 Td (Layer 1 \(Markdown + JSON\): 100% plain-text source of truth, Git friendly.) Tj ET
+BT /F1 11 Tf 56 499 Td (Layer 2 \(SQLite FTS5\): Disposable fast search & backlink index cache.db.) Tj ET
+BT /F1 11 Tf 56 482 Td (Layer 3 \(AI Store\): Local embeddings & proposals in ai.db, never overwrites.) Tj ET
+BT /F2 14 Tf 56 428 Td (6. Ready for Your Own Vault) Tj ET
+BT /F1 11 Tf 56 404 Td (All local features work 100% offline without any API key. When you finish) Tj ET
+BT /F1 11 Tf 56 387 Td (the tour, click 'Create My Vault' in Step 8 to start your real notes.) Tj ET
+BT /F1 11 Tf 56 370 Td (You can replay this interactive tutorial anytime from Preferences.) Tj ET
+BT /F1 10 Tf 56 130 Td (Need help or found a bug? Click the bright 'Feedback' pill at top right.) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000263 00000 n 
+0000000399 00000 n 
+0000000469 00000 n 
+0000000544 00000 n 
+0000002824 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+4978
+%%EOF

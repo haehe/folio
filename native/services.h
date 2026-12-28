@@ -6,7 +6,7 @@
 #include <QTemporaryDir>
 class Services:public QObject{
     Q_OBJECT
-    static constexpr const char *kAppVersion = "0.8.0";
+    static constexpr const char *kAppVersion = "1.0.0";
     Session &session;
     Author &rules;
     QNetworkAccessManager defaultNetwork;
@@ -22,6 +22,9 @@ class Services:public QObject{
     QString m_downloadedFile;
     QString m_downloadedVersion;
     bool m_downloadingUpdate = false;
+    QPointer<QNetworkReply> m_feedbackReply;
+    QString m_feedbackState = "idle";
+    QString m_feedbackStatus;
     QVariantMap info;
     bool mirror=false;
     void download(int index);
@@ -42,6 +45,10 @@ class Services:public QObject{
     Q_PROPERTY(QString downloadedFile READ downloadedFile NOTIFY changed)
     Q_PROPERTY(bool canAutoUpdate READ canAutoUpdate NOTIFY changed)
     Q_PROPERTY(QString updateAssetName READ updateAssetName NOTIFY changed)
+    Q_PROPERTY(QString feedbackEndpoint READ feedbackEndpoint WRITE setFeedbackEndpoint NOTIFY changed)
+    Q_PROPERTY(bool feedbackBusy READ feedbackBusy NOTIFY changed)
+    Q_PROPERTY(QString feedbackState READ feedbackState NOTIFY changed)
+    Q_PROPERTY(QString feedbackStatus READ feedbackStatus NOTIFY changed)
 public:
     Services(Session &s,Author &a,QNetworkAccessManager *network=nullptr,QString destination={})
         :session(s),rules(a),net(network?*network:defaultNetwork),outputDir(destination){}
@@ -57,6 +64,18 @@ public:
     QString downloadedFile()const{return m_downloadedFile;}
     bool canAutoUpdate()const{return !pickUpdateAsset().isEmpty();}
     QString updateAssetName()const{return pickUpdateAsset().value("name").toString();}
+    QString feedbackEndpoint()const;
+    void setFeedbackEndpoint(const QString &url);
+    bool feedbackBusy()const{return !m_feedbackReply.isNull();}
+    QString feedbackState()const{return m_feedbackState;}
+    QString feedbackStatus()const{return m_feedbackStatus;}
+    Q_INVOKABLE QVariantMap systemInfo()const;
+    Q_INVOKABLE void copyImageToClipboard(QString filePath)const;
+    Q_INVOKABLE void copyTextToClipboard(QString text)const;
+    Q_INVOKABLE QUrl buildGitHubIssueUrl(QString category, QString message, QString contact, QVariantMap context, bool hasScreenshot)const;
+    Q_INVOKABLE QString exportFeedbackReport(QString category, QString message, QString contact, QVariantMap context, QString screenshotPath)const;
+    Q_INVOKABLE void submitFeedback(QString category, QString message, QString contact, QVariantMap context, QString screenshotPath);
+    Q_INVOKABLE void resetFeedbackState();
     Q_INVOKABLE QUrl noticeFile(QString name)const;
     QString changelog()const;
     Q_INVOKABLE void check(bool preview,QString proxy);

@@ -131,6 +131,10 @@ Popup{
                     Option{objectName:"autoLinkSuggestOption";text:"换行自动检测疑似双链（匹配已有标题与缩略）";checked:prefs.autoLinkSuggest;onApplied:prefs.autoLinkSuggest=checked}
                     Tool{symbol:"book";width:parent.width;aligned:true;text:"版本日志";size:13;onClicked:settingsPage.tab=5
                         Glyph{symbol:"right";width:13;anchors.right:parent.right;anchors.rightMargin:10;anchors.verticalCenter:parent.verticalCenter;tint:win.muted}}
+                    Tool{visible:!testing;symbol:"star";width:parent.width;aligned:true;text:"打开交互式使用教程（从头体验）";size:13;tint:win.accent;fill:Qt.alpha(win.accent,win.dark?0.16:0.09)
+                        onClicked:{settingsPage.close();win.openInteractiveTutorial(false)}}
+                    Tool{visible:!testing;symbol:"concept";width:parent.width;aligned:true;text:"意见箱 · 反馈与建议（自动带当前情景）";size:13;tint:"#f97316";fill:Qt.alpha("#f97316",win.dark?0.16:0.09)
+                        onClicked:{settingsPage.close();Qt.callLater(()=>win.openFeedbackBox())}}
                 }
                 Column{
                     width:parent.width;visible:settingsPage.tab===1;spacing:18
@@ -625,6 +629,10 @@ Popup{
                     Heading{text:"当前笔记库"}
                     LineText{width:parent.width;text:store.folder}
                     Tool{text:"文库管理和数据包…";onClicked:{settingsPage.close();vaultPopup.open()}}
+                    Row{visible:!testing;spacing:8
+                        Tool{text:"打开交互式使用教程";fill:Qt.alpha(win.accent,win.dark?0.18:0.1);tint:win.accent;onClicked:{settingsPage.close();win.openInteractiveTutorial(false)}}
+                        Tool{text:"重置教程库并重看";onClicked:{settingsPage.close();win.openInteractiveTutorial(true)}}
+                    }
                     Divider{}
                     Tool{text:"Chrome 伴读与本地 API…";onClicked:{settingsPage.close();connection.open()}}
                     Tool{text:"番茄钟、日程与闪卡…";onClicked:{settingsPage.close();study.openTab(0)}}
@@ -701,6 +709,10 @@ Popup{
                     LineText{visible:services.updateStatus.length>0;width:parent.width;font.pixelSize:12;color:services.updateState==="error"?"#ef4444":win.muted;text:services.updateStatus}
                     LineText{width:parent.width;text:services.release+(services.checkedAt?"    "+services.checkedAt:"")}
                     LineText{visible:(services.info.releaseNotes||"").length>0;width:parent.width;text:services.info.releaseNotes||""}
+                    Divider{}
+                    Heading{Accessible.role:Accessible.StaticText;Accessible.name:text;text:"意见箱接收地址（可选）"}
+                    LineText{width:parent.width;color:win.muted;font.pixelSize:12;text:"填入飞书 / 钉钉 / Discord Webhook 或 Formspree HTTPS 链接后，意见箱可一键直发；留空则自动使用 GitHub Issue（截屏自动入剪贴板）。"}
+                    InkField{width:parent.width;placeholderText:"https://open.feishu.cn/open-apis/bot/v2/hook/...";text:services.feedbackEndpoint;onEditingFinished:services.feedbackEndpoint=text.trim()}
                     Divider{}
                     Heading{Accessible.role:Accessible.StaticText;Accessible.name:text;text:"版本更新日志"}
                     LineText{width:parent.width;text:services.changelog;lineHeight:1.45}

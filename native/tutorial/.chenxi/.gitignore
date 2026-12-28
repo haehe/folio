@@ -1,0 +1,4 @@
+local/
+*.db
+*.db-wal
+*.db-shm

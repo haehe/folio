@@ -15,6 +15,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QSet>
 #include <QQueue>
 #include <QJsonDocument>
@@ -860,6 +861,87 @@ bool Session::manage(QString action, QUrl source, QUrl destination, QString name
         else emit notice("已载入 " + QDir(nextPath).dirName());
         return true;
     } catch (std::exception &e) { emit failed(QString::fromUtf8(e.what())); return false; }
+}
+
+bool Session::isTutorial() const {
+    return QFileInfo::exists(folder() + "/.chenxi/tessera-tutorial");
+}
+
+bool Session::hasPreviousVault() const {
+    const QString prev = QSettings().value("tutorial/previousVault").toString();
+    return !prev.isEmpty() && QFileInfo::exists(prev + "/.chenxi/native-sample")
+        && !QFileInfo::exists(prev + "/.chenxi/tessera-tutorial");
+}
+
+bool Session::openTutorial(bool resetFresh) {
+    if (committing) return false;
+    try {
+        vault.flushSync();
+        const QString appDir = QCoreApplication::applicationDirPath();
+        const QString src = QFileInfo::exists(appDir + "/tutorial/.chenxi/native-sample")
+            ? (appDir + "/tutorial")
+            : (appDir + "/seed");
+        require(QFileInfo::exists(src + "/.chenxi/native-sample"), "未找到内置使用教程目录");
+
+        if (!isTutorial() && !folder().isEmpty()) {
+            QSettings().setValue("tutorial/previousVault", folder());
+        }
+
+        const bool installedMode = QFileInfo::exists(appDir + "/installed.marker");
+        const QString targetDir = installedMode
+            ? (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/Tutorial")
+            : (appDir + "/Tutorial");
+        const bool sameDir = QDir::cleanPath(QDir(targetDir).absolutePath()).compare(
+            QDir::cleanPath(QDir(folder()).absolutePath()), Qt::CaseInsensitive) == 0;
+
+        if (resetFresh || !QFileInfo::exists(targetDir + "/.chenxi/native-sample")) {
+            if (sameDir) {
+                if (cacheIndex) cacheIndex->close();
+                if (aiStore) aiStore->close();
+                watcher.removePaths(watcher.files());
+                watcher.removePaths(watcher.directories());
+            }
+            if (QDir(targetDir).exists() && resetFresh) {
+                // Only remove the app-managed tutorial copy; guard on folder name + marker.
+                require(QFileInfo(targetDir).fileName().compare("Tutorial", Qt::CaseInsensitive) == 0, "教程目录异常");
+                QDir(targetDir).removeRecursively();
+            }
+            if (!QFileInfo::exists(targetDir + "/.chenxi/native-sample")) {
+                QDir().mkpath(QFileInfo(targetDir).absolutePath());
+                Vault::copy(src, targetDir);
+            }
+        }
+
+        Vault next(targetDir);
+        auto loaded = next.load();
+        if (!sameDir) { clips.clear(); clipResults.clear(); }
+        if (cacheIndex) cacheIndex->close();
+        if (aiStore) aiStore->close();
+        vault = std::move(next);
+        lib = std::move(loaded);
+        past.clear();
+        future.clear();
+        lastWrite.clear();
+        current = lib.order().first();
+        setup();
+        emit libraryChanged();
+        emit draftsChanged();
+        refresh();
+        emit notice(resetFresh ? "已重置并打开交互式使用教程" : "已打开交互式使用教程");
+        return true;
+    } catch (std::exception &e) {
+        emit failed(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+bool Session::exitTutorialToPrevious() {
+    const QString prev = QSettings().value("tutorial/previousVault").toString();
+    if (prev.isEmpty() || !QFileInfo::exists(prev + "/.chenxi/native-sample")
+        || QFileInfo::exists(prev + "/.chenxi/tessera-tutorial")) {
+        return false;
+    }
+    return manage("open", QUrl::fromLocalFile(prev), {}, {}, {});
 }
 
 Session::Session(QString folder, Pdf *renderer)

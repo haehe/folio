@@ -6,9 +6,17 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QHttpMultiPart>
+#include <QHttpPart>
+#include <QImage>
 #include <QProcess>
+#include <QSettings>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTimer>
+#include <QUrlQuery>
 
 namespace {
 bool isValidHttpsProxy(const QString &proxy) {
@@ -39,6 +47,9 @@ bool verifyFileDigest(const QString &path, qint64 expectedSize, const QByteArray
 Services::~Services(){
     if(transfer){
         auto reply=transfer.data();reply->disconnect(this);reply->abort();reply->deleteLater();
+    }
+    if(m_feedbackReply){
+        auto reply=m_feedbackReply.data();reply->disconnect(this);reply->abort();reply->deleteLater();
     }
 }
 
@@ -146,7 +157,7 @@ void Services::check(bool preview,QString proxy){
     m_lastProxy = proxy;
     endpoint = applyProxy(proxy, endpoint);
     QNetworkRequest request{QUrl(endpoint)};
-    request.setRawHeader("User-Agent","Tessera/0.8.0");
+    request.setRawHeader("User-Agent","Tessera/1.0.0");
     request.setTransferTimeout(15000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     auto reply=net.get(request);transfer=reply;m_downloadingUpdate=false;
@@ -220,7 +231,7 @@ void Services::downloadUpdate(QString proxy){
         emit changed();return;
     }
     QNetworkRequest request{QUrl(finalUrl)};
-    request.setRawHeader("User-Agent","Tessera/0.8.0");
+    request.setRawHeader("User-Agent","Tessera/1.0.0");
     request.setTransferTimeout(120000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
 
@@ -385,6 +396,264 @@ void Services::cancel(){
     if(transfer){
         transfer->abort();
     }
+}
+
+namespace {
+QString defaultCompiledFeedbackEndpoint() {
+#ifdef FOLIO_FEEDBACK_ENDPOINT
+    return QString::fromUtf8(FOLIO_FEEDBACK_ENDPOINT).trimmed();
+#else
+    return {};
+#endif
+}
+
+QString formatContextText(const QVariantMap &sys, const QVariantMap &ctx) {
+    QStringList lines;
+    lines << QString("版本：v%1（%2）").arg(sys.value("appVersion").toString(), sys.value("edition").toString());
+    lines << QString("系统：%1 · %2 · Qt %3").arg(sys.value("os").toString(), sys.value("arch").toString(), sys.value("qtVersion").toString());
+    lines << QString("时间：%1").arg(sys.value("timestamp").toString());
+    if (!ctx.value("view").toString().isEmpty())
+        lines << QString("当前视图：%1").arg(ctx.value("view").toString());
+    if (!ctx.value("vaultType").toString().isEmpty())
+        lines << QString("库状态：%1").arg(ctx.value("vaultType").toString());
+    if (!ctx.value("theme").toString().isEmpty())
+        lines << QString("主题/窗口：%1").arg(ctx.value("theme").toString());
+    if (!ctx.value("aiState").toString().isEmpty())
+        lines << QString("AI 状态：%1").arg(ctx.value("aiState").toString());
+    if (!ctx.value("lastNotice").toString().isEmpty())
+        lines << QString("最近提示：%1").arg(ctx.value("lastNotice").toString());
+    return lines.join("\n");
+}
+}
+
+QString Services::feedbackEndpoint() const {
+    const QString saved = QSettings().value("feedback/endpoint").toString().trimmed();
+    return saved.isEmpty() ? defaultCompiledFeedbackEndpoint() : saved;
+}
+
+void Services::setFeedbackEndpoint(const QString &url) {
+    const QString clean = url.trimmed();
+    if (clean.isEmpty()) QSettings().remove("feedback/endpoint");
+    else QSettings().setValue("feedback/endpoint", clean);
+    emit changed();
+}
+
+QVariantMap Services::systemInfo() const {
+    return {
+        {"appVersion", appVersion()},
+        {"os", QSysInfo::prettyProductName()},
+        {"arch", QSysInfo::currentCpuArchitecture()},
+        {"edition", installed() ? "标准安装版" : (localTest() ? "本地测试" : "便携免安装版")},
+        {"qtVersion", QString::fromLatin1(qVersion())},
+        {"timestamp", QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss")},
+    };
+}
+
+void Services::copyImageToClipboard(QString filePath) const {
+    if (filePath.isEmpty() || !QFileInfo::exists(filePath)) return;
+    QImage img(filePath);
+    if (!img.isNull() && QGuiApplication::clipboard()) {
+        QGuiApplication::clipboard()->setImage(img);
+    }
+}
+
+void Services::copyTextToClipboard(QString text) const {
+    if (QGuiApplication::clipboard()) {
+        QGuiApplication::clipboard()->setText(text);
+    }
+}
+
+QUrl Services::buildGitHubIssueUrl(QString category, QString message, QString contact, QVariantMap context, bool hasScreenshot) const {
+    const QString cat = category.trimmed().isEmpty() ? "功能建议" : category.trimmed();
+    const QString snippet = message.trimmed().simplified().left(42);
+    const QString title = QString("[%1] %2").arg(cat, snippet.isEmpty() ? "用户反馈" : snippet);
+    const auto sys = systemInfo();
+    QString body;
+    body += QString("### 反馈类型\n%1\n\n").arg(cat);
+    body += QString("### 用户想法\n%1\n\n").arg(message.trimmed());
+    if (!contact.trimmed().isEmpty()) {
+        body += QString("### 联系方式\n%1\n\n").arg(contact.trimmed());
+    }
+    body += QString("### 自动采集的情景与状态（不含任何正文或 Key）\n```text\n%1\n```\n").arg(formatContextText(sys, context));
+    if (hasScreenshot) {
+        body += "\n> 提示：当前界面截屏已自动复制到剪贴板，在此处按 `Ctrl+V` 即可直接粘贴图片。\n";
+    }
+    QUrl url("https://github.com/haehe/folio/issues/new");
+    QUrlQuery q;
+    q.addQueryItem("title", title);
+    q.addQueryItem("body", body);
+    if (cat.contains("Bug", Qt::CaseInsensitive)) q.addQueryItem("labels", "bug");
+    else q.addQueryItem("labels", "enhancement");
+    url.setQuery(q);
+    return url;
+}
+
+QString Services::exportFeedbackReport(QString category, QString message, QString contact, QVariantMap context, QString screenshotPath) const {
+    const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString outDir = (base.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::TempLocation) : base)
+        + "/Tessera-Feedback/feedback-" + stamp;
+    if (!QDir().mkpath(outDir)) return {};
+    const auto sys = systemInfo();
+    QString md = QString("# 嵌念 · Tessera 反馈报告\n\n- 类型：%1\n- 时间：%2\n").arg(category, sys.value("timestamp").toString());
+    if (!contact.trimmed().isEmpty()) md += QString("- 联系：%1\n").arg(contact.trimmed());
+    md += QString("\n## 用户想法\n\n%1\n\n## 当前情景（不含正文与 Key）\n\n```text\n%2\n```\n")
+        .arg(message.trimmed(), formatContextText(sys, context));
+    QFile f(outDir + "/report.md");
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(md.toUtf8());
+        f.close();
+    }
+    if (!screenshotPath.isEmpty() && QFileInfo::exists(screenshotPath)) {
+        QFile::copy(screenshotPath, outDir + "/screenshot.png");
+    }
+    return QUrl::fromLocalFile(outDir).toString();
+}
+
+void Services::resetFeedbackState() {
+    m_feedbackState = "idle";
+    m_feedbackStatus.clear();
+    emit changed();
+}
+
+void Services::submitFeedback(QString category, QString message, QString contact, QVariantMap context, QString screenshotPath) {
+    if (feedbackBusy()) return;
+    const QString msg = message.trimmed();
+    if (msg.isEmpty()) {
+        m_feedbackState = "error";
+        m_feedbackStatus = "请先写下你的想法或遇到的问题";
+        emit changed();
+        return;
+    }
+    const QString endpoint = feedbackEndpoint();
+    if (endpoint.isEmpty()) {
+        m_feedbackState = "fallback";
+        m_feedbackStatus = "尚未配置直发接收地址，已为你准备好 GitHub Issue 与本地反馈包通道";
+        emit changed();
+        return;
+    }
+    QUrl epUrl(endpoint);
+    if (!epUrl.isValid() || epUrl.scheme() != "https" || epUrl.host().isEmpty()) {
+        m_feedbackState = "error";
+        m_feedbackStatus = "直发接收地址必须是有效的 HTTPS 链接";
+        emit changed();
+        return;
+    }
+
+    const auto sys = systemInfo();
+    const QString cat = category.trimmed().isEmpty() ? "功能建议" : category.trimmed();
+    const QString ctxText = formatContextText(sys, context);
+    const QString title = QString("[Tessera v%1 · %2]").arg(appVersion(), cat);
+    const QString fullReport = QString("%1\n\n用户想法：\n%2\n%3\n自动采集情景：\n%4")
+        .arg(title, msg, contact.trimmed().isEmpty() ? QString{} : ("\n联系方式：" + contact.trimmed() + "\n"), ctxText);
+    const bool hasShot = !screenshotPath.isEmpty() && QFileInfo::exists(screenshotPath);
+    const QString host = epUrl.host().toLower();
+    const QString epLower = endpoint.toLower();
+
+    QNetworkRequest req(epUrl);
+    req.setRawHeader("User-Agent", "Tessera/1.0.0");
+    req.setRawHeader("Accept", "application/json");
+    req.setTransferTimeout(20000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+
+    QNetworkReply *reply = nullptr;
+    if (host.contains("open.feishu.cn") || host.contains("open.larksuite.com")) {
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json; charset=utf-8");
+        const QJsonObject payload{
+            {"msg_type", "text"},
+            {"content", QJsonObject{{"text", fullReport}}},
+        };
+        reply = net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    } else if (host.contains("oapi.dingtalk.com")) {
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json; charset=utf-8");
+        const QString md = QString("### %1\n\n%2\n\n%3```text\n%4\n```")
+            .arg(title, msg, contact.trimmed().isEmpty() ? QString{} : ("**联系**：" + contact.trimmed() + "\n\n"), ctxText);
+        const QJsonObject payload{
+            {"msg_type", "markdown"},
+            {"markdown", QJsonObject{{"title", title}, {"text", md}}},
+        };
+        reply = net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    } else if (epLower.contains("discord.com/api/webhooks/") || epLower.contains("discordapp.com/api/webhooks/")) {
+        auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        QHttpPart jsonPart;
+        jsonPart.setHeader(QNetworkRequest::ContentDispositionHeader, "form-data; name=\"payload_json\"");
+        jsonPart.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        const QJsonObject payload{{"content", fullReport.left(1900)}};
+        jsonPart.setBody(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+        multi->append(jsonPart);
+        if (hasShot) {
+            auto *imgFile = new QFile(screenshotPath, multi);
+            if (imgFile->open(QIODevice::ReadOnly)) {
+                QHttpPart filePart;
+                filePart.setHeader(QNetworkRequest::ContentDispositionHeader, "form-data; name=\"file\"; filename=\"screenshot.png\"");
+                filePart.setHeader(QNetworkRequest::ContentTypeHeader, "image/png");
+                filePart.setBodyDevice(imgFile);
+                multi->append(filePart);
+            }
+        }
+        reply = net.post(req, multi);
+        multi->setParent(reply);
+    } else if (hasShot) {
+        auto *multi = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        auto addField = [multi](const char *name, const QString &val) {
+            QHttpPart p;
+            p.setHeader(QNetworkRequest::ContentDispositionHeader, QString("form-data; name=\"%1\"").arg(name));
+            p.setBody(val.toUtf8());
+            multi->append(p);
+        };
+        addField("app", "Tessera");
+        addField("version", appVersion());
+        addField("category", cat);
+        addField("message", msg);
+        addField("contact", contact.trimmed());
+        addField("context", ctxText);
+        addField("report", fullReport);
+        auto *imgFile = new QFile(screenshotPath, multi);
+        if (imgFile->open(QIODevice::ReadOnly)) {
+            QHttpPart filePart;
+            filePart.setHeader(QNetworkRequest::ContentDispositionHeader, "form-data; name=\"screenshot\"; filename=\"screenshot.png\"");
+            filePart.setHeader(QNetworkRequest::ContentTypeHeader, "image/png");
+            filePart.setBodyDevice(imgFile);
+            multi->append(filePart);
+        }
+        reply = net.post(req, multi);
+        multi->setParent(reply);
+    } else {
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json; charset=utf-8");
+        const QJsonObject payload{
+            {"app", "Tessera"},
+            {"version", appVersion()},
+            {"category", cat},
+            {"message", msg},
+            {"contact", contact.trimmed()},
+            {"context", ctxText},
+            {"report", fullReport},
+            {"system", QJsonObject::fromVariantMap(sys)},
+            {"scene", QJsonObject::fromVariantMap(context)},
+        };
+        reply = net.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    }
+
+    m_feedbackReply = reply;
+    m_feedbackState = "sending";
+    m_feedbackStatus = "正在上传反馈与当前情景…";
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        if (m_feedbackReply != reply) return;
+        m_feedbackReply.clear();
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (!reply->error() && code >= 200 && code < 300) {
+            m_feedbackState = "sent";
+            m_feedbackStatus = "反馈已成功送达作者收件箱，感谢你的建议！";
+            emit session.notice("意见箱：反馈已发送，非常感谢！");
+        } else {
+            m_feedbackState = "fallback";
+            m_feedbackStatus = QString("直发未成功（%1），可一键改用 GitHub Issue 或导出报告")
+                .arg(code > 0 ? ("HTTP " + QString::number(code)) : reply->errorString());
+        }
+        emit changed();
+    });
+    emit changed();
 }
 void Services::fetch(bool useMirror){
     if(!worker()||busy())return;

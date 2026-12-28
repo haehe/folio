@@ -1,6 +1,6 @@
 {
   "name": "shixu-folio",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "拾序 · Folio 本地研究笔记工作台（Native 单主线核心规则与测试）",
